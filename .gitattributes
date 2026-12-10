@@ -1,0 +1,25 @@
+# Line endings: store LF in the repository, check out LF everywhere.
+# This keeps behavior identical on Windows, macOS and Linux regardless of
+# the local core.autocrlf setting.
+* text=auto eol=lf
+
+# Go sources and module files
+*.go     text eol=lf
+*.mod    text eol=lf
+*.sum    text eol=lf
+
+# Build and shell scripts
+Makefile text eol=lf
+*.sh     text eol=lf
+
+# Windows scripts (if added later) keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Test fixtures are compared byte-for-byte: never normalize or convert them.
+testdata/** -text
+*.golden    -text
+*.sse       -text
+
+# Binaries
+*.exe binary
