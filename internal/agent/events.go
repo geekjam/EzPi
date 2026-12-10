@@ -13,15 +13,19 @@ type EventType string
 
 // Event types shared by the TUI and --json output.
 const (
-	EventSession   EventType = "session"
-	EventModelCall EventType = "model_call"
-	EventText      EventType = "text"
-	EventReasoning EventType = "reasoning"
-	EventToolStart EventType = "tool_start"
-	EventToolEnd   EventType = "tool_end"
-	EventUsage     EventType = "usage"
-	EventRetry     EventType = "retry"
-	EventResult    EventType = "result"
+	EventSession          EventType = "session"
+	EventModelCall        EventType = "model_call"
+	EventText             EventType = "text"
+	EventReasoning        EventType = "reasoning"
+	EventToolStart        EventType = "tool_start"
+	EventToolEnd          EventType = "tool_end"
+	EventUsage            EventType = "usage"
+	EventRetry            EventType = "retry"
+	EventContextEdit      EventType = "context_edit"
+	EventCompactionStart  EventType = "compaction_start"
+	EventCompaction       EventType = "compaction"
+	EventCompactionFailed EventType = "compaction_failed"
+	EventResult           EventType = "result"
 )
 
 // SessionInfo describes the session a run writes to. Task 003 wires the actual
@@ -55,6 +59,31 @@ type RetryEvent struct {
 	Attempt int
 }
 
+// ContextEditEvent reports that context.json changed on disk. Failed marks an
+// edit that did not validate; the framework kept the last valid version and
+// appended a note.
+type ContextEditEvent struct {
+	BeforeTokens int
+	AfterTokens  int
+	When         string
+	Failed       bool
+	Error        string
+}
+
+// CompactionEvent reports compaction progress. Start events fill Reason and
+// EstimatedTokens; success fills TokensBefore/TokensAfter/Summary/Archive/Usage;
+// failure fills Reason and Error.
+type CompactionEvent struct {
+	Reason          string
+	EstimatedTokens int
+	TokensBefore    int
+	TokensAfter     int
+	Summary         string
+	Archive         string
+	Usage           *pi.Usage
+	Error           string
+}
+
 // ResultEvent is the final event of a run.
 type ResultEvent struct {
 	Status  string
@@ -66,12 +95,14 @@ type ResultEvent struct {
 
 // Event is one agent event. Only the fields relevant to Type are set.
 type Event struct {
-	Type    EventType
-	Session *SessionInfo
-	Turn    int
-	Delta   string
-	Tool    *ToolEvent
-	Retry   *RetryEvent
-	Usage   *pi.Usage
-	Result  *ResultEvent
+	Type        EventType
+	Session     *SessionInfo
+	Turn        int
+	Delta       string
+	Tool        *ToolEvent
+	Retry       *RetryEvent
+	Usage       *pi.Usage
+	ContextEdit *ContextEditEvent
+	Compaction  *CompactionEvent
+	Result      *ResultEvent
 }

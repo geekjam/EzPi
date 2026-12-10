@@ -30,6 +30,7 @@ ezpi/
 │   │   ├── auth.go               # ezpi auth list|set|remove
 │   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
+│   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
 │   │   ├── skills.go             # ezpi skills
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
 │   │   ├── doctor.go             # ezpi doctor（离线自检）
@@ -65,6 +66,7 @@ ezpi/
 │   │   └── fake/                 # 测试用假 provider（脚本化响应）
 │   ├── agent/                    # agent 循环（不认识界面）
 │   │   ├── agent.go              # 会话级状态：模型、上下文、工具、限额
+│   │   ├── context.go            # 上下文接线、变更检查、压缩、仪表盘事件
 │   │   ├── turn.go               # 单轮：组装请求 → 流式 → 工具 → 落盘
 │   │   ├── retry.go              # 退避、Retry-After、中断流重试
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底

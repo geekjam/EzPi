@@ -5,6 +5,9 @@ import (
 	"errors"
 	"time"
 
+	ctxstore "github.com/cnjam/ezpi/internal/context"
+	"github.com/cnjam/ezpi/internal/log"
+	"github.com/cnjam/ezpi/internal/meter"
 	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/provider"
 	"github.com/cnjam/ezpi/internal/tool"
@@ -20,6 +23,27 @@ type Options struct {
 	System     string
 	Session    SessionInfo
 	Cwd        string
+
+	// SessionFile persists completed entries as pi v3 JSONL. A nil session
+	// keeps the run in memory.
+	SessionFile *pi.Session
+	// SessionSections is written into the first system message of a session.
+	SessionSections map[string]string
+	// InitialHistory seeds the request history, used when resuming a session.
+	InitialHistory []pi.Message
+	// Journal records one line per model call. A nil journal disables logging.
+	Journal *log.Journal
+
+	// ContextPath enables model-managed context (README.md §9). When empty the
+	// agent keeps history in memory as before.
+	ContextPath       string
+	ContextBackupPath string
+	ContextInput      []string
+	ContextWindow     int
+	MeterEnabled      bool
+	MeterPricing      meter.Pricing
+	Compaction        ctxstore.CompactionConfig
+	ArchiveDir        string
 
 	MaxTurns   int
 	MaxCostUSD *float64
@@ -41,6 +65,14 @@ type Agent struct {
 	turn       int
 	queue      *Queue
 	now        func() time.Time
+	session    *pi.Session
+	journal    *log.Journal
+
+	ctx             *ctxstore.Manager
+	ctxMeter        *meter.Meter
+	compactor       *ctxstore.Compactor
+	compacted       bool
+	overflowRetried bool
 }
 
 // New validates options and returns an Agent.
@@ -59,12 +91,19 @@ func New(options Options) (*Agent, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Agent{options: options, queue: queue, now: now}, nil
+	return &Agent{
+		options: options,
+		history: append([]pi.Message(nil), options.InitialHistory...),
+		queue:   queue,
+		now:     now,
+		session: options.SessionFile,
+		journal: options.Journal,
+	}, nil
 }
 
 // History returns the messages that will be sent on the next request.
 func (a *Agent) History() []pi.Message {
-	return append([]pi.Message(nil), a.history...)
+	return a.requestMessages()
 }
 
 // Usage returns the accumulated usage of the run so far.
@@ -76,6 +115,14 @@ func (a *Agent) Turn() int { return a.turn }
 // Queue returns the steering/follow-up queue.
 func (a *Agent) Queue() *Queue { return a.queue }
 
+// Close releases the session file handle. It is safe to call multiple times.
+func (a *Agent) Close() error {
+	if a.session == nil {
+		return nil
+	}
+	return a.session.Close()
+}
+
 // SetOnEvent replaces the event handler. Call it before Run.
 func (a *Agent) SetOnEvent(handler func(Event)) { a.options.OnEvent = handler }
 
@@ -83,15 +130,29 @@ func (a *Agent) SetOnEvent(handler func(Event)) { a.options.OnEvent = handler }
 // reached, or the context is canceled. The final result event is emitted
 // before Run returns, also on failure.
 func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
-	if prompt != "" {
-		a.history = append(a.history, pi.NewUserMessage(prompt))
-	}
 	a.emit(Event{Type: EventSession, Session: &a.options.Session})
-
+	if err := a.startSession(); err != nil {
+		return a.finish("error", "", err)
+	}
+	if err := a.initContext(); err != nil {
+		return a.finish("error", "", err)
+	}
+	if prompt != "" {
+		message := pi.NewUserMessage(prompt)
+		message.Timestamp = a.now().UnixMilli()
+		if err := a.addMessage(message); err != nil {
+			return a.finish("error", "", err)
+		}
+		if err := a.appendMessage(message); err != nil {
+			return a.finish("error", "", err)
+		}
+	}
 	summary := ""
 	for {
 		if a.turn > 0 {
-			a.drainQueue()
+			if err := a.drainQueue(); err != nil {
+				return a.finish("error", summary, err)
+			}
 		}
 		if err := a.checkLimits(); err != nil {
 			status := "limit"
@@ -103,17 +164,32 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			}
 			return a.finish(status, summary, err)
 		}
+		// Apply model edits from disk and compact when the threshold is
+		// crossed before every request.
+		if err := a.refreshContext(ctx, "before_request"); err != nil {
+			return a.finish("error", summary, err)
+		}
 		a.turn++
 		a.emit(Event{Type: EventModelCall, Turn: a.turn})
-		assistant, err := a.runTurn(ctx)
+		assistant, retries, duration, err := a.runTurn(ctx)
+		a.recordJournal(&assistant, retries, duration, err)
 		if err != nil {
+			if a.tryOverflowRecovery(ctx, err) {
+				continue
+			}
 			status := "error"
 			if ctx.Err() != nil {
 				status = "aborted"
 			}
 			return a.finish(status, summary, err)
 		}
-		a.history = append(a.history, assistant)
+		a.overflowRetried = false
+		if err := a.addMessage(assistant); err != nil {
+			return a.finish("error", summary, err)
+		}
+		if err := a.appendMessage(assistant); err != nil {
+			return a.finish("error", summary, err)
+		}
 		if assistant.Usage != nil {
 			a.totalUsage = addUsage(a.totalUsage, *assistant.Usage)
 		}
@@ -127,14 +203,22 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 
 		calls := assistant.ToolCalls()
 		if len(calls) == 0 && a.queue.Len() == 0 {
+			if err := a.appendMeterLine(a.turn, assistant.Usage, duration); err != nil {
+				return a.finish("error", summary, err)
+			}
 			return a.finish("ok", summary, nil)
 		}
 		for _, call := range calls {
 			result := a.runTool(ctx, call)
-			a.history = append(a.history, result)
+			if err := a.checkContextAfterTool(ctx, call, result); err != nil {
+				return a.finish("error", summary, err)
+			}
 			if ctx.Err() != nil {
 				return a.finish("aborted", summary, ctx.Err())
 			}
+		}
+		if err := a.appendMeterLine(a.turn, assistant.Usage, duration); err != nil {
+			return a.finish("error", summary, err)
 		}
 	}
 }
@@ -155,14 +239,114 @@ func (a *Agent) finish(status, summary string, err error) (*ResultEvent, error) 
 	return result, nil
 }
 
-func (a *Agent) drainQueue() {
+func (a *Agent) drainQueue() error {
 	for {
 		message, ok := a.queue.Pop()
 		if !ok {
-			return
+			return nil
 		}
-		a.history = append(a.history, message)
+		if message.Timestamp == 0 {
+			message.Timestamp = a.now().UnixMilli()
+		}
+		if err := a.addMessage(message); err != nil {
+			return err
+		}
+		if err := a.appendMessage(message); err != nil {
+			return err
+		}
 	}
+}
+
+// startSession writes the leading system message (prompt sections and tool
+// declarations) when the session does not have one yet.
+func (a *Agent) startSession() error {
+	if a.session == nil {
+		return nil
+	}
+	for _, entry := range a.session.Entries() {
+		if entry.Type == pi.EntryTypeMessage && entry.Message != nil && entry.Message.Role == pi.RoleSystem {
+			return nil
+		}
+	}
+	specs := a.options.Tools.Specs()
+	tools := make([]pi.ToolRef, 0, len(specs))
+	for _, spec := range specs {
+		tools = append(tools, pi.ToolRef{
+			Name: spec.Name, Description: spec.Description, Parameters: spec.Parameters,
+		})
+	}
+	message := pi.NewSystemMessage(a.options.SessionSections, tools)
+	message.Timestamp = a.now().UnixMilli()
+	return a.appendMessage(message)
+}
+
+func (a *Agent) appendMessage(message pi.Message) error {
+	if a.session == nil {
+		return nil
+	}
+	if message.Timestamp == 0 {
+		message.Timestamp = a.now().UnixMilli()
+	}
+	_, err := a.session.AppendMessage(message)
+	return err
+}
+
+func (a *Agent) recordJournal(assistant *pi.Message, retries int, duration time.Duration, runErr error) {
+	if a.journal == nil {
+		return
+	}
+	entry := log.JournalEntry{
+		Turn:       a.turn,
+		Kind:       "model_call",
+		DurationMS: duration.Milliseconds(),
+		Retries:    retries,
+	}
+	if a.options.Provider != nil {
+		entry.Provider = a.options.Provider.ID()
+	}
+	entry.Model = a.options.Model.ID
+	if assistant != nil && assistant.Role != "" {
+		if assistant.Provider != "" {
+			entry.Provider = assistant.Provider
+		}
+		if assistant.Model != "" {
+			entry.Model = assistant.Model
+		}
+		entry.Usage = assistant.Usage
+		entry.StopReason = string(assistant.StopReason)
+		if assistant.Usage != nil {
+			entry.CostUSD = usageCost(*assistant.Usage, a.options.Cost)
+		}
+	}
+	if runErr != nil {
+		entry.Error = runErr.Error()
+	}
+	// A journal failure must never abort a run.
+	_ = a.journal.Append(entry)
+}
+
+// SetSessionName appends a session_info entry.
+func (a *Agent) SetSessionName(name string) error {
+	if a.session == nil {
+		return nil
+	}
+	return a.session.SetName(name)
+}
+
+// SetModel appends a model_change entry.
+func (a *Agent) SetModel(providerID, modelID string) error {
+	if a.session == nil {
+		return nil
+	}
+	return a.session.SetModel(providerID, modelID)
+}
+
+// SetThinkingLevel appends a thinking_level_change entry.
+func (a *Agent) SetThinkingLevel(level provider.ThinkingLevel) error {
+	if a.session == nil {
+		return nil
+	}
+	return a.session.SetThinkingLevel(string(level))
 }
 
 func (a *Agent) emit(event Event) {

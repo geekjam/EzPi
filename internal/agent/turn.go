@@ -9,53 +9,56 @@ import (
 	"github.com/cnjam/ezpi/internal/tool"
 )
 
-// runTurn performs one model request, including retries.
-func (a *Agent) runTurn(ctx context.Context) (pi.Message, error) {
+// runTurn performs one model request, including retries. It reports the number
+// of retries and the wall-clock duration for the journal.
+func (a *Agent) runTurn(ctx context.Context) (pi.Message, int, time.Duration, error) {
 	request := provider.Request{
 		Model:     a.options.Model,
 		System:    a.options.System,
-		Messages:  append([]pi.Message(nil), a.history...),
+		Messages:  a.requestMessages(),
 		Tools:     a.options.Tools.Specs(),
 		Thinking:  a.options.Thinking,
 		MaxTokens: a.options.Model.MaxTokens,
 	}
-	assistant, err := a.streamWithRetry(ctx, request)
+	start := a.now()
+	assistant, retries, err := a.streamWithRetry(ctx, request)
+	duration := a.now().Sub(start)
 	if err != nil {
-		return pi.Message{}, err
+		return pi.Message{}, retries, duration, err
 	}
 	assistant.Timestamp = a.now().UnixMilli()
-	return assistant, nil
+	return assistant, retries, duration, nil
 }
 
 // streamWithRetry streams one request, retrying rate-limit, transient, and
 // network failures with exponential backoff. Partial text from a failed
 // attempt is discarded.
-func (a *Agent) streamWithRetry(ctx context.Context, request provider.Request) (pi.Message, error) {
+func (a *Agent) streamWithRetry(ctx context.Context, request provider.Request) (pi.Message, int, error) {
 	policy := a.options.Retry
 	for attempt := 0; ; attempt++ {
-		assistant, err := a.streamOnce(ctx, request)
+		assistant, err := a.streamOnce(ctx, request, true)
 		if err == nil {
-			return assistant, nil
+			return assistant, attempt, nil
 		}
 		if ctx.Err() != nil {
-			return pi.Message{}, ctx.Err()
+			return pi.Message{}, attempt, ctx.Err()
 		}
 		reason, status, retryAfter, retryable := classifyRetry(err)
 		if !retryable || !policy.Enabled || attempt >= policy.MaxRetries {
-			return pi.Message{}, err
+			return pi.Message{}, attempt, err
 		}
 		wait := policy.delay(attempt, retryAfter)
 		a.emit(Event{Type: EventRetry, Turn: a.turn, Retry: &RetryEvent{
 			Reason: reason, Status: status, WaitS: wait.Seconds(), Attempt: attempt + 1,
 		}})
 		if err := sleepContext(ctx, wait); err != nil {
-			return pi.Message{}, err
+			return pi.Message{}, attempt, err
 		}
 	}
 }
 
 // streamOnce consumes one provider stream into an assistant message.
-func (a *Agent) streamOnce(ctx context.Context, request provider.Request) (pi.Message, error) {
+func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEvents bool) (pi.Message, error) {
 	stream, err := a.options.Provider.Stream(ctx, request)
 	if err != nil {
 		return pi.Message{}, err
@@ -78,7 +81,9 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request) (pi.Me
 			} else {
 				blocks = append(blocks, pi.NewTextBlock(event.Text))
 			}
-			a.emit(Event{Type: EventText, Turn: a.turn, Delta: event.Text})
+			if emitEvents {
+				a.emit(Event{Type: EventText, Turn: a.turn, Delta: event.Text})
+			}
 		case provider.EventThinking:
 			if event.Text != "" {
 				if n := len(blocks); n > 0 && blocks[n-1].Type == pi.BlockThinking {
@@ -86,7 +91,9 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request) (pi.Me
 				} else {
 					blocks = append(blocks, pi.NewThinkingBlock(event.Text, ""))
 				}
-				a.emit(Event{Type: EventReasoning, Turn: a.turn, Delta: event.Text})
+				if emitEvents {
+					a.emit(Event{Type: EventReasoning, Turn: a.turn, Delta: event.Text})
+				}
 			}
 			if event.Signature != "" || event.ItemID != "" {
 				index := lastThinkingBlock(blocks)

@@ -92,6 +92,54 @@ func eventPayload(event agent.Event) map[string]any {
 			"wait_s":  event.Retry.WaitS,
 			"attempt": event.Retry.Attempt,
 		}
+	case agent.EventContextEdit:
+		if event.ContextEdit == nil {
+			return nil
+		}
+		payload := map[string]any{
+			"type":          "context_edit",
+			"before_tokens": event.ContextEdit.BeforeTokens,
+			"after_tokens":  event.ContextEdit.AfterTokens,
+			"when":          event.ContextEdit.When,
+		}
+		if event.ContextEdit.Failed {
+			payload["failed"] = true
+			payload["error"] = event.ContextEdit.Error
+		}
+		return payload
+	case agent.EventCompactionStart:
+		if event.Compaction == nil {
+			return nil
+		}
+		return map[string]any{
+			"type":             "compaction_start",
+			"reason":           event.Compaction.Reason,
+			"estimated_tokens": event.Compaction.EstimatedTokens,
+		}
+	case agent.EventCompaction:
+		if event.Compaction == nil {
+			return nil
+		}
+		payload := map[string]any{
+			"type":          "compaction",
+			"reason":        event.Compaction.Reason,
+			"tokens_before": event.Compaction.TokensBefore,
+			"tokens_after":  event.Compaction.TokensAfter,
+			"archive":       event.Compaction.Archive,
+		}
+		if event.Compaction.Usage != nil {
+			payload["usage"] = event.Compaction.Usage
+		}
+		return payload
+	case agent.EventCompactionFailed:
+		if event.Compaction == nil {
+			return nil
+		}
+		return map[string]any{
+			"type":   "compaction_failed",
+			"reason": event.Compaction.Reason,
+			"error":  event.Compaction.Error,
+		}
 	case agent.EventResult:
 		if event.Result == nil {
 			return nil

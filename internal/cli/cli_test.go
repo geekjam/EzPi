@@ -121,7 +121,7 @@ func TestRunVersion(t *testing.T) {
 }
 
 func TestRunStubs(t *testing.T) {
-	for _, args := range [][]string{{}, {"sessions"}, {"skills"}, {"mcp"}} {
+	for _, args := range [][]string{{"skills"}, {"mcp"}} {
 		err, _, _ := runCommand(t, args, nil)
 		if !errors.Is(err, ErrNotImplemented) {
 			t.Fatalf("%v: err = %v", args, err)
@@ -129,6 +129,14 @@ func TestRunStubs(t *testing.T) {
 		if ExitCode(err) != 2 {
 			t.Fatalf("%v: exit = %d", args, ExitCode(err))
 		}
+	}
+	// sessions is implemented; a missing subcommand is a usage error.
+	err, _, _ := runCommand(t, []string{"sessions"}, nil)
+	if !errors.Is(err, ErrUsage) {
+		t.Fatalf("sessions: err = %v", err)
+	}
+	if ExitCode(err) != 2 {
+		t.Fatalf("sessions: exit = %d", ExitCode(err))
 	}
 }
 

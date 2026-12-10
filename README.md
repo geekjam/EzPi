@@ -213,6 +213,8 @@ ezpi version
 
 常用 flags：`-c/--continue`、`--resume [ID]`、`--fork`、`-p/--print`、`--json`、`--model`、`--provider`、`--thinking`、`--session-dir`、`--agent-dir`、`--use-theme`。
 
+`--resume` 不带 ID 时恢复当前目录最近的会话；`--fork` 把选中的会话复制成新会话，新文件头部的 `parentSession` 指向原文件。TUI 选择器（`/resume`）在 005 实现。`sessions rm` 把 JSONL 移到 `<session-dir>/.trash/<--cwd-->/`，`sessions list` 忽略回收站。
+
 ### 6.2 `--json` 事件（schema 1）
 
 一行一个 JSON 对象，事件类型与 FreeHand headless 对齐：
@@ -330,7 +332,7 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`，pi 会忽�
 
 ## 10. 仪表盘与费用
 
-每轮结束（assistant 消息落盘后）追加一行到 `context.json` 尾部：
+每轮结束（工具结果也落盘后）追加一行到 `context.json` 尾部：
 
 ```text
 [turn 3 · ctx 42.1k (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]

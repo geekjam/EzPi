@@ -267,7 +267,7 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 - 失败处理：保留上一份有效版本；向 `context.json` 追加一条 user 文本 `[ezpi] context.json failed to parse: <err>; using the last valid version.`，并在会话里写一条 `custom_message`（`display:false`）。
 - 变更检测：`mtime + size + sha256`；每轮请求前与工具执行后各检查一次。
 - 备份：每次成功应用后写 `context.bak.json`（原子写）。
-- 事件：`context_edit`（`before_tokens`、`after_tokens`、`when`）。
+- 事件：`context_edit`（`before_tokens`、`after_tokens`、`when`；`when` 取 `before_request` 或 `after_tool`，失败时附 `failed`/`error`）。
 
 ### 7.2 仪表盘行
 

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +16,10 @@ import (
 
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/config"
+	ctxstore "github.com/cnjam/ezpi/internal/context"
 	"github.com/cnjam/ezpi/internal/headless"
+	"github.com/cnjam/ezpi/internal/log"
+	"github.com/cnjam/ezpi/internal/meter"
 	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/prompt"
 	"github.com/cnjam/ezpi/internal/provider"
@@ -39,17 +41,24 @@ Flags:
       --model MODEL       model id, or provider/model
       --provider NAME     provider from models.json
       --thinking LEVEL    off, minimal, low, medium, high, xhigh, max
+  -c, --continue          continue the most recent session for this directory
+  -r, --resume [ID]       resume a session by id or path (default: most recent)
+      --fork              fork the selected session into a new session
   -h, --help              show this help
 `
 
 // runFlags are the headless flags accepted by the default command.
 type runFlags struct {
-	Print    bool
-	JSON     bool
-	Model    string
-	Provider string
-	Thinking string
-	Help     bool
+	Print     bool
+	JSON      bool
+	Model     string
+	Provider  string
+	Thinking  string
+	Continue  bool
+	Resume    string
+	ResumeSet bool
+	Fork      bool
+	Help      bool
 }
 
 func parseRunFlags(args []string) (runFlags, []string, error) {
@@ -71,6 +80,20 @@ func parseRunFlags(args []string) (runFlags, []string, error) {
 			flags.Print = true
 		case "json":
 			flags.JSON = true
+		case "c", "continue":
+			flags.Continue = true
+		case "fork":
+			flags.Fork = true
+		case "r", "resume":
+			flags.ResumeSet = true
+			if !hasValue && i+1 < len(args) && looksLikeSessionRef(args[i+1]) {
+				i++
+				value = args[i]
+				hasValue = true
+			}
+			if hasValue {
+				flags.Resume = value
+			}
 		case "model", "provider", "thinking":
 			if !hasValue {
 				if i+1 >= len(args) {
@@ -93,7 +116,30 @@ func parseRunFlags(args []string) (runFlags, []string, error) {
 			return flags, nil, fmt.Errorf("%w: unknown flag %q; run ezpi help", ErrUsage, arg)
 		}
 	}
+	if flags.Continue && flags.ResumeSet {
+		return flags, nil, fmt.Errorf("%w: --continue and --resume are mutually exclusive", ErrUsage)
+	}
 	return flags, positional, nil
+}
+
+// looksLikeSessionRef keeps `--resume` from swallowing a prompt that follows
+// the flag. Session references are paths, .jsonl files, or hex/UUID ids.
+func looksLikeSessionRef(value string) bool {
+	if value == "" || strings.HasPrefix(value, "-") {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(value), ".jsonl") || strings.ContainsAny(value, `/\\`) {
+		return true
+	}
+	if len(value) < 8 {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) error {
@@ -125,6 +171,7 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 	if err != nil {
 		return err
 	}
+	defer ag.Close()
 	if flags.JSON {
 		return headless.JSON(ctx, ag, text, streams.Out)
 	}
@@ -185,20 +232,83 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
-	sessionID, err := newSessionID()
-	if err != nil {
-		return nil, fmt.Errorf("generate session id: %w", err)
-	}
 	sessionRoot, err := resolveSessionDir(g, agentDir, settings)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
-	sessionDir := config.SessionDirForCwd(sessionRoot, cwd)
-	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
-		return nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
+	targetPath, err := resolveSessionTarget(sessionRoot, cwd, flags)
+	if err != nil {
+		return nil, err
 	}
-	sessionPath := filepath.Join(sessionDir, sessionFileName(time.Now(), sessionID))
+	var session *pi.Session
+	var sessionID, sessionPath string
+	resumed := false
+	switch {
+	case targetPath != "" && flags.Fork:
+		source, err := pi.ReadSession(targetPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: read session %s: %v", ErrConfig, targetPath, err)
+		}
+		newID, err := pi.NewSessionID()
+		if err != nil {
+			return nil, fmt.Errorf("generate session id: %w", err)
+		}
+		forkDir := config.SessionDirForCwd(sessionRoot, cwd)
+		if err := os.MkdirAll(forkDir, 0o755); err != nil {
+			return nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
+		}
+		forkPath := filepath.Join(forkDir, pi.SessionFileName(time.Now(), newID))
+		session, err = source.Fork(forkPath, "", pi.NewSessionHeader(newID, cwd, time.Now()))
+		if err != nil {
+			return nil, fmt.Errorf("%w: fork session %s: %v", ErrConfig, targetPath, err)
+		}
+		sessionID, sessionPath = newID, forkPath
+	case targetPath != "":
+		session, err = pi.OpenSession(targetPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: open session %s: %v", ErrConfig, targetPath, err)
+		}
+		header := session.Header()
+		sessionID, sessionPath = header.ID, targetPath
+		resumed = true
+		if header.Cwd != "" {
+			cwd = header.Cwd
+		}
+	default:
+		newID, err := pi.NewSessionID()
+		if err != nil {
+			return nil, fmt.Errorf("generate session id: %w", err)
+		}
+		sessionDir := config.SessionDirForCwd(sessionRoot, cwd)
+		if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+			return nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
+		}
+		sessionID = newID
+		sessionPath = filepath.Join(sessionDir, pi.SessionFileName(time.Now(), sessionID))
+		session, err = pi.CreateSession(sessionPath, pi.NewSessionHeader(sessionID, cwd, time.Now()))
+		if err != nil {
+			return nil, fmt.Errorf("%w: create session: %v", ErrConfig, err)
+		}
+	}
+	// Close the session handle when wiring fails after this point.
+	wired := false
+	defer func() {
+		if !wired {
+			session.Close()
+		}
+	}()
+
+	initialHistory, err := pi.BuildContext(session)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
 	contextPath := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "context.json")
+	contextBackupPath := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "context.bak.json")
+	outputsDir := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "outputs")
+	journal, err := log.OpenJournal(filepath.Join(agentDir, "ezpi", "sessions", sessionID, "journal.jsonl"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
 
 	sections, err := prompt.Build(prompt.Options{
 		AgentDir:    agentDir,
@@ -253,19 +363,20 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		Inject: map[string]string{
 			"PI_SESSION_ID":      sessionID,
 			"PI_SESSION_FILE":    sessionPath,
+			"PI_CONTEXT_FILE":    contextPath,
 			"PI_PROVIDER":        providerID,
 			"PI_MODEL":           model.ID,
 			"PI_REASONING_LEVEL": string(thinking),
 			"AI_AGENT":           "ezpi",
 			"EZPI_CODING_AGENT":  "true",
 		},
-		OutputsDir: filepath.Join(agentDir, "ezpi", "sessions", sessionID, "outputs"),
+		OutputsDir: outputsDir,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
-	return agent.New(agent.Options{
+	ag, err := agent.New(agent.Options{
 		Provider:   adapter,
 		Tools:      tool.NewRegistry(bashTool),
 		Model:      providerModel,
@@ -273,12 +384,24 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		Thinking:   thinking,
 		System:     sections.System(),
 		Session: agent.SessionInfo{
-			Schema: headless.JSONSchema, ID: sessionID, Path: sessionPath, Version: 3,
+			Schema: headless.JSONSchema, ID: sessionID, Path: sessionPath, Version: 3, Resumed: resumed,
 		},
-		Cwd:        cwd,
-		MaxTurns:   intOrZero(ezpiConfig.MaxTurns),
-		MaxCostUSD: ezpiConfig.MaxCostUSD,
-		Cost:       providerModel.Cost,
+		SessionFile:       session,
+		SessionSections:   sectionMap(sections),
+		InitialHistory:    initialHistory,
+		Journal:           journal,
+		ContextPath:       contextPath,
+		ContextBackupPath: contextBackupPath,
+		ContextInput:      model.Input,
+		ContextWindow:     model.ContextWindow,
+		MeterEnabled:      ezpiConfig.Meter,
+		MeterPricing:      meterPricing(providerModel.Cost, ezpiConfig.PricingPerToken),
+		Compaction:        compactionConfig(settings, providerID, model.ID, model.ContextWindow),
+		ArchiveDir:        outputsDir,
+		Cwd:               cwd,
+		MaxTurns:          intOrZero(ezpiConfig.MaxTurns),
+		MaxCostUSD:        ezpiConfig.MaxCostUSD,
+		Cost:              providerModel.Cost,
 		Retry: agent.RetryPolicy{
 			Enabled:    settings.Retry.Enabled,
 			MaxRetries: settings.Retry.MaxRetries,
@@ -286,6 +409,30 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 			MaxDelay:   time.Duration(settings.Retry.MaxAgentDelayMs) * time.Millisecond,
 		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	wired = true
+	return ag, nil
+}
+
+// sectionMap names the prompt sections pi stores in the leading system
+// message (session-format.md).
+func sectionMap(sections *prompt.Sections) map[string]string {
+	m := map[string]string{}
+	if sections.Preamble != "" {
+		m["preamble"] = sections.Preamble
+	}
+	if sections.Environment != "" {
+		m["environment"] = sections.Environment
+	}
+	if sections.Instructions != "" {
+		m["instructions"] = sections.Instructions
+	}
+	if sections.Skills != "" {
+		m["skills"] = sections.Skills
+	}
+	return m
 }
 
 func selectModel(models *config.Models, settings *config.Settings, providerFlag, modelFlag string) (string, *config.Model, error) {
@@ -497,27 +644,40 @@ func convertCompat(providerCompat, modelCompat *config.Compat) provider.Compat {
 }
 
 func newSessionID() (string, error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", err
-	}
-	// UUIDv7: 48-bit millisecond timestamp, then random. Time-ordered ids keep
-	// pi's session listings readable.
-	millis := uint64(time.Now().UnixMilli())
-	id[0] = byte(millis >> 40)
-	id[1] = byte(millis >> 32)
-	id[2] = byte(millis >> 24)
-	id[3] = byte(millis >> 16)
-	id[4] = byte(millis >> 8)
-	id[5] = byte(millis)
-	id[6] = (id[6] & 0x0f) | 0x70
-	id[8] = (id[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16]), nil
+	return pi.NewSessionID()
 }
 
-func sessionFileName(now time.Time, sessionID string) string {
-	timestamp := now.UTC().Format("2006-01-02T15-04-05-000Z")
-	return timestamp + "_" + sessionID + ".jsonl"
+func meterPricing(modelCost *pi.Cost, override *config.Pricing) meter.Pricing {
+	pricing := meter.Pricing{Model: modelCost}
+	if override != nil {
+		const million = 1_000_000.0
+		pricing.Override = &pi.Cost{
+			Input:      override.Input * million,
+			Output:     override.Output * million,
+			CacheRead:  override.CacheRead * million,
+			CacheWrite: override.CacheWrite * million,
+		}
+	}
+	return pricing
+}
+
+func compactionConfig(settings *config.Settings, providerID, modelID string, window int) ctxstore.CompactionConfig {
+	reserve := settings.Compaction.ReserveTokens
+	keep := settings.Compaction.KeepRecentTokens
+	if override, ok := settings.Compaction.ModelOverrides[providerID+"/"+modelID]; ok {
+		if override.ReserveTokens != nil {
+			reserve = *override.ReserveTokens
+		}
+		if override.KeepRecentTokens != nil {
+			keep = *override.KeepRecentTokens
+		}
+	}
+	return ctxstore.CompactionConfig{
+		Enabled:          settings.Compaction.Enabled,
+		ReserveTokens:    reserve,
+		KeepRecentTokens: keep,
+		ContextWindow:    window,
+	}
 }
 
 func firstNonEmpty(values ...string) string {

@@ -176,3 +176,38 @@ func TestPrintDiscardsPartialTextOnRetry(t *testing.T) {
 		t.Errorf("stderr = %q", errOut.String())
 	}
 }
+
+func TestEventPayloadContextAndCompaction(t *testing.T) {
+	contextEdit := eventPayload(agent.Event{Type: agent.EventContextEdit, ContextEdit: &agent.ContextEditEvent{
+		BeforeTokens: 4200, AfterTokens: 2800, When: "after_tool",
+	}})
+	if contextEdit["type"] != "context_edit" || contextEdit["before_tokens"] != 4200 ||
+		contextEdit["after_tokens"] != 2800 || contextEdit["when"] != "after_tool" {
+		t.Errorf("context_edit = %#v", contextEdit)
+	}
+	failed := eventPayload(agent.Event{Type: agent.EventContextEdit, ContextEdit: &agent.ContextEditEvent{
+		BeforeTokens: 10, AfterTokens: 12, When: "before_request", Failed: true, Error: "bad json",
+	}})
+	if failed["failed"] != true || failed["error"] != "bad json" {
+		t.Errorf("failed context_edit = %#v", failed)
+	}
+	start := eventPayload(agent.Event{Type: agent.EventCompactionStart, Compaction: &agent.CompactionEvent{
+		Reason: "threshold", EstimatedTokens: 50000,
+	}})
+	if start["type"] != "compaction_start" || start["reason"] != "threshold" || start["estimated_tokens"] != 50000 {
+		t.Errorf("compaction_start = %#v", start)
+	}
+	done := eventPayload(agent.Event{Type: agent.EventCompaction, Compaction: &agent.CompactionEvent{
+		Reason: "overflow", TokensBefore: 50000, TokensAfter: 12000, Archive: "/tmp/out.json",
+	}})
+	if done["type"] != "compaction" || done["tokens_before"] != 50000 ||
+		done["tokens_after"] != 12000 || done["archive"] != "/tmp/out.json" {
+		t.Errorf("compaction = %#v", done)
+	}
+	failedCompaction := eventPayload(agent.Event{Type: agent.EventCompactionFailed, Compaction: &agent.CompactionEvent{
+		Reason: "overflow", Error: "provider down",
+	}})
+	if failedCompaction["type"] != "compaction_failed" || failedCompaction["error"] != "provider down" {
+		t.Errorf("compaction_failed = %#v", failedCompaction)
+	}
+}

@@ -1,6 +1,9 @@
 package pi
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // SessionDirName encodes a working directory into pi's session directory name.
 //
@@ -24,4 +27,15 @@ func SessionDirName(cwd string) string {
 		}
 	}, name)
 	return "--" + name + "--"
+}
+
+// sessionFileTimeLayout is the UTC timestamp written into session file names.
+// pi uses an ISO 8601 timestamp with the colons replaced by dashes, e.g.
+// 2026-12-11T00-43-12.345Z.
+const sessionFileTimeLayout = "2006-01-02T15-04-05.000Z"
+
+// SessionFileName returns the pi session file name for a timestamp and id:
+// <ISO8601 with dashes>_<session-id>.jsonl (Standards.md §4.1).
+func SessionFileName(now time.Time, sessionID string) string {
+	return now.UTC().Format(sessionFileTimeLayout) + "_" + sessionID + ".jsonl"
 }

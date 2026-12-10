@@ -36,7 +36,7 @@ Usage:
   ezpi [flags] [message]                interactive session (not implemented yet)
   ezpi models [--provider P]            list models from models.json
   ezpi auth list|set|remove             manage API keys in auth.json
-  ezpi sessions list|rm|export|import   manage sessions (not implemented yet)
+  ezpi sessions list|rm|export|import   manage sessions
   ezpi skills                            list skills (not implemented yet)
   ezpi mcp list|tools|call|add|remove   manage MCP servers (not implemented yet)
   ezpi doctor                            offline self-check

@@ -12,6 +12,9 @@ const (
 	RoleAssistant  = "assistant"
 	RoleToolResult = "toolResult"
 	RoleSystem     = "system"
+	// RoleCustom is a coding-agent message an extension injected. pi renamed
+	// this role from "hookMessage" to "custom" in session version 3.
+	RoleCustom = "custom"
 )
 
 // Content block types used by pi messages.
@@ -89,7 +92,42 @@ type Message struct {
 	ToolName   string
 	IsError    bool
 
+	// system message fields (Standards.md §4.3): the first request of a
+	// session persists the prompt sections and tool declarations.
+	Sections     map[string]string
+	ToolsAdded   []ToolRef
+	ToolsRemoved []ToolRef
+	sectionsSet  bool
+
+	// custom message fields, used when reading sessions written by pi with
+	// extensions installed.
+	CustomType string
+	Display    *bool
+	Details    json.RawMessage
+
 	extra extras
+}
+
+// ToolRef is one tool declaration stored in a system message.
+type ToolRef struct {
+	Name        string
+	Description string
+	Parameters  map[string]any
+
+	extra extras
+}
+
+// NewSystemMessage returns the leading system message of a session: the prompt
+// sections and the tool declarations of the first request.
+func NewSystemMessage(sections map[string]string, tools []ToolRef) Message {
+	return Message{Role: RoleSystem, Sections: sections, ToolsAdded: tools, sectionsSet: true}
+}
+
+// SetSections replaces the prompt sections of a system message. A nil map
+// clears them.
+func (m *Message) SetSections(sections map[string]string) {
+	m.Sections = sections
+	m.sectionsSet = true
 }
 
 // ContentBlock is one item of an assistant or tool result message.
@@ -296,6 +334,28 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	if m.Role == RoleToolResult {
 		known["isError"] = m.IsError
 	}
+	if m.sectionsSet {
+		if m.Sections == nil {
+			known["sections"] = map[string]any{}
+		} else {
+			known["sections"] = m.Sections
+		}
+	}
+	if m.ToolsAdded != nil {
+		known["toolsAdded"] = m.ToolsAdded
+	}
+	if m.ToolsRemoved != nil {
+		known["toolsRemoved"] = m.ToolsRemoved
+	}
+	if m.CustomType != "" {
+		known["customType"] = m.CustomType
+	}
+	if m.Display != nil {
+		known["display"] = *m.Display
+	}
+	if m.Details != nil {
+		known["details"] = m.Details
+	}
 	return marshalObject(known, m.extra)
 }
 
@@ -332,6 +392,24 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 			err = json.Unmarshal(value, &m.ToolName)
 		case "isError":
 			err = json.Unmarshal(value, &m.IsError)
+		case "sections":
+			m.sectionsSet = true
+			if string(value) == "null" {
+				m.Sections = nil
+			} else {
+				err = json.Unmarshal(value, &m.Sections)
+			}
+		case "toolsAdded":
+			err = json.Unmarshal(value, &m.ToolsAdded)
+		case "toolsRemoved":
+			err = json.Unmarshal(value, &m.ToolsRemoved)
+		case "customType":
+			err = json.Unmarshal(value, &m.CustomType)
+		case "display":
+			m.Display = new(bool)
+			err = json.Unmarshal(value, m.Display)
+		case "details":
+			m.Details = append(json.RawMessage(nil), value...)
 		default:
 			setExtra(m.extra, key, value)
 		}
@@ -364,6 +442,44 @@ func unmarshalContent(data json.RawMessage, target *[]ContentBlock) error {
 		return err
 	}
 	*target = blocks
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler.
+func (t ToolRef) MarshalJSON() ([]byte, error) {
+	known := map[string]any{"name": t.Name}
+	if t.Description != "" {
+		known["description"] = t.Description
+	}
+	if t.Parameters != nil {
+		known["parameters"] = t.Parameters
+	}
+	return marshalObject(known, t.extra)
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (t *ToolRef) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*t = ToolRef{extra: newExtras()}
+	for key, value := range raw {
+		var err error
+		switch key {
+		case "name":
+			err = json.Unmarshal(value, &t.Name)
+		case "description":
+			err = json.Unmarshal(value, &t.Description)
+		case "parameters":
+			err = json.Unmarshal(value, &t.Parameters)
+		default:
+			setExtra(t.extra, key, value)
+		}
+		if err != nil {
+			return fmt.Errorf("tool field %q: %w", key, err)
+		}
+	}
 	return nil
 }
 
