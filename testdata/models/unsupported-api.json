@@ -1,0 +1,9 @@
+{
+  "providers": {
+    "google": {
+      "baseUrl": "https://example.invalid",
+      "api": "google-generative-ai",
+      "models": [{ "id": "gemini-x" }]
+    }
+  }
+}

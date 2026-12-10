@@ -1,0 +1,39 @@
+{
+  // custom providers, note the trailing commas and comments
+  "providers": {
+    "anthropic-proxy": {
+      "name": "Anthropic proxy",
+      "baseUrl": "https://example.invalid/anthropic",
+      "api": "anthropic-messages",
+      "apiKey": "$ANTHROPIC_API_KEY",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "requiresReasoningContentOnAssistantMessages": true,
+        "supportsTemperature": true,
+      },
+      "models": [
+        {
+          "id": "claude-sonnet-5",
+          "reasoning": true,
+          "contextWindow": 380000,
+          "maxTokens": 65536,
+          "input": ["text"],
+          "cost": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75 },
+        },
+      ],
+      "modelOverrides": {
+        "claude-sonnet-5": {
+          "contextWindow": 400000,
+          "compat": { "supportsStrictTools": true },
+        },
+      },
+    },
+    "local": {
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "api": "openai-completions",
+      "models": [
+        { "id": "llama-3.1-8b", "contextWindow": 131072 },
+      ],
+    },
+  },
+}

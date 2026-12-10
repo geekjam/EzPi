@@ -1,0 +1,14 @@
+# build output
+/ezpi
+/ezpi.exe
+/dist/
+
+# test artifacts
+*.test
+*.out
+*.prof
+coverage.*
+
+# editor / OS noise
+.DS_Store
+Thumbs.db

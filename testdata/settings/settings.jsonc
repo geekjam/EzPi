@@ -1,0 +1,31 @@
+{
+  // pi settings, including keys ezpi does not understand
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "defaultProvider": "anthropic-proxy",
+  "defaultModel": "claude-sonnet-5",
+  "defaultThinkingLevel": "high",
+  "theme": "dark",
+  "modelThinkingLevels": { "anthropic-proxy/claude-sonnet-5": "max" },
+  "enabledModels": ["anthropic-proxy/*"],
+  "hideThinkingBlock": false,
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 65536,
+    "keepRecentTokens": 32768,
+    "modelOverrides": {
+      "anthropic-proxy/claude-sonnet-5": { "reserveTokens": 8192 }
+    },
+  },
+  "retry": { "enabled": true, "maxRetries": 5, "baseDelayMs": 500, "maxAgentDelayMs": 30000 },
+  "sessionDir": "~/.pi/sessions-custom",
+  "shellPath": "/bin/bash",
+  "httpIdleTimeoutMs": 120000,
+  "quietStartup": true,
+  "editorPaddingX": 1,
+  "outputPad": 0,
+  "autocompleteMaxVisible": 8,
+  "defaultTools": ["+codemode"],
+  "packages": ["npm:@juicesharp/rpiv-ask-user-question"],
+  "lastChangelogVersion": "1.5.2",
+  "futureKey": { "nested": [1, 2, 3] },
+}

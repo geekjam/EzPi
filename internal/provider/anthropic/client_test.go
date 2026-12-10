@@ -1,0 +1,311 @@
+package anthropic
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/provider"
+)
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "providers", "anthropic", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return data
+}
+
+func newTestClient(t *testing.T, body []byte, handler func(w http.ResponseWriter, r *http.Request)) provider.Provider {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handler != nil {
+			handler(w, r)
+		}
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	p, err := New(provider.Options{
+		ID:      "test-provider",
+		APIKey:  "test-key",
+		BaseURL: server.URL,
+		// Fast idle timeout so a broken fixture fails quickly.
+		IdleTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return p
+}
+
+func collect(t *testing.T, stream provider.Stream) []provider.Event {
+	t.Helper()
+	defer stream.Close()
+	var events []provider.Event
+	for event := range stream.Events() {
+		events = append(events, event)
+	}
+	return events
+}
+
+func testRequest() provider.Request {
+	return provider.Request{
+		Model: provider.Model{
+			ID: "claude-sonnet-5", API: "anthropic-messages", Reasoning: true,
+			MaxTokens: 4096,
+		},
+		System:   "you are ezpi",
+		Messages: []pi.Message{pi.NewUserMessage("hi")},
+		Thinking: provider.ThinkingHigh,
+		Tools: []provider.ToolSpec{{
+			Name:        "bash",
+			Description: "run a command",
+			Parameters:  map[string]any{"type": "object"},
+		}},
+	}
+}
+
+func TestStreamTextAndUsage(t *testing.T) {
+	var gotPath, gotKey, gotVersion string
+	var payload map[string]any
+	p := newTestClient(t, fixture(t, "text.sse"), func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotKey = r.Header.Get("x-api-key")
+		gotVersion = r.Header.Get("anthropic-version")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &payload)
+	})
+
+	stream, err := p.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	if gotPath != "/v1/messages" || gotKey != "test-key" || gotVersion != apiVersion {
+		t.Errorf("request path/key/version = %q/%q/%q", gotPath, gotKey, gotVersion)
+	}
+	if payload["model"] != "claude-sonnet-5" || payload["stream"] != true {
+		t.Errorf("payload = %#v", payload)
+	}
+	if payload["system"] != "you are ezpi" {
+		t.Errorf("system = %#v", payload["system"])
+	}
+	if thinking, _ := payload["thinking"].(map[string]any); thinking["budget_tokens"] != float64(16384) {
+		t.Errorf("thinking = %#v", payload["thinking"])
+	}
+	tools, _ := payload["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("tools = %#v", payload["tools"])
+	}
+	if tool, _ := tools[0].(map[string]any); tool["name"] != "bash" {
+		t.Errorf("tool = %#v", tools[0])
+	}
+
+	var text strings.Builder
+	var usage *pi.Usage
+	var done bool
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventText:
+			text.WriteString(event.Text)
+		case provider.EventUsage:
+			usage = event.Usage
+		case provider.EventDone:
+			done = true
+			if event.StopReason != pi.StopReasonStop {
+				t.Errorf("stop reason = %q", event.StopReason)
+			}
+		case provider.EventError:
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+	}
+	if text.String() != "Hello world" {
+		t.Errorf("text = %q", text.String())
+	}
+	if !done {
+		t.Error("done event missing")
+	}
+	if usage == nil {
+		t.Fatal("usage event missing")
+	}
+	if usage.Input != 120 || usage.Output != 2 || usage.CacheRead != 30 || usage.CacheWrite != 10 {
+		t.Errorf("usage = %+v", usage)
+	}
+	if usage.TotalTokens != 162 {
+		t.Errorf("total tokens = %d", usage.TotalTokens)
+	}
+}
+
+func TestStreamThinkingAndSignature(t *testing.T) {
+	p := newTestClient(t, fixture(t, "thinking.sse"), nil)
+	stream, err := p.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var thinking strings.Builder
+	var signature string
+	for _, event := range events {
+		if event.Type != provider.EventThinking {
+			continue
+		}
+		thinking.WriteString(event.Text)
+		if event.Signature != "" {
+			signature = event.Signature
+		}
+	}
+	if thinking.String() != "step by step" {
+		t.Errorf("thinking = %q", thinking.String())
+	}
+	if signature != "sig-xyz" {
+		t.Errorf("signature = %q", signature)
+	}
+}
+
+func TestStreamToolUseArguments(t *testing.T) {
+	p := newTestClient(t, fixture(t, "tool_use.sse"), nil)
+	stream, err := p.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var call *provider.ToolCall
+	var stop pi.StopReason
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventToolCall:
+			call = event.ToolCall
+		case provider.EventDone:
+			stop = event.StopReason
+		case provider.EventError:
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+	}
+	if call == nil {
+		t.Fatal("tool call missing")
+	}
+	if call.ID != "toolu_1" || call.Name != "bash" || call.Arguments["command"] != "pwd" {
+		t.Errorf("tool call = %+v", call)
+	}
+	if stop != pi.StopReasonToolUse {
+		t.Errorf("stop reason = %q", stop)
+	}
+}
+
+func TestStreamErrorEvent(t *testing.T) {
+	p := newTestClient(t, fixture(t, "error.sse"), nil)
+	stream, err := p.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var got error
+	for _, event := range events {
+		if event.Type == provider.EventError {
+			got = event.Err
+		}
+	}
+	if got == nil {
+		t.Fatal("error event missing")
+	}
+	if !provider.IsKind(got, provider.ErrorTransient) {
+		t.Errorf("kind = %v, want transient", got)
+	}
+}
+
+func TestHTTPErrorClassification(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("retry-after", "2")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`))
+	}))
+	defer server.Close()
+
+	p, err := New(provider.Options{ID: "test", APIKey: "k", BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = p.Stream(context.Background(), testRequest())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var classified *provider.Error
+	if !errors.As(err, &classified) {
+		t.Fatalf("error type = %T", err)
+	}
+	if classified.Kind != provider.ErrorRateLimit || classified.Status != 429 {
+		t.Errorf("classified = %+v", classified)
+	}
+	if classified.RetryAfter != 2*time.Second {
+		t.Errorf("retry after = %v", classified.RetryAfter)
+	}
+}
+
+func TestBuildRequestMessages(t *testing.T) {
+	request := testRequest()
+	request.Model.Compat.AllowEmptySignature = boolPtr(false)
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("task"),
+		pi.NewAssistantMessage(
+			pi.NewThinkingBlock("no signature", ""),
+			pi.NewTextBlock("working"),
+			pi.NewToolCallBlock("call_1", "bash", map[string]any{"command": "pwd"}),
+		),
+		pi.NewToolResultMessage("call_1", "bash", "/tmp", false),
+		pi.NewToolResultMessage("call_2", "bash", "boom", true),
+	}
+	body, err := buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if len(body.Messages) != 3 {
+		t.Fatalf("messages = %d, want 3", len(body.Messages))
+	}
+	assistant := body.Messages[1]
+	if len(assistant.Content) != 2 {
+		t.Fatalf("assistant blocks = %#v", assistant.Content)
+	}
+	if assistant.Content[0].Type != "text" || assistant.Content[1].Type != "tool_use" {
+		t.Errorf("assistant blocks = %#v", assistant.Content)
+	}
+	results := body.Messages[2]
+	if len(results.Content) != 2 {
+		t.Fatalf("tool results = %#v", results.Content)
+	}
+	if results.Content[1].IsError == nil || !*results.Content[1].IsError {
+		t.Errorf("second tool result should be an error: %#v", results.Content[1])
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestUserImageBlock(t *testing.T) {
+	request := testRequest()
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewTextBlock("look"),
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err := buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	blocks := body.Messages[0].Content
+	if len(blocks) != 2 || blocks[1].Type != "image" || blocks[1].Source.Data != "aGk=" {
+		t.Errorf("blocks = %#v", blocks)
+	}
+}

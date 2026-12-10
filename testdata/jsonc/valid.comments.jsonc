@@ -1,0 +1,6 @@
+{
+  // custom endpoint: the double slash inside the URL must survive
+  "url": "https://example.invalid/x//y",
+  "values": [1, 2,], // trailing comma in an array
+  "nested": { "keep": "a,}", },
+}

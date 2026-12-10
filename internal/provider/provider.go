@@ -1,0 +1,198 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cnjam/ezpi/internal/pi"
+)
+
+// Builder creates a provider for one models.json entry.
+type Builder func(Options) (Provider, error)
+
+// Registry maps models.json api names to adapter builders. The agent and CLI
+// register the three supported adapters at startup; the provider package
+// itself does not import them, which keeps the dependency direction clean.
+type Registry struct {
+	builders map[string]Builder
+}
+
+// NewRegistry returns an empty registry.
+func NewRegistry() *Registry {
+	return &Registry{builders: map[string]Builder{}}
+}
+
+// Register adds one adapter. Registering the same api twice is an error.
+func (r *Registry) Register(api string, builder Builder) error {
+	if api == "" {
+		return errors.New("provider: api must not be empty")
+	}
+	if builder == nil {
+		return fmt.Errorf("provider: builder for api %q is nil", api)
+	}
+	if r.builders == nil {
+		r.builders = map[string]Builder{}
+	}
+	if _, exists := r.builders[api]; exists {
+		return fmt.Errorf("provider: api %q is already registered", api)
+	}
+	r.builders[api] = builder
+	return nil
+}
+
+// APIs returns the registered api names sorted alphabetically.
+func (r *Registry) APIs() []string {
+	apis := make([]string, 0, len(r.builders))
+	for api := range r.builders {
+		apis = append(apis, api)
+	}
+	sort.Strings(apis)
+	return apis
+}
+
+// Has reports whether api has a registered adapter.
+func (r *Registry) Has(api string) bool {
+	_, ok := r.builders[api]
+	return ok
+}
+
+// Build creates the provider described by opts. An unknown api fails with
+// pi.ErrUnsupportedAPI naming the provider and the supported apis.
+func (r *Registry) Build(opts Options) (Provider, error) {
+	builder, ok := r.builders[opts.API]
+	if !ok {
+		return nil, fmt.Errorf("%w: provider %q uses api %q (supported: %s)",
+			pi.ErrUnsupportedAPI, opts.ID, opts.API, strings.Join(r.APIs(), ", "))
+	}
+	return builder(opts)
+}
+
+// RetryAfterFrom parses a Retry-After header value, which is either a number
+// of seconds or an HTTP date. It returns zero when the value is absent or
+// already in the past.
+func RetryAfterFrom(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		if delay := when.Sub(now); delay > 0 {
+			return delay
+		}
+	}
+	return 0
+}
+
+// ClassifyHTTP maps a non-2xx HTTP response to a classified provider error.
+func ClassifyHTTP(status int, body string, retryAfter time.Duration) *Error {
+	message := summarizeBody(body)
+	return &Error{
+		Kind:       classifyStatus(status, message),
+		Status:     status,
+		Message:    message,
+		RetryAfter: retryAfter,
+	}
+}
+
+// ClassifyTransport maps a network or read failure to a provider error.
+func ClassifyTransport(err error) *Error {
+	if err == nil {
+		return nil
+	}
+	var classified *Error
+	if errors.As(err, &classified) {
+		return classified
+	}
+	kind := ErrorNetwork
+	if errors.Is(err, context.DeadlineExceeded) {
+		kind = ErrorTransient
+	}
+	return &Error{Kind: kind, Message: err.Error(), Err: err}
+}
+
+// ContextOverflowText reports whether an error body describes a context
+// window overflow rather than a generic bad request.
+func ContextOverflowText(text string) bool {
+	lower := strings.ToLower(text)
+	for _, needle := range []string{
+		"context length",
+		"context_length_exceeded",
+		"prompt is too long",
+		"maximum context",
+		"too many tokens",
+		"context window",
+		"request too large",
+		"exceeds the maximum",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyStatus(status int, body string) ErrorKind {
+	lower := strings.ToLower(body)
+	switch {
+	case status == 401 || status == 403:
+		return ErrorAuth
+	case status == 402:
+		return ErrorQuota
+	case status == 429:
+		return ErrorRateLimit
+	case ContextOverflowText(lower):
+		return ErrorContextOverflow
+	case status == 408 || status >= 500:
+		return ErrorTransient
+	case strings.Contains(lower, "insufficient_quota"), strings.Contains(lower, "quota exceeded"):
+		return ErrorQuota
+	case status >= 400:
+		return ErrorInvalidRequest
+	default:
+		return ErrorTransient
+	}
+}
+
+func summarizeBody(body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	}
+	if json.Unmarshal([]byte(body), &payload) == nil {
+		if payload.Error.Message != "" {
+			return truncate(payload.Error.Message, 500)
+		}
+		if payload.Message != "" {
+			return truncate(payload.Message, 500)
+		}
+	}
+	return truncate(body, 500)
+}
+
+func truncate(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	return text[:max] + "…"
+}

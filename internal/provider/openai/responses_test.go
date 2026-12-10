@@ -1,0 +1,197 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/provider"
+)
+
+func TestResponsesStreamText(t *testing.T) {
+	var payload map[string]any
+	var gotPath, gotAuth string
+	base := newServer(t, fixture(t, "responses_text.sse"), func(r *http.Request, raw []byte) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("authorization")
+		_ = json.Unmarshal(raw, &payload)
+	})
+	p, err := NewResponses(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	if err != nil {
+		t.Fatalf("NewResponses: %v", err)
+	}
+	stream, err := p.Stream(context.Background(), testResponsesRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	if gotPath != "/v1/responses" || gotAuth != "Bearer k" {
+		t.Errorf("path/auth = %q/%q", gotPath, gotAuth)
+	}
+	if payload["store"] != true || payload["max_output_tokens"] != float64(4096) {
+		t.Errorf("payload = %#v", payload)
+	}
+	reasoning, _ := payload["reasoning"].(map[string]any)
+	if reasoning["effort"] != "high" {
+		t.Errorf("reasoning = %#v", payload["reasoning"])
+	}
+	if payload["instructions"] != "you are ezpi" {
+		t.Errorf("instructions = %#v", payload["instructions"])
+	}
+	input, _ := payload["input"].([]any)
+	if len(input) != 1 {
+		t.Fatalf("input = %#v", payload["input"])
+	}
+	first, _ := input[0].(map[string]any)
+	if first["role"] != "user" {
+		t.Errorf("input[0] = %#v", first)
+	}
+
+	var text strings.Builder
+	var usage *pi.Usage
+	var stop pi.StopReason
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventText:
+			text.WriteString(event.Text)
+		case provider.EventUsage:
+			usage = event.Usage
+		case provider.EventDone:
+			stop = event.StopReason
+		case provider.EventError:
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+	}
+	if text.String() != "Hello there" {
+		t.Errorf("text = %q", text.String())
+	}
+	if stop != pi.StopReasonStop {
+		t.Errorf("stop = %q", stop)
+	}
+	if usage == nil {
+		t.Fatal("usage missing")
+	}
+	if usage.Input != 100 || usage.Output != 2 || usage.CacheRead != 20 || usage.TotalTokens != 122 {
+		t.Errorf("usage = %+v", usage)
+	}
+}
+
+func TestResponsesStreamReasoning(t *testing.T) {
+	base := newServer(t, fixture(t, "responses_reasoning.sse"), nil)
+	p, _ := NewResponses(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	stream, err := p.Stream(context.Background(), testResponsesRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var thinking strings.Builder
+	var itemID, signature string
+	for _, event := range events {
+		if event.Type != provider.EventThinking {
+			continue
+		}
+		thinking.WriteString(event.Text)
+		if event.ItemID != "" {
+			itemID = event.ItemID
+		}
+		if event.Signature != "" {
+			signature = event.Signature
+		}
+	}
+	if thinking.String() != "check the repo" {
+		t.Errorf("thinking = %q", thinking.String())
+	}
+	if itemID != "rs_1" || signature != "enc-abc" {
+		t.Errorf("item/signature = %q/%q", itemID, signature)
+	}
+}
+
+func TestResponsesFunctionCall(t *testing.T) {
+	base := newServer(t, fixture(t, "responses_function_call.sse"), nil)
+	p, _ := NewResponses(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	stream, err := p.Stream(context.Background(), testResponsesRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var call *provider.ToolCall
+	var stop pi.StopReason
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventToolCall:
+			call = event.ToolCall
+		case provider.EventDone:
+			stop = event.StopReason
+		}
+	}
+	if call == nil || call.ID != "call_a" || call.Name != "bash" || call.Arguments["command"] != "pwd" {
+		t.Errorf("call = %+v", call)
+	}
+	if stop != pi.StopReasonStop {
+		t.Errorf("stop = %q", stop)
+	}
+}
+
+func TestResponsesErrorEvent(t *testing.T) {
+	base := newServer(t, fixture(t, "responses_error.sse"), nil)
+	p, _ := NewResponses(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	stream, err := p.Stream(context.Background(), testResponsesRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+	var got error
+	for _, event := range events {
+		if event.Type == provider.EventError {
+			got = event.Err
+		}
+	}
+	if !provider.IsKind(got, provider.ErrorRateLimit) {
+		t.Errorf("error = %v", got)
+	}
+}
+
+func TestResponsesInputItems(t *testing.T) {
+	request := testResponsesRequest()
+	store := false
+	request.Model.Compat.SupportsStore = &store
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("task"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			{Type: pi.BlockThinking, Thinking: "reasoning", ID: "rs_9", EncryptedContent: "enc-9"},
+			pi.NewTextBlock("answer"),
+			pi.NewToolCallBlock("call_a", "bash", map[string]any{"command": "pwd"}),
+		}},
+		pi.NewToolResultMessage("call_a", "bash", "/tmp", false),
+	}
+	body, err := buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	if body.Store == nil || *body.Store {
+		t.Errorf("store = %v", body.Store)
+	}
+	if len(body.Include) != 1 || body.Include[0] != "reasoning.encrypted_content" {
+		t.Errorf("include = %#v", body.Include)
+	}
+	types := make([]string, 0, len(body.Input))
+	for _, item := range body.Input {
+		types = append(types, item.Type)
+	}
+	want := []string{"", "reasoning", "", "function_call", "function_call_output"}
+	if strings.Join(types, ",") != strings.Join(want, ",") {
+		t.Errorf("input item types = %v", types)
+	}
+	if body.Input[1].EncryptedContent != "enc-9" || body.Input[1].ID != "rs_9" {
+		t.Errorf("reasoning item = %+v", body.Input[1])
+	}
+	if body.Input[3].Arguments != `{"command":"pwd"}` {
+		t.Errorf("function call arguments = %q", body.Input[3].Arguments)
+	}
+}

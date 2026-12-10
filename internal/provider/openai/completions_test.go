@@ -1,0 +1,191 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/provider"
+)
+
+func TestCompletionsStreamText(t *testing.T) {
+	var payload map[string]any
+	base := newServer(t, fixture(t, "completions_text.sse"), func(r *http.Request, raw []byte) {
+		_ = json.Unmarshal(raw, &payload)
+	})
+	p, err := NewCompletions(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	if err != nil {
+		t.Fatalf("NewCompletions: %v", err)
+	}
+	stream, err := p.Stream(context.Background(), testCompletionsRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	if options, _ := payload["stream_options"].(map[string]any); options["include_usage"] != true {
+		t.Errorf("stream_options = %#v", payload["stream_options"])
+	}
+	if payload["reasoning_effort"] != "high" {
+		t.Errorf("reasoning_effort = %#v", payload["reasoning_effort"])
+	}
+	messages, _ := payload["messages"].([]any)
+	if len(messages) < 2 {
+		t.Fatalf("messages = %#v", payload["messages"])
+	}
+	if first, _ := messages[0].(map[string]any); first["role"] != "system" {
+		t.Errorf("messages[0] = %#v", messages[0])
+	}
+
+	var text strings.Builder
+	var usage *pi.Usage
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventText:
+			text.WriteString(event.Text)
+		case provider.EventUsage:
+			usage = event.Usage
+		case provider.EventError:
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+	}
+	if text.String() != "Hello world" {
+		t.Errorf("text = %q", text.String())
+	}
+	if usage == nil || usage.Input != 90 || usage.CacheRead != 10 || usage.TotalTokens != 102 {
+		t.Errorf("usage = %+v", usage)
+	}
+}
+
+func TestCompletionsToolCalls(t *testing.T) {
+	base := newServer(t, fixture(t, "completions_tools.sse"), nil)
+	p, _ := NewCompletions(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	stream, err := p.Stream(context.Background(), testCompletionsRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var calls []*provider.ToolCall
+	var stop pi.StopReason
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventToolCall:
+			calls = append(calls, event.ToolCall)
+		case provider.EventDone:
+			stop = event.StopReason
+		}
+	}
+	if len(calls) != 2 {
+		t.Fatalf("calls = %#v", calls)
+	}
+	if calls[0].ID != "call_a" || calls[0].Name != "bash" || calls[0].Arguments["command"] != "pwd" {
+		t.Errorf("call 0 = %+v", calls[0])
+	}
+	if calls[1].ID != "call_b" || calls[1].Arguments["command"] != "ls" {
+		t.Errorf("call 1 = %+v", calls[1])
+	}
+	if stop != pi.StopReasonToolUse {
+		t.Errorf("stop = %q", stop)
+	}
+}
+
+func TestCompletionsReasoning(t *testing.T) {
+	base := newServer(t, fixture(t, "completions_reasoning.sse"), nil)
+	p, _ := NewCompletions(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	stream, err := p.Stream(context.Background(), testCompletionsRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var thinking strings.Builder
+	var usage *pi.Usage
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventThinking:
+			thinking.WriteString(event.Text)
+		case provider.EventUsage:
+			usage = event.Usage
+		}
+	}
+	if thinking.String() != "think first and more" {
+		t.Errorf("thinking = %q", thinking.String())
+	}
+	if usage == nil || usage.Reasoning != 12 {
+		t.Errorf("usage = %+v", usage)
+	}
+}
+
+func TestCompletionsErrorEvent(t *testing.T) {
+	base := newServer(t, fixture(t, "completions_error.sse"), nil)
+	p, _ := NewCompletions(provider.Options{ID: "test", APIKey: "k", BaseURL: base})
+	stream, err := p.Stream(context.Background(), testCompletionsRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+	var got error
+	for _, event := range events {
+		if event.Type == provider.EventError {
+			got = event.Err
+		}
+	}
+	if !provider.IsKind(got, provider.ErrorRateLimit) {
+		t.Errorf("error = %v", got)
+	}
+}
+
+func TestCompletionsCompatMessages(t *testing.T) {
+	request := testCompletionsRequest()
+	request.Model.Compat = provider.Compat{
+		SupportsDeveloperRole:                       boolPtr(true),
+		RequiresToolResultName:                      boolPtr(true),
+		RequiresAssistantAfterToolResult:            boolPtr(true),
+		RequiresNonNullAssistantContent:             boolPtr(true),
+		RequiresReasoningContentOnAssistantMessages: boolPtr(true),
+		ThinkingFormat:                              "openrouter",
+		SupportsReasoningEffort:                     boolPtr(true),
+		MaxTokensField:                              "max_completion_tokens",
+	}
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("task"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			pi.NewThinkingBlock("why", "sig"),
+			pi.NewToolCallBlock("call_a", "bash", map[string]any{"command": "pwd"}),
+		}},
+		pi.NewToolResultMessage("call_a", "bash", "/tmp", false),
+	}
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	if body.MaxCompletionTokens == nil || *body.MaxCompletionTokens != 4096 {
+		t.Errorf("max_completion_tokens = %v", body.MaxCompletionTokens)
+	}
+	if body.Reasoning == nil || body.Reasoning.Effort != "high" {
+		t.Errorf("reasoning = %+v", body.Reasoning)
+	}
+	roles := make([]string, 0, len(body.Messages))
+	for _, message := range body.Messages {
+		roles = append(roles, message.Role)
+	}
+	want := []string{"developer", "user", "assistant", "tool", "assistant"}
+	if strings.Join(roles, ",") != strings.Join(want, ",") {
+		t.Errorf("roles = %v", roles)
+	}
+	assistant := body.Messages[2]
+	if assistant.ReasoningContent != "why" || len(assistant.ToolCalls) != 1 {
+		t.Errorf("assistant = %+v", assistant)
+	}
+	tool := body.Messages[3]
+	if tool.Name != "bash" || tool.ToolCallID != "call_a" {
+		t.Errorf("tool = %+v", tool)
+	}
+	if body.Messages[4].Content != " " {
+		t.Errorf("assistant after tool = %#v", body.Messages[4].Content)
+	}
+}

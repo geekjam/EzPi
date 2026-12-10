@@ -1,0 +1,247 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/cnjam/ezpi/internal/config"
+	"github.com/cnjam/ezpi/internal/version"
+)
+
+func printDoctorUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage: ezpi doctor
+
+Run offline self-checks: agent directory, settings/models/auth parsing, shell
+detection, session directory writability, unsupported APIs and pi extensions.
+`)
+}
+
+// cmdDoctor implements ezpi doctor.
+func cmdDoctor(g globalFlags, args []string, s Streams) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	var help bool
+	addHelpFlags(fs, &help)
+	g.register(fs)
+	ok, err := parseCommand(fs, args, &help, printDoctorUsage, s.Out)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%w: unexpected argument %q", ErrUsage, fs.Arg(0))
+	}
+
+	rep := newDoctorReport(s.Out)
+	fmt.Fprintf(rep.w, "ezpi doctor %s\n\n", version.Version)
+
+	agentDir, err := resolveAgentDir(g)
+	if err != nil {
+		rep.line("agent dir", err.Error(), "error")
+		return rep.finish()
+	}
+	agentExists := false
+	if info, statErr := os.Stat(agentDir); statErr == nil {
+		if info.IsDir() {
+			agentExists = true
+			rep.line("agent dir", agentDir, "ok")
+		} else {
+			rep.line("agent dir", agentDir+" (not a directory)", "error")
+		}
+	} else if errors.Is(statErr, os.ErrNotExist) {
+		rep.line("agent dir", agentDir+" (missing; create it or pass --agent-dir)", "error")
+	} else {
+		rep.line("agent dir", statErr.Error(), "error")
+	}
+
+	settings, settingsErr := loadSettings(agentDir)
+	settingsPath := filepath.Join(agentDir, "settings.json")
+	switch {
+	case settingsErr != nil:
+		rep.line("settings.json", settingsErr.Error(), "error")
+	case !fileExists(settingsPath):
+		rep.line("settings.json", "not found (using defaults)", "warn")
+	default:
+		rep.line("settings.json", fmt.Sprintf("provider=%s model=%s thinking=%s",
+			orDash(settings.DefaultProvider), orDash(settings.DefaultModel), settings.DefaultThinkingLevel), "ok")
+	}
+	if settingsErr == nil && settings != nil {
+		if unknown := nonBashTools(settings.DefaultTools); len(unknown) > 0 {
+			rep.line("defaultTools", "only bash is available in v1: "+strings.Join(unknown, ", "), "warn")
+		}
+	}
+
+	models, issues, modelsErr := config.LoadModelsLenient(filepath.Join(agentDir, "models.json"))
+	if modelsErr != nil {
+		rep.line("models.json", modelsErr.Error(), "error")
+	} else {
+		modelCount := 0
+		for _, provider := range models.ProviderList() {
+			modelCount += len(provider.Models)
+		}
+		rep.line("models.json", fmt.Sprintf("%d provider(s), %d model(s)", len(models.Providers), modelCount), "ok")
+		for _, issue := range issues {
+			level := "error"
+			if issue.Warning {
+				level = "warn"
+			}
+			rep.line("models.json", issue.Message, level)
+		}
+	}
+
+	authPath := filepath.Join(agentDir, "auth.json")
+	auth, authErr := config.LoadAuth(authPath)
+	switch {
+	case authErr != nil:
+		rep.line("auth.json", authErr.Error(), "error")
+	case !fileExists(authPath):
+		rep.line("auth.json", "not found (no credentials)", "warn")
+	default:
+		rep.line("auth.json", fmt.Sprintf("%d credential(s)", len(auth.Providers())), "ok")
+		if warning := auth.PermWarning(); warning != "" {
+			rep.line("auth.json", warning, "warn")
+		}
+		for _, provider := range auth.Providers() {
+			if cred, ok := auth.Credential(provider); ok && cred.Type != "api_key" {
+				rep.line("auth.json", fmt.Sprintf("provider %q uses %s (ezpi supports api keys only)", provider, cred.Type), "warn")
+			}
+		}
+	}
+
+	shellPath, shellSource := detectShell(settings)
+	if shellPath == "" {
+		rep.line("shell", "no bash found (set shellPath in settings.json)", "error")
+	} else {
+		rep.line("shell", fmt.Sprintf("%s (%s)", shellPath, shellSource), "ok")
+	}
+
+	if sessionDir, sessionErr := resolveSessionDir(g, agentDir, settings); sessionErr != nil {
+		rep.line("session dir", sessionErr.Error(), "error")
+	} else if !agentExists {
+		rep.line("session dir", "skipped (agent directory missing)", "warn")
+	} else if writeErr := probeWritable(sessionDir); writeErr != nil {
+		rep.line("session dir", fmt.Sprintf("%s (%v)", sessionDir, writeErr), "error")
+	} else {
+		rep.line("session dir", sessionDir+" (writable)", "ok")
+	}
+
+	if settingsErr == nil && settings != nil && len(settings.Packages) > 0 {
+		rep.line("[Compat]", fmt.Sprintf("packages: %d not loaded (ezpi does not run TypeScript extensions): %s",
+			len(settings.Packages), strings.Join(settings.Packages, ", ")), "warn")
+	}
+	if entries, err := os.ReadDir(filepath.Join(agentDir, "extensions")); err == nil && len(entries) > 0 {
+		rep.line("[Compat]", fmt.Sprintf("extensions: %d entries not loaded (ezpi does not run TypeScript extensions)", len(entries)), "warn")
+	}
+
+	return rep.finish()
+}
+
+// doctorReport renders the aligned doctor report and counts findings. It uses
+// fixed column widths rather than tabwriter so that absolute paths do not
+// change the layout and golden tests stay stable.
+type doctorReport struct {
+	w        io.Writer
+	problems int
+	warnings int
+}
+
+func newDoctorReport(w io.Writer) *doctorReport {
+	return &doctorReport{w: w}
+}
+
+func (r *doctorReport) line(label, detail, level string) {
+	fmt.Fprintf(r.w, "%-14s %-5s %s\n", label, level, detail)
+	switch level {
+	case "error":
+		r.problems++
+	case "warn":
+		r.warnings++
+	}
+}
+
+func (r *doctorReport) finish() error {
+	fmt.Fprintf(r.w, "\n%d problem(s), %d warning(s)\n", r.problems, r.warnings)
+	if r.problems > 0 {
+		return fmt.Errorf("%d problem(s) found", r.problems)
+	}
+	return nil
+}
+
+// detectShell resolves bash the same way the bash tool will (Standards.md
+// §3.2): settings.shellPath, then Git for Windows locations, then PATH.
+func detectShell(settings *config.Settings) (path, source string) {
+	if settings != nil && settings.ShellPath != "" {
+		return settings.ShellPath, "settings.shellPath"
+	}
+	if runtime.GOOS == "windows" {
+		for _, envName := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+			if root := os.Getenv(envName); root != "" {
+				candidate := filepath.Join(root, "Git", "bin", "bash.exe")
+				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+					return candidate, "Git for Windows"
+				}
+			}
+		}
+		if candidate, err := exec.LookPath("bash.exe"); err == nil {
+			return candidate, "PATH"
+		}
+		return "", ""
+	}
+	if candidate, err := exec.LookPath("bash"); err == nil {
+		return candidate, "PATH"
+	}
+	return "", ""
+}
+
+// probeWritable verifies that dir can be created and written to.
+func probeWritable(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".ezpi-doctor-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Remove(name)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func orDash(value string) string {
+	if value == "" {
+		return "-"
+	}
+	return value
+}
+
+// nonBashTools returns the defaultTools entries that are not bash. v1 only
+// ships bash, so anything else is worth a warning (README.md §7.1).
+func nonBashTools(tools []string) []string {
+	var out []string
+	for _, tool := range tools {
+		name := strings.TrimPrefix(strings.TrimPrefix(tool, "+"), "-")
+		name = strings.TrimSpace(name)
+		if name == "" || name == "bash" {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}

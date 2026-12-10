@@ -1,0 +1,12 @@
+ezpi doctor 0.1.0-dev
+
+agent dir      ok    $TMP
+settings.json  ok    provider=anthropic-proxy model=claude-sonnet-5 thinking=high
+defaultTools   warn  only bash is available in v1: codemode
+models.json    ok    2 provider(s), 2 model(s)
+auth.json      ok    1 credential(s)
+shell          ok    $TMP/bin/bash (settings.shellPath)
+session dir    ok    $TMP/sessions (writable)
+[Compat]       warn  packages: 1 not loaded (ezpi does not run TypeScript extensions): npm:@juicesharp/rpiv-ask-user-question
+
+0 problem(s), 2 warning(s)

@@ -1,0 +1,217 @@
+# FileTree —— 目录结构与职责
+
+本文档描述 ezpi 仓库的**目标结构**（尚未实现，供 `/ezplan` 拆解任务）。原则：
+
+1. 可执行入口只有 `cmd/ezpi`；其余全部在 `internal/`，不对外暴露 API。
+2. `internal/pi` 只负责 **pi 的格式兼容**（会话、消息、技能、模板、主题），不负责"从哪读"；路径与文件读取在 `internal/config`。
+3. `internal/tui` 与 `internal/headless` 是同一套 agent 事件（`internal/agent/events.go`）的两个消费者；agent 不知道界面存在。
+
+## 1. 仓库树
+
+```text
+ezpi/
+├── go.mod                        # module github.com/cnjam/ezpi（初始化时可按实际仓库改）
+├── go.sum
+├── LICENSE                       # MIT
+├── README.md                     # 项目说明（入口文档）
+├── FileTree.md                   # 本文件
+├── Standards.md                  # 编码与兼容规范
+├── Makefile                      # build / test / lint / release 快捷入口
+├── .github/workflows/ci.yml      # gofmt、go vet、staticcheck、go test（Linux/macOS/Windows 三平台）
+├── cmd/
+│   └── ezpi/
+│       └── main.go               # 唯一 main：解析 os.Args，交给 internal/cli
+├── internal/
+│   ├── cli/                      # 参数解析、子命令路由、退出码
+│   │   ├── cli.go                # 顶层路由与 --help
+│   │   ├── flags.go              # -c/--resume/--fork/-p/--json/--model/--thinking/--agent-dir ...
+│   │   ├── run.go                # 交互与无头的入口（选择 TUI 或 headless）
+│   │   ├── models.go             # ezpi models
+│   │   ├── auth.go               # ezpi auth list|set|remove
+│   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
+│   │   ├── sessions.go           # ezpi sessions list|rm|export|import
+│   │   ├── skills.go             # ezpi skills
+│   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
+│   │   ├── doctor.go             # ezpi doctor（离线自检）
+│   │   └── version.go            # ezpi version
+│   ├── config/                   # pi 配置的读取/写回（含 JSONC）
+│   │   ├── jsonc.go              # 与 pi 的 stripJsonComments 行为完全一致的解析前处理
+│   │   ├── paths.go              # agent dir、session dir、会话目录/文件名规则
+│   │   ├── settings.go           # settings.json 子集 + 未知键保留写回
+│   │   ├── models.go             # models.json（providers/models/modelOverrides/compat 子集）
+│   │   ├── auth.go               # auth.json（api_key；$ENV 与 !命令 取值；0600）
+│   │   ├── keybindings.go        # keybindings.json
+│   │   ├── mcp.go                # mcp.json
+│   │   ├── trust.go              # trust.json
+│   │   └── ezpi.go               # ezpi.json（ezpi 自己的旋钮）
+│   ├── pi/                       # pi 格式兼容层（不含文件系统路径决策）
+│   │   ├── errors.go             # 共享哨兵错误（ErrNoCredentials、ErrUnsupportedAPI 等）
+│   │   ├── message.go            # AgentMessage、content blocks、Usage、stopReason
+│   │   ├── session.go            # v3 JSONL：读写、id/parentId 树、resume、fork、clone
+│   │   ├── context.go            # 会话树 → 模型消息（compaction/firstKeptEntryId 语义）
+│   │   ├── sanitize.go           # 会话目录名：--path-- 规则
+│   │   ├── skills.go             # SKILL.md front-matter、发现顺序、清单行
+│   │   ├── prompts.go            # 提示词模板：$1/$@/${1:-default} 替换与参数引号规则
+│   │   ├── theme.go              # 主题 JSON 子集：vars 解析、颜色形式、校验
+│   │   └── compat.go             # extensions/packages 探测与警告文案
+│   ├── provider/                 # 模型协议适配
+│   │   ├── provider.go           # Provider 接口、Registry、统一的错误类型
+│   │   ├── types.go              # Request / Stream / Event / ToolSpec
+│   │   ├── anthropic/            # anthropic-messages（SSE，含 thinking 与 cache 字段）
+│   │   ├── openai/
+│   │   │   ├── responses.go      # openai-responses（含 reasoning、store/stream 约束）
+│   │   │   ├── completions.go    # openai-completions（含 reasoning_effort 等兼容开关）
+│   │   │   └── sse.go            # 两家共用的 SSE 读取
+│   │   └── fake/                 # 测试用假 provider（脚本化响应）
+│   ├── agent/                    # agent 循环（不认识界面）
+│   │   ├── agent.go              # 会话级状态：模型、上下文、工具、限额
+│   │   ├── turn.go               # 单轮：组装请求 → 流式 → 工具 → 落盘
+│   │   ├── retry.go              # 退避、Retry-After、中断流重试
+│   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
+│   │   ├── events.go             # 对外事件（TUI 与 --json 共用）
+│   │   └── queue.go              # steering / follow-up 消息队列
+│   ├── context/                  # 模型可编辑上下文
+│   │   ├── context.go            # context.json 读写、校验、规范化、备份
+│   │   ├── watch.go              # mtime+size+hash 变更检测
+│   │   ├── edit.go               # 变更应用、before/after token 统计、事件
+│   │   ├── compact.go            # 自动压缩与最后兜底压缩
+│   │   └── archive.go            # outputs/compaction-*.json 归档
+│   ├── meter/                    # 仪表盘
+│   │   ├── meter.go              # 累计 token/费用/耗时，生成仪表盘行
+│   │   ├── pricing.go            # models.json cost + 内置价格表
+│   │   └── tokens.go             # 粗略 token 估算（窗口兜底判断用）
+│   ├── tool/                     # 工具层
+│   │   ├── tool.go               # 注册表、规范、调用与结果类型
+│   │   └── bash/
+│   │       ├── bash.go           # 工具实现（timeout_s / detached）
+│   │       ├── shell.go          # shell 解析：settings.shellPath → Windows Git Bash 顺序 → bash
+│   │       ├── env.go            # shell_environment_policy + PI_* 会话变量注入
+│   │       ├── proc_unix.go      # Setpgid/Setsid、进程组杀（!windows）
+│   │       ├── proc_windows.go   # 进程组、taskkill /T、DETACHED_PROCESS
+│   │       └── output.go         # 流式输出、上限截断、detached 日志
+│   ├── prompt/
+│   │   ├── prompt.md             # 内置运行时描述（约 200 词，英文）
+│   │   ├── prompt.go             # 组装 system 消息（sections）
+│   │   ├── contextfiles.go       # AGENTS.md / CLAUDE.md / AGENTS.override.md 发现链
+│   │   └── skills.go             # 技能清单行
+│   ├── tui/                      # Bubble Tea 界面
+│   │   ├── app.go                # 顶层 model、alt-screen、鼠标与窗口事件
+│   │   ├── theme.go              # 主题应用（pi 主题 → lipgloss 样式）
+│   │   ├── transcript.go         # 消息列表、折叠状态、滚动
+│   │   ├── editor.go             # 多行编辑器、粘贴折叠、光标
+│   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型）
+│   │   ├── completion.go         # / 命令与 @ 文件补全
+│   │   ├── keys.go               # 键位 → action 绑定
+│   │   ├── render/
+│   │   │   ├── message.go        # 用户/assistant 消息渲染
+│   │   │   ├── markdown.go       # glamour 渲染与代码块配色
+│   │   │   ├── tool.go           # $ 命令行、折叠提示、失败展开
+│   │   │   ├── thinking.go       # thinking 折叠块
+│   │   │   └── spinner.go        # ✳ 转圈词与耗时
+│   │   └── picker/
+│   │       ├── model.go          # 模型选择器（含 thinking level）
+│   │       ├── settings.go       # /settings
+│   │       ├── resume.go         # /resume
+│   │       └── slash.go          # 命令菜单（模板/技能/内置）
+│   ├── keymap/                   # pi 键位兼容
+│   │   ├── default.go            # 内置默认表（按平台差异）
+│   │   └── keymap.go             # keybindings.json 解析、组合键匹配
+│   ├── mcp/                      # MCP 客户端（只给 ezpi mcp 命令用，不进模型工具表）
+│   │   ├── client.go             # stdio 与 HTTP 传输
+│   │   └── tools.go              # tools/list、tools/call
+│   ├── headless/
+│   │   ├── print.go              # -p：过程到 stderr，总结到 stdout
+│   │   └── json.go               # --json：schema 1 事件流
+│   ├── log/
+│   │   ├── journal.go            # journal.jsonl（模型调用、重试、压缩）
+│   │   └── redact.go             # 密钥脱敏（日志与导出的唯一出口）
+│   └── version/
+│       └── version.go            # 版本号（ldflags 注入，单一来源）
+├── testdata/                     # golden 与样本文件
+│   ├── jsonc/                    # JSONC 样例（注释、尾随逗号、BOM、非法块注释）
+│   ├── settings/                 # settings.json 样例（未知键、嵌套值）
+│   ├── sessions/                 # 真实形状的 pi v3 JSONL 样本
+│   ├── models/                   # models.json（含注释、尾逗号、自定义 provider）
+│   ├── themes/                   # 主题 JSON
+│   └── tui/                      # 界面快照（渲染结果）
+└── test/                         # 端到端（假 provider 驱动，绝不触网）
+    ├── fake_provider.go
+    ├── e2e_tui_test.go
+    └── e2e_headless_test.go
+```
+
+## 2. 各层职责与依赖方向
+
+```text
+cmd/ezpi
+   └── internal/cli
+          ├── internal/config ──→ internal/pi（仅类型与格式）
+          ├── internal/agent ──→ internal/provider, internal/tool, internal/context,
+          │                      internal/meter, internal/prompt, internal/pi
+          ├── internal/tui ────→ internal/agent（只消费事件）, internal/keymap, internal/pi
+          ├── internal/headless→ internal/agent（只消费事件）
+          └── internal/mcp（独立，不被 agent 依赖）
+```
+
+- 依赖只能从上往下，禁止反向引用；`internal/agent` 不允许 import `internal/tui`。
+- `internal/provider` 不 import `internal/config`（模型定义由 `config` 解析后以值传入）。
+- `internal/pi` 不 import `internal/config`（不知道文件在哪）。
+- 事件结构定义在 `internal/agent/events.go`，TUI 与 `--json` 都从这里取字段。
+
+## 3. 运行时文件（用户机器上）
+
+ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）。
+
+### 3.1 读取与写回的 pi 文件
+
+| 路径 | 读 | 写 | 说明 |
+|---|---|---|---|
+| `settings.json` | ✅ | ✅ | `/model`、`/thinking`、`/settings` 写回；保留未知键 |
+| `models.json` | ✅ | ❌ | 只读（JSONC）；`ezpi auth set` 不写这里 |
+| `auth.json` | ✅ | ✅ | `ezpi auth set/remove`；文件权限 0600 |
+| `keybindings.json` | ✅ | ❌ | 只读 |
+| `mcp.json` | ✅ | ✅ | `ezpi mcp add/remove` 写回 |
+| `trust.json` | ✅ | ✅ | 信任决定 |
+| `AGENTS.md`、`CLAUDE.md`、`AGENTS.override.md` | ✅ | ❌ | 指令链 |
+| `SYSTEM.md`、`APPEND_SYSTEM.md` | ✅ | ❌ | 提示词替换/追加 |
+| `skills/**/SKILL.md` | ✅ | ❌ | 用户级技能 |
+| `prompts/*.md` | ✅ | ❌ | 提示词模板 |
+| `themes/*.json` | ✅ | ❌ | 主题 |
+| `sessions/--<path>--/*.jsonl` | ✅ | ✅ | pi v3 会话；ezpi 写的会话 pi 可 resume |
+| `extensions/`、`packages`（settings 中） | 探测 | ❌ | 仅警告 |
+
+### 3.2 ezpi 自己新增的文件（`<agent-dir>/ezpi.json` 与 `ezpi/` 子目录；pi 会忽略）
+
+```text
+<agent-dir>/
+├── ezpi.json                    可选，ezpi 自己的设置（bash 超时、限额、hooks、meter）
+└── ezpi/
+    ├── sessions/
+    │   └── <session-id>/
+    │       ├── context.json     模型可编辑的上下文（权威版本）
+    │       ├── context.bak.json 上一份通过校验的版本
+    │       ├── journal.jsonl    模型调用日志（token/费用/耗时/重试/压缩）
+    │       └── outputs/         detached 命令日志、压缩归档
+    └── cache/
+        └── pricing.json         可选的价格表缓存（离线用）
+```
+
+会话的**权威记录**始终是 pi 的 JSONL；`ezpi/sessions/<id>/` 只是运行期辅助数据，删除它不影响会话能 resume（上下文会从 JSONL 重建）。
+
+## 4. 命名约定
+
+| 对象 | 约定 | 例子 |
+|---|---|---|
+| 会话目录 | `--` + 去掉开头分隔符 + 把 `/`、`\`、`:` 换成 `-` + `--` | `--E--MyWork-textkit--` |
+| 会话文件 | `<ISO 时间戳（冒号换成 -）>_<uuid>.jsonl` | `2026-12-11T00-43-12.345Z_0192f3...jsonl` |
+| 会话 id | UUID（pi 默认） | `0192f3a1-…` |
+| 条目 id | 8 位十六进制 | `a0b1c2d3` |
+| Go 包 | 小写单词，不用下划线 | `provider`, `headless` |
+| Go 文件 | 小写下划线 | `contextfiles.go` |
+| 环境变量 | `PI_*`（兼容 pi）或 `EZPI_*`（仅 ezpi 新增） | `PI_CODING_AGENT_DIR`, `EZPI_AGENT_DIR` |
+
+## 5. 明确不存在的路径
+
+- 没有 `~/.ezpi/`：配置只有一个家（pi 的 agent 目录）。
+- 没有 `internal/web`、`internal/rpc`、`internal/desktop`：v1 非目标。
+- 没有 `internal/extension`：不执行 TypeScript。

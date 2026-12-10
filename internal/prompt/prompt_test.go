@@ -1,0 +1,154 @@
+package prompt
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestBuildPreambleAndEnvironment(t *testing.T) {
+	agentDir := t.TempDir()
+	cwd := t.TempDir()
+	contextPath := filepath.Join(agentDir, "ezpi", "sessions", "s1", "context.json")
+
+	sections, err := Build(Options{
+		AgentDir:    agentDir,
+		Cwd:         cwd,
+		ContextPath: contextPath,
+		Shell:       "/bin/bash",
+		Now:         time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+		GOOS:        "linux",
+		GitRoot:     cwd,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !strings.Contains(sections.Preamble, contextPath) {
+		t.Errorf("preamble does not mention the context path:\n%s", sections.Preamble)
+	}
+	if strings.Contains(sections.Preamble, ContextPathPlaceholder) {
+		t.Error("placeholder was not replaced")
+	}
+	for _, want := range []string{"- cwd: " + cwd, "- os: linux/", "- date: 2026-12-11",
+		"- shell: /bin/bash", "- git root: " + cwd, "- agent dir: " + agentDir} {
+		if !strings.Contains(sections.Environment, want) {
+			t.Errorf("environment missing %q:\n%s", want, sections.Environment)
+		}
+	}
+	if !strings.Contains(sections.System(), sections.Environment) {
+		t.Error("System() should include the environment block")
+	}
+}
+
+func TestBuildSystemAndAppendFiles(t *testing.T) {
+	agentDir := t.TempDir()
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.md"), "Custom system for {{CONTEXT_PATH}}")
+	writeFile(t, filepath.Join(agentDir, "APPEND_SYSTEM.md"), "Extra rules")
+
+	sections, err := Build(Options{
+		AgentDir: agentDir, Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		GOOS: "linux", Now: time.Unix(0, 0),
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !strings.HasPrefix(sections.Preamble, "Custom system for /ctx.json") {
+		t.Errorf("preamble = %q", sections.Preamble)
+	}
+	if !strings.HasSuffix(sections.Preamble, "Extra rules") {
+		t.Errorf("APPEND_SYSTEM.md not appended: %q", sections.Preamble)
+	}
+}
+
+func TestInstructionChain(t *testing.T) {
+	root := t.TempDir()
+	agentDir := t.TempDir()
+	writeFile(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeFile(t, filepath.Join(agentDir, "AGENTS.md"), "agent rules")
+	writeFile(t, filepath.Join(root, "AGENTS.md"), "root rules")
+	a := filepath.Join(root, "a")
+	b := filepath.Join(a, "b")
+	c := filepath.Join(b, "c")
+	writeFile(t, filepath.Join(a, "AGENTS.md"), "a rules")
+	writeFile(t, filepath.Join(a, "AGENTS.override.md"), "a override")
+	writeFile(t, filepath.Join(b, "CLAUDE.md"), "b claude")
+	if err := os.MkdirAll(c, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := GitRoot(c); got != root {
+		t.Fatalf("GitRoot = %q, want %q", got, root)
+	}
+
+	files := InstructionFiles(agentDir, c, true)
+	want := []string{
+		filepath.Join(agentDir, "AGENTS.md"),
+		filepath.Join(root, "AGENTS.md"),
+		filepath.Join(a, "AGENTS.override.md"),
+		filepath.Join(b, "CLAUDE.md"),
+	}
+	if len(files) != len(want) {
+		t.Fatalf("files = %v", files)
+	}
+	for i := range want {
+		if files[i] != want[i] {
+			t.Errorf("files[%d] = %q, want %q", i, files[i], want[i])
+		}
+	}
+
+	text, err := LoadInstructions(files)
+	if err != nil {
+		t.Fatalf("LoadInstructions: %v", err)
+	}
+	for _, want := range []string{"agent rules", "root rules", "a override", "b claude"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("instructions missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "a rules") {
+		t.Error("AGENTS.override.md should win over AGENTS.md")
+	}
+
+	untrusted := InstructionFiles(agentDir, c, false)
+	if len(untrusted) != 1 || untrusted[0] != filepath.Join(agentDir, "AGENTS.md") {
+		t.Errorf("untrusted files = %v", untrusted)
+	}
+}
+
+func TestSkillListFormatting(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	list := SkillList([]SkillLine{
+		{Name: "ezrun", Path: "skills/ezrun/SKILL.md", Description: "Execute task files."},
+		{Name: "", Description: "ignored"},
+		{Name: "long", Path: "long/SKILL.md", Description: long},
+	})
+	lines := strings.Split(list, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("lines = %d:\n%s", len(lines), list)
+	}
+	if lines[0] != "- ezrun (skills/ezrun/SKILL.md): Execute task files." {
+		t.Errorf("line 0 = %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "- long (long/SKILL.md): ") {
+		t.Errorf("line 1 = %q", lines[1])
+	}
+	description := strings.TrimPrefix(lines[1], "- long (long/SKILL.md): ")
+	if len([]rune(description)) != 200 {
+		t.Errorf("description runes = %d, want 200", len([]rune(description)))
+	}
+	if !strings.HasSuffix(description, "…") {
+		t.Errorf("description should end with an ellipsis: %q", description)
+	}
+}

@@ -1,0 +1,411 @@
+# Standards —— 编码与兼容规范
+
+本文件是 ezpi 的实现约束。凡是与 pi 的格式/行为相关的规定，都是**可测的契约**：改动它必须同时改测试与 `README.md` 的兼容表。
+
+## 1. 语言与工具链
+
+| 项 | 规定 |
+|---|---|
+| Go | `go.mod` 写 `go 1.24`；CI 用最新稳定版构建，额外跑一次 1.24 |
+| 模块路径 | `github.com/cnjam/ezpi`（初始化时可一次性改掉，之后不再变） |
+| 格式化 | `gofmt -l .` 必须为空；CI 强制 |
+| 静态检查 | `go vet ./...` + `staticcheck ./...`；CI 强制 |
+| 测试 | `go test -race ./...`；Windows / macOS / Linux 三平台 CI |
+| 构建 | `go build -trimpath -ldflags "-s -w -X internal/version.Version=$VER" ./cmd/ezpi` |
+
+### 1.1 依赖
+
+允许（且仅允许）以下第三方依赖，新增必须在本文件登记并说明理由、许可证：
+
+| 依赖 | 用途 | 许可证 |
+|---|---|---|
+| `github.com/charmbracelet/bubbletea/v2` | TUI 事件循环 | MIT |
+| `github.com/charmbracelet/bubbles/v2` | viewport、textarea、list 等组件 | MIT |
+| `github.com/charmbracelet/lipgloss/v2` | 样式与布局 | MIT |
+| `github.com/charmbracelet/glamour` | Markdown 渲染 | MIT |
+| `github.com/mattn/go-runewidth`（或 `rivo/uniseg`） | 东亚宽字符宽度 | MIT |
+| `golang.org/x/term` | `ezpi auth set` 的终端隐藏输入（间接依赖 `golang.org/x/sys`） | BSD-3-Clause |
+
+不引入：cobra/viper（用标准库 `flag` + 手写路由）、testify（用标准库 + golden 文件）、任何 SDK（HTTP/SSE 用标准库）。
+
+### 1.2 语言约定
+
+- 代码、注释、提交信息、界面文案：**英文**。面向用户的文档（本文件、`README.md`、`FileTree.md`）：**中文**。
+- 注释解释"为什么"，不解释"是什么"；导出标识符必须有 doc comment。
+- 每行 <= 120 字符（与 FreeHand/pi 一致，便于并排看）。
+- 不用 `init()` 做副作用；不用全局可变状态（`internal/version` 的 `Version` 除外）。
+- 不用 `panic` 处理可恢复错误；`main` 只在一处把 error 映射成退出码。
+
+## 2. 错误处理与退出码
+
+```go
+var (
+    ErrNoCredentials   = errors.New("no credentials")
+    ErrUnsupportedAPI  = errors.New("unsupported api")
+    ErrUnsupportedAuth = errors.New("unsupported auth method")
+    ErrContextOverflow = errors.New("context overflow")
+)
+```
+
+- 包装用 `fmt.Errorf("...: %w", err)`；判断用 `errors.Is/As`。
+- 用户可见错误：一句话说明 + 一行修复建议（英文），不含堆栈；调试信息进 `journal.jsonl`。
+- 退出码：`0` 正常；`1` 运行错误/触达限额；`2` 未能启动（无凭据、无任务、配置非法）；`130` 被中断（SIGINT / Ctrl-C）。
+- 进程内中断统一用 `context.Context`；SIGINT 只取消当前轮，不退出进程（TUI 里 Esc 同理）。
+
+## 3. 配置层（`internal/config`）
+
+### 3.1 JSONC 规则（必须与 pi 逐字节等价）
+
+pi 的 `stripJsonComments` 做两件事，ezpi 必须照做：
+
+1. 去掉 `//` 行注释（**不支持** `/* */` 块注释）。
+2. 去掉对象/数组末尾的尾随逗号。
+
+两趟都**不能**动字符串字面量内部。参考实现（TypeScript）：
+
+```js
+input.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, m => (m[0] === '"' ? m : ""))
+     .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (m, tail) => tail ?? (m[0] === '"' ? m : ""))
+```
+
+Go 侧实现一个字符级扫描器，并覆盖这些用例：
+
+| 输入 | 期望 |
+|---|---|
+| `{"url": "https://x//y"}` | 字符串内 `//` 保留 |
+| `{"s": "a,}"}` | 字符串内 `,}` 保留 |
+| `{"a": 1,}` / `[1,2,]` | 合法 |
+| `{"a": 1, // c`<br>`}` | 合法（行注释后换行） |
+| `/* c */` | 不合法（与 pi 一致） |
+| 带 BOM 的文件 | 先剥 BOM |
+| 行号/列号错误 | 报告原始文件的行列（剥注释不改变行号） |
+
+### 3.2 路径解析顺序
+
+| 目标 | 顺序（先命中者生效） |
+|---|---|
+| agent 目录 | `--agent-dir` → `EZPI_AGENT_DIR` → `PI_CODING_AGENT_DIR` → `~/.pi/agent` |
+| session 目录 | `--session-dir` → `PI_CODING_AGENT_SESSION_DIR` → `settings.sessionDir`（相对路径按 cwd 解析） → `<agent-dir>/sessions` |
+| shell | `settings.shellPath` → Windows: `%ProgramFiles%\Git\bin\bash.exe`、`%ProgramFiles(x86)%\Git\bin\bash.exe`、`PATH` 上的 `bash.exe` → 其他平台：`PATH` 上的 `bash` |
+
+### 3.3 写回规则
+
+只写 `settings.json`、`auth.json`、`mcp.json`、`trust.json`；**永不写** `models.json`。
+
+1. 读入（JSONC）→ `map[string]any`。
+2. 只改目标键；**未知键原样保留**（含 `packages`、`lastChangelogVersion` 这类 ezpi 不认识的键）。
+3. 写回前备份：`settings.json.bak-YYYYMMDD-HHMMSS`（与 pi 的备份命名一致）。
+4. 原子写：同目录临时文件 + `os.Rename`；`auth.json` 与临时文件权限 `0600`，其余 `0644`。
+5. 输出格式：2 空格缩进 + 末尾换行；注释会丢失（pi 自己写回时也一样，文档已说明）。
+6. 写入失败必须报告具体文件与原因，不静默忽略。
+
+### 3.4 密钥解析
+
+`auth.json` 的 `api_key` 条目：
+
+```json
+{ "anthropic-proxy": { "type": "api_key", "key": "!security find-generic-password -ws 'x'" } }
+```
+
+- `key` 三种形式：字面量、`$VAR`（读进程环境）、`!cmd`（执行命令取 stdout，进程内缓存一次）。
+- 优先级与 pi 一致：`auth.json` 的凭据 → `models.json` 的 `apiKey` → provider 默认环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 等，仅在前面都没有时由适配器读取）。
+- `type: "oauth"`：读出后返回 `ErrUnsupportedAuth`，提示"ezpi 不支持 OAuth 登录，请用 pi 登录或改用 API key"。
+- 任何日志/事件/导出都经过 `internal/log/redact.go`；禁止打印 `key`、`Authorization`、`apiKey` 字段。
+
+## 4. pi 会话格式（`internal/pi`）
+
+### 4.1 文件与目录
+
+- 目录：`--` + 绝对路径去掉开头的 `/` 或 `\` + 把 `/`、`\`、`:` 换成 `-` + `--`。
+- 文件：`<ISO8601 时间戳（冒号换成 -）>_<uuid>.jsonl`（与 pi 的 `session-manager.ts` 对齐；实现后加 golden 样本）。
+- 编码：UTF-8，一行一个 JSON 对象，`\n` 结尾，文件末尾无空行。
+
+### 4.2 条目
+
+首行必须是 header：
+
+```json
+{"type":"session","version":3,"id":"<uuid>","timestamp":"2026-12-11T00:43:12.345Z","cwd":"E:\\MyWork\\textkit"}
+```
+
+`/fork`、`/clone` 产生的会话额外带 `"parentSession":"<原文件绝对路径>"`。
+
+其余条目基类：`type`、`id`（8 位十六进制，文件内唯一）、`parentId`（根为 `null`）、`timestamp`（ISO 8601）。
+
+ezpi 写入的条目类型：
+
+| `type` | 何时写 | 必须字段 |
+|---|---|---|
+| `message` | 每条 user / assistant / toolResult；会话第一条请求前写一条 `system` | `message` |
+| `model_change` | 切换模型 | `provider`、`modelId` |
+| `thinking_level_change` | 切换思考等级 | `thinkingLevel` |
+| `session_info` | `/name` | `name` |
+| `compaction` | 自动或手动压缩 | `summary`、`firstKeptEntryId`、`tokensBefore` |
+| `custom_message` | 框架说明（如上下文校验失败），`display:false` | `customType`、`content`、`display` |
+| `custom` | ezpi 私有状态（预留，暂不使用） | `customType`、`data` |
+
+禁止写 `stopReason: "pending"` 的 assistant 消息（流式过程中的部分消息只存在内存里）。
+
+### 4.3 消息形状（与 pi 一致）
+
+```text
+// user
+{"role":"user","content":"...","timestamp":1733234401000}
+// assistant
+{"role":"assistant","content":[{"type":"text","text":"..."},
+                               {"type":"thinking","thinking":"...","thinkingSignature":"..."},
+                               {"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"ls"}}],
+ "api":"anthropic-messages","provider":"anthropic-proxy","model":"claude-sonnet-5",
+ "usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+          "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+ "stopReason":"toolUse","timestamp":1733234402000}
+// toolResult
+{"role":"toolResult","toolCallId":"call_1","toolName":"bash",
+ "content":[{"type":"text","text":"..."}],"isError":false,"timestamp":1733234403000}
+```
+
+- `stopReason` 只取 `stop | length | toolUse | error | aborted | deferred`。
+- `usage` 的 `reasoning` 已包含在 `output` 内，不得重复相加。
+- 未知字段读取时忽略，写回时保留（向前兼容 pi 的新字段）。
+- 读取旧版本（v1/v2）会话：能读就升级到 v3 再继续；不能读就报错，不猜测。
+
+### 4.4 恢复与分叉
+
+- resume：读取全部行，按 `id`/`parentId` 建树，取**最后一条条目**为叶子继续追加（与 pi 的隐式叶子一致）。
+- fork：新建文件，header 带 `parentSession`，把选定点之前的条目**逐字复制**（id 不变）。
+- clone：复制当前活动分支到末尾，新建文件。
+- 不实现文件锁：与 pi 相同，两个进程同时写同一会话是未定义行为；`ezpi sessions` 会显示会话是否被最近修改过，不阻止。
+
+## 5. Provider 层（`internal/provider`）
+
+### 5.1 接口
+
+```go
+type Provider interface {
+    ID() string                       // models.json 里的 provider 键
+    API() string                      // anthropic-messages | openai-responses | openai-completions
+    Stream(ctx context.Context, req Request) (Stream, error)
+}
+
+type Request struct {
+    Model     Model
+    System    string          // 已折叠的 system 内容
+    Messages  []pi.Message    // provider 中立消息
+    Tools     []ToolSpec      // v1 只有 bash
+    Thinking  ThinkingLevel
+    MaxTokens int
+}
+
+type Stream interface {
+    Events() <-chan Event             // text / thinking / toolCall / usage / done / error
+    Close() error
+}
+```
+
+- 适配器只做协议转换，不做重试、不做费用计算、不写会话。
+- `Request.Messages` 用 pi 的消息形状（`internal/pi`），这样 `context.json` 与会话文件可以直接复用。
+
+### 5.2 必守规则
+
+| 规则 | 说明 |
+|---|---|
+| thinking 签名 | Anthropic 的 `thinkingSignature`、Responses 的 `reasoning` 项必须原样保存并在下一轮回放；丢失签名会导致 400 |
+| usage 归一 | 各协议字段映射到 pi 的 `Usage`；缓存命中映射到 `cacheRead`，缓存写入映射到 `cacheWrite`。OpenAI 的 `prompt_tokens`/`input_tokens` 含缓存命中，映射时从 `input` 中扣除，保证 `input + cacheRead + cacheWrite` 是真实输入总量 |
+| 错误分类 | `auth`、`quota`、`invalid_request`、`rate_limit`、`transient`、`network`、`context_overflow`；只有 `rate_limit`/`transient`/`network` 重试 |
+| 重试 | 指数退避，起始 200ms，±10% 抖动，尊重 `Retry-After`（秒或 HTTP 日期），上限取 `settings.retry.*` |
+| 流中断 | 丢弃本轮已收到的部分文本，整轮重发；已完成的工具结果保留 |
+| 空闲超时 | `settings.httpIdleTimeoutMs`（默认 300000）；只收到 keep-alive 时放宽 4 倍 |
+| 取消 | `ctx` 取消立即关闭连接；已收到的文本保留给界面（与 pi/FreeHand 一致） |
+| 不支持的 api | 启动即报错并列出支持的三种 api 与出错的 provider 名 |
+
+### 5.3 协议覆盖
+
+| api | 状态 | 备注 |
+|---|---|---|
+| `anthropic-messages` | v1 | SSE；thinking；cache_control；`compat.supportsTemperature` 等兼容开关按需读取 |
+| `openai-responses` | v1 | SSE；reasoning；`store`/`stream` 约束；`max_output_tokens` 可关 |
+| `openai-completions` | v1 | SSE；`reasoning_effort` 与 `compat.thinkingFormat` 的常用取值；`stream_options.include_usage` |
+| `google-generative-ai`、`bedrock-converse-stream`、`mistral-conversations`、`typesafe-system-one` | 不支持 | 配置里出现时给出明确错误，不静默跳过 |
+
+`models.json` 的 `compat` 只需实现与所支持协议相关的字段；未实现的字段读取后忽略，并在 `ezpi doctor` 中列一条提示。
+
+## 6. 工具层（`internal/tool`）
+
+v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出现其他名字时警告一次，仍只提供 `bash`。
+
+| 规则 | 规定 |
+|---|---|
+| 入参 | `command`（必填）、`timeout_s`（可选，clamp 到 1–86400）、`detached`（可选） |
+| 默认超时 | `ezpi.json` 的 `bash_timeout_s`（默认 120） |
+| 工作目录 | 会话 cwd；不限制可写范围（无 sandbox） |
+| 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …` |
+| 退出码 | 非零时结果标记 `isError: true`，并在输出尾部追加 `[exit code N]` |
+| 超时 | 杀进程组（Unix `Setpgid`；Windows Job Object / `taskkill /T`），结果标注 `[timeout after Ns]` |
+| detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<agent-dir>/ezpi/sessions/<id>/outputs/` |
+| 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
+| 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
+| hooks | `pre_bash` 非零退出 → 命令不执行，输出作为错误结果返回；`post_bash`、`post_turn` 不影响结果 |
+
+## 7. 上下文（`internal/context`）
+
+### 7.1 `context.json`
+
+```json
+{
+  "version": 1,
+  "messages": [
+    { "role": "user", "content": "给 textkit.py 加一个 word_count", "timestamp": 1733234401000 },
+    { "role": "assistant", "content": [{ "type": "text", "text": "先看现有代码" }], "timestamp": 1733234402000 }
+  ]
+}
+```
+
+- 这是**唯一**发送给模型的历史来源；会话 JSONL 只做记录与界面展示。
+- assistant 消息在 `context.json` 里只要求 `role`、`content`、`timestamp`；`api`、`provider`、`model`、`usage`、`stopReason` 由框架在写入会话 JSONL 时补齐。
+- 首次创建：从会话树按 pi 语义（含 compaction 的 `firstKeptEntryId`）投影；之后不再自动重建。
+- 校验：角色合法、`toolCall.id` 唯一、`toolResult.toolCallId` 必须能对上、assistant 内容非空、图片块按模型 `input` 能力裁剪。
+- 失败处理：保留上一份有效版本；向 `context.json` 追加一条 user 文本 `[ezpi] context.json failed to parse: <err>; using the last valid version.`，并在会话里写一条 `custom_message`（`display:false`）。
+- 变更检测：`mtime + size + sha256`；每轮请求前与工具执行后各检查一次。
+- 备份：每次成功应用后写 `context.bak.json`（原子写）。
+- 事件：`context_edit`（`before_tokens`、`after_tokens`、`when`）。
+
+### 7.2 仪表盘行
+
+固定格式（`meter: false` 时关闭）：
+
+```text
+[turn 3 · ctx 42.1k (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+```
+
+- `ctx` = 本次请求的输入 token 总数；`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
+- 作为 user 消息的 text 块追加到 `context.json` 尾部；模型可以删。
+- 同时写入会话 JSONL（`custom_message`，`display:false`），保证 pi resume 后仍能看到历史开销。
+
+### 7.3 压缩
+
+- 默认关闭（`settings.json` 未写 `compaction` 时）。
+- 开启时：阈值 = 模型窗口 - `compaction.reserveTokens`；保留最近 `keepRecentTokens`。
+- 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。
+- 关闭时的兜底：请求超过 `窗口 - reserveTokens` 或服务端返回 overflow 时压缩一次并重试；仍失败则以 `context_overflow` 结束本轮。
+- 任何压缩都写 `journal.jsonl`（kind=`compaction`）与会话的 `compaction` 条目。
+
+## 8. 提示词（`internal/prompt`）
+
+### 8.1 内置提示词
+
+- `prompt.md` 约 200 词、**纯描述、无规则**；不写"先读文件再改"这类流程。
+- 必须包含：框架只做三件事（发送、执行工具、追加结果）；可编辑上下文路径；改动即生效；每轮一行开销；完成时不调用工具直接回复。
+- 总预算：system + 工具描述 <= 400 token。改提示词必须在 PR 里贴出前后 token 数。
+- `SYSTEM.md` 整体替换；`APPEND_SYSTEM.md` 追加在内置提示词之后；两者都只从受信任目录加载。
+
+### 8.2 指令链
+
+顺序：`<agent-dir>/AGENTS.md` → 仓库根到 cwd 的每一级（`AGENTS.override.md` > `AGENTS.md` > `CLAUDE.md`）。
+项目级文件仅在目录受信任时加载；非交互运行不询问，按"未受信任"处理并在 stderr 说明。
+
+### 8.3 技能清单
+
+每个技能一行：`- <name> (<相对路径>): <description>`，描述截断到 200 字符。技能正文只在模型读取时进入上下文。
+
+## 9. TUI（`internal/tui`）
+
+### 9.1 布局与文案
+
+- 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
+- 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
+- 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
+- 主题从 `settings.theme` 与 `themes/*.json` 读取；支持的颜色形式：十六进制、256 色索引、变量引用；`oklch`/`okhsl` 解析失败时回退到内置主题并警告。
+- `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
+
+### 9.2 渲染约束
+
+| 约束 | 数值/做法 |
+|---|---|
+| 增量渲染 | 缓存已渲染的消息块，只在折叠/换行/主题/宽度变化时失效 |
+| 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染 |
+| 大对话 | 10k 条消息下滚动保持流畅；viewport 只渲染可见区间 |
+| 宽度 | 用 `uniseg`/`runewidth` 计算显示宽度，CJK 按 2 列 |
+| 阻塞 | `Update` 内不做 IO；IO 一律通过 `tea.Cmd` |
+| 中断 | Esc 取消 `context.Context`；正在跑的命令被杀掉；已收到的文本保留 |
+
+### 9.3 键位
+
+- action id 与 pi 的 `keybindings.json` 一致（`tui.input.submit`、`app.interrupt` 等），只实现本文件登记的子集。
+- 解析 `ctrl+shift+x`、`alt+enter` 等组合；Windows 上 `ctrl+z` 无默认绑定。
+- 键位冲突时：应用级 > 编辑器级，并记录警告。
+
+### 9.4 编辑器
+
+- 多行、支持 CJK/IME、粘贴超过 10 行折叠为 `[pasted N lines]`。
+- `/` 打开命令菜单（内置 + 模板 + 技能），`@` 打开文件补全（遵守 `.gitignore`，最多 200 项）。
+- `!` 进入本地 shell 模式，输出进入下一条消息；`!!` 不进入。
+- 草稿在切换模型/会话/重载后保留。
+
+## 10. 无头与事件（`internal/headless`）
+
+- `-p`：stdout 只输出最终总结；过程（工具调用、重试、错误）走 stderr。
+- `--json`：stdout 每行一个事件对象；`schema` 固定为 `1`；首个事件 `session`，最后一个 `result`。
+- 事件字段只增不改；删除或改变含义必须升 `schema`。
+- 事件结构定义在 `internal/agent/events.go`，TUI 用同一份结构，禁止复制粘贴一份。
+- 无头模式不 import `internal/tui`（CI 用 `go list -deps` 检查）。
+
+## 11. 日志与脱敏
+
+- `journal.jsonl`：每次模型调用一行（`turn`、`provider`、`model`、`usage`、`cost`、`duration_ms`、`retries`、`stop_reason`、`kind`）。
+- 脱敏在写入层做：字段名命中 `key|token|secret|authorization|password`（大小写不敏感）一律替换为 `***`；错误文本里出现的 `sk-…`、`Bearer …` 也替换。
+- 会话 JSONL 与导出文件不写密钥；`--json` 事件不含密钥。
+- 临时文件权限 `0600`（涉及密钥）或 `0644`（普通），退出时清理。
+
+## 12. 测试
+
+| 类型 | 要求 |
+|---|---|
+| 单元测试 | 表驱动；覆盖 JSONC、会话读写、消息投影、usage 映射、路径命名、提示词模板替换 |
+| golden | `testdata/` 下的会话、配置、主题、TUI 快照；用 `-update` flag 更新 |
+| provider | 用 `internal/provider/fake` 与本地 SSE fixture；**绝不**调用真实 API、绝不读 `~/.pi/agent` 的真实密钥 |
+| TUI | 固定宽度/高度/主题渲染成字符串做快照；避免时间与随机数（转圈词用固定种子） |
+| 端到端 | 假 provider + 真 bash 工具 + 临时目录；断言会话 JSONL 形状与 `--json` 事件序列 |
+| 兼容 | `testdata/sessions/` 里放真实 pi 生成的会话样本；ezpi 读→写→pi 能读（CI 有 pi 时跑，没有则跳过并报告） |
+| 竞态 | CI 跑 `go test -race ./...` |
+| 覆盖率 | `internal/provider`、`internal/pi`、`internal/context` >= 80% |
+
+测试里禁止：真实网络、真实密钥、真实 `~/.pi/agent`、依赖系统时间的断言。
+
+## 13. 安全
+
+- 不做 sandbox，不弹审批；文档必须显式声明（`README.md` §13）。
+- 信任决定只影响指令/技能/模板/主题是否加载；不限制命令。
+- `auth.json` 读写权限 `0600`；写回时先备份。
+- 项目目录不能改变 ezpi 配置：不读项目里的 `settings.json`、`models.json`、`mcp.json`、`keybindings.json`。
+- 不自动更新、不上报遥测、不发起与模型无关的网络请求。
+
+## 14. 性能预算
+
+| 指标 | 目标 |
+|---|---|
+| 冷启动到首帧 | < 150ms（无网络） |
+| 配置解析 | < 10ms |
+| bash 启动开销 | < 20ms（Unix） |
+| 流式渲染延迟 | < 33ms/帧 |
+| 5k 消息会话内存 | < 60MB |
+
+## 15. 提交、版本与发布
+
+- 提交信息：`<area>: <imperative summary>`，英文，<= 72 字符；`area` 取 `config`、`pi`、`provider`、`agent`、`context`、`tool`、`tui`、`headless`、`keymap`、`mcp`、`cli`、`docs`。
+- 一个提交只做一件事；行为变化必须带测试。
+- 版本单一来源：`internal/version.Version`（ldflags 注入）；`CHANGELOG.md` 按 Keep a Changelog 记录。
+- 标签 `vX.Y.Z`；发布产物：linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64。
+- 破坏 pi 兼容性的改动（会话格式、配置语义）必须升 minor 版本并在 `CHANGELOG.md` 里单列。
+
+## 16. 兼容性回归清单
+
+改动以下内容时，必须同步更新 `README.md` 的兼容表并补 golden 测试：
+
+- [ ] `settings.json` 支持的键或默认值
+- [ ] `models.json` 的解析字段与 `compat` 子集
+- [ ] `auth.json` 的密钥形式与优先级
+- [ ] 会话目录/文件命名、条目类型、消息字段
+- [ ] 会话 resume / fork / clone 语义
+- [ ] 技能、模板、主题的发现路径与格式
+- [ ] 键位 action id 与默认绑定
+- [ ] `--json` 事件字段
