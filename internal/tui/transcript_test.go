@@ -254,3 +254,88 @@ func TestTranscriptScrollKeepsFollowingWhenContentFits(t *testing.T) {
 		t.Fatal("ScrollToBottom must resume following")
 	}
 }
+
+func TestEntryAtLine(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(60, 20)
+	tr.Add(&Entry{Kind: EntryNote, Text: "hello"})
+	tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "1\n2\n3\n4\n5\n6"}})
+	tr.Add(&Entry{Kind: EntryThinking}) // empty block renders no lines
+	tr.Add(&Entry{Kind: EntryThinking, Text: "why"})
+	tr.Add(&Entry{Kind: EntryNote, Text: "tail"})
+
+	if got := tr.TotalLines(); got != 8 {
+		t.Fatalf("total lines = %d; want 8", got)
+	}
+	tests := []struct {
+		line  int
+		index int
+		row   int
+		ok    bool
+	}{
+		{line: 0, index: 0, row: 0, ok: true},
+		{line: 1, index: 1, row: 0, ok: true},
+		{line: 5, index: 1, row: 4, ok: true},
+		{line: 6, index: 3, row: 0, ok: true}, // the empty entry at index 2 is skipped
+		{line: 7, index: 4, row: 0, ok: true},
+		{line: -1, ok: false},
+		{line: 8, ok: false},
+	}
+	for _, tt := range tests {
+		index, row, ok := tr.EntryAtLine(tt.line)
+		if ok != tt.ok || (ok && (index != tt.index || row != tt.row)) {
+			t.Errorf("EntryAtLine(%d) = (%d, %d, %v); want (%d, %d, %v)",
+				tt.line, index, row, ok, tt.index, tt.row, tt.ok)
+		}
+	}
+
+	empty := NewTranscript(testTheme(t))
+	empty.SetSize(40, 5)
+	if _, _, ok := empty.EntryAtLine(0); ok {
+		t.Error("an empty transcript has no entry for line 0")
+	}
+}
+
+func TestAnchorEntry(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 4)
+	for i := 0; i < 18; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: fmt.Sprintf("entry %d", i)})
+	}
+	tool := tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "1\n2\n3\n4\n5\n6\n7\n8"}})
+	for i := 0; i < 10; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: "tail"})
+	}
+
+	tr.ScrollLines(-10)
+	if tr.Follow() {
+		t.Fatal("precondition: scrolling up must stop following")
+	}
+	index, row, ok := tr.EntryAtLine(tr.starts[tool] + 1)
+	if !ok || index != tool {
+		t.Fatalf("line maps to (%d, %d, %v); want tool entry %d", index, row, ok, tool)
+	}
+
+	tr.ToggleEntry(index)
+	tr.AnchorEntry(index, row)
+	if tr.Follow() {
+		t.Error("AnchorEntry must keep the view scrolled away from the tail")
+	}
+	if tr.anchor != index || tr.anchorLine != row {
+		t.Errorf("anchor = (%d, %d); want (%d, %d)", tr.anchor, tr.anchorLine, index, row)
+	}
+	start := tr.startLine()
+	if start < tr.starts[index] || start >= tr.starts[index]+tr.blockLen(index) {
+		t.Errorf("start line %d is outside entry %d [%d, %d)", start, index, tr.starts[index], tr.starts[index]+tr.blockLen(index))
+	}
+
+	// Collapsing shrinks the block; an out-of-range row is clamped to its last line.
+	tr.ToggleEntry(index)
+	tr.AnchorEntry(index, 99)
+	if want := tr.blockLen(index) - 1; tr.anchorLine != want {
+		t.Errorf("anchorLine = %d; want %d after clamp", tr.anchorLine, want)
+	}
+	if tr.Follow() {
+		t.Error("a clamped anchor must keep the view scrolled away")
+	}
+}

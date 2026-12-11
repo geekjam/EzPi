@@ -1649,6 +1649,45 @@ func (a *App) currentTime() time.Time {
 	return a.now()
 }
 
+// foldableEntry reports whether a click may toggle the entry. Tool and
+// thinking blocks fold; thinking blocks stay inert while hideThinkingBlock
+// keeps them folded regardless of per-entry state (Standards.md §9.2).
+func (a *App) foldableEntry(index int) bool {
+	entry := a.transcript.Entry(index)
+	if entry == nil {
+		return false
+	}
+	switch entry.Kind {
+	case EntryTool:
+		return true
+	case EntryThinking:
+		return !a.meta.HideThinking
+	}
+	return false
+}
+
+// toggleBlockAt flips the fold state of the tool or thinking block under the
+// mouse, pi's MouseRegion click behavior. Only click releases reach this path,
+// so dragging still selects text inside foldable blocks.
+func (a *App) toggleBlockAt(x, y int) bool {
+	if a.overlay != overlayNone || a.width <= 0 {
+		return false
+	}
+	visible, first := a.transcript.VisibleLines()
+	if y < 0 || y >= len(visible) {
+		return false
+	}
+	index, row, ok := a.transcript.EntryAtLine(first + y)
+	if !ok || !a.foldableEntry(index) {
+		return false
+	}
+	a.transcript.ToggleEntry(index)
+	if !a.transcript.Follow() {
+		a.transcript.AnchorEntry(index, row)
+	}
+	return true
+}
+
 // mouseClickSelection starts a new transcript selection. A click on the
 // jump-to-latest pill wins over starting a selection, matching pi where the
 // scroll-to-end indicator is a component that consumes the press.
@@ -1734,7 +1773,8 @@ func (a *App) mouseMotionSelection(m tea.Mouse) tea.Cmd {
 }
 
 // mouseReleaseSelection finalizes a drag: the highlight stays and the text is
-// copied unless fullscreenCopyOnSelect is off. A plain click only clears.
+// copied unless fullscreenCopyOnSelect is off. A plain click toggles a tool or
+// thinking block; anywhere else it only clears the selection.
 func (a *App) mouseReleaseSelection(m tea.Mouse) tea.Cmd {
 	if !a.sel.press {
 		return nil
@@ -1749,6 +1789,10 @@ func (a *App) mouseReleaseSelection(m tea.Mouse) tea.Cmd {
 			from, to := cellRange(line, clamp(m.X, 0, a.width-1))
 			a.sel.focus = selPoint{line: first + row, start: from, end: to}
 		}
+	}
+	if !a.sel.dragged && a.toggleBlockAt(m.X, m.Y) {
+		a.sel.clear()
+		return nil
 	}
 	if a.sel.clickCount <= 1 && !a.sel.dragged {
 		a.sel.clear()

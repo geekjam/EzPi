@@ -373,3 +373,140 @@ func TestSelectionCopyError(t *testing.T) {
 		t.Errorf("missing failure note: %+v", entry)
 	}
 }
+
+// newBlockApp builds an App from real transcript entries with a viewport tall
+// enough to keep every rendered line visible, so screen rows map directly to
+// transcript lines in the click tests.
+func newBlockApp(t *testing.T, entries ...*Entry) (*App, *stubHost) {
+	t.Helper()
+	host := &stubHost{}
+	app := New(Options{Host: host, Meta: Meta{CopyOnSelect: true}, Theme: testTheme(t)})
+	app.resize(60, 20)
+	app.transcript = NewTranscript(app.theme) // drop the startup header
+	for _, entry := range entries {
+		app.transcript.Add(entry)
+	}
+	app.View()
+	return app, host
+}
+
+// clickAt presses and releases the left button without moving, the way a
+// single click reaches mouseReleaseSelection.
+func clickAt(app *App, x, y int) tea.Cmd {
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y})
+	return cmd
+}
+
+func TestClickToolToggles(t *testing.T) {
+	app, host := newBlockApp(t, &Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "1\n2\n3\n4\n5\n6"}})
+	if app.transcript.Expanded(0) {
+		t.Fatal("precondition: tool calls start collapsed")
+	}
+
+	if cmd := clickAt(app, 0, 0); cmd != nil {
+		t.Fatalf("toggling must not copy, got %v", cmd)
+	}
+	if !app.transcript.Expanded(0) {
+		t.Error("clicking a collapsed tool block must expand it")
+	}
+	if app.sel.active() {
+		t.Error("a toggle click must not leave a selection")
+	}
+
+	if cmd := clickAt(app, 4, 2); cmd != nil {
+		t.Fatalf("second toggle must not copy, got %v", cmd)
+	}
+	if app.transcript.Expanded(0) {
+		t.Error("clicking inside an expanded tool block must collapse it")
+	}
+	if host.copied != "" {
+		t.Errorf("copied = %q; want nothing", host.copied)
+	}
+}
+
+func TestClickThinkingToggles(t *testing.T) {
+	app, _ := newBlockApp(t, &Entry{Kind: EntryThinking, Text: "why"})
+	if app.transcript.Expanded(0) {
+		t.Fatal("precondition: thinking starts collapsed")
+	}
+	if cmd := clickAt(app, 2, 0); cmd != nil {
+		t.Fatalf("toggling must not copy, got %v", cmd)
+	}
+	if !app.transcript.Expanded(0) {
+		t.Error("clicking a collapsed thinking block must expand it")
+	}
+	if cmd := clickAt(app, 2, 1); cmd != nil {
+		t.Fatalf("second toggle must not copy, got %v", cmd)
+	}
+	if app.transcript.Expanded(0) {
+		t.Error("clicking the expanded reasoning must collapse it")
+	}
+	if app.sel.active() {
+		t.Error("thinking toggles must not leave a selection")
+	}
+}
+
+func TestClickHiddenThinkingIgnored(t *testing.T) {
+	app, host := newBlockApp(t, &Entry{Kind: EntryThinking, Text: "why"})
+	app.meta.HideThinking = true
+	app.transcript.SetHideThinking(true)
+	if !strings.Contains(stripANSI(app.View().Content), "Thinking") {
+		t.Fatal("precondition: the hidden hint line must render")
+	}
+
+	if cmd := clickAt(app, 2, 0); cmd != nil {
+		t.Fatalf("an ignored click must not copy, got %v", cmd)
+	}
+	if app.transcript.Expanded(0) {
+		t.Error("hideThinkingBlock must make thinking clicks inert")
+	}
+	if app.transcript.Entry(0).expanded != nil {
+		t.Error("an ignored click must not record a per-entry override")
+	}
+	if host.copied != "" {
+		t.Errorf("copied = %q; want nothing", host.copied)
+	}
+}
+
+func TestFoldableDoubleClickTogglesNotSelects(t *testing.T) {
+	app, host := newBlockApp(t, &Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "1\n2\n3\n4\n5\n6"}})
+	clock := time.Unix(1700000000, 0)
+	app.now = func() time.Time { return clock }
+
+	clickAt(app, 0, 0)
+	if !app.transcript.Expanded(0) {
+		t.Fatal("the first click must expand the block")
+	}
+	if cmd := clickAt(app, 0, 0); cmd != nil {
+		t.Fatalf("a double-click on a foldable block must not copy, got %v", cmd)
+	}
+	if app.transcript.Expanded(0) {
+		t.Error("the second click must toggle the block back, not select a word")
+	}
+	if app.sel.active() {
+		t.Error("a double-click on a foldable block must not leave a selection")
+	}
+	if host.copied != "" {
+		t.Errorf("copied = %q; want nothing", host.copied)
+	}
+}
+
+func TestDragInFoldableStillCopies(t *testing.T) {
+	app, host := newBlockApp(t, &Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "1\n2\n3\n4\n5\n6"}})
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 4, Y: 1})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 4, Y: 1})
+	if cmd == nil {
+		t.Fatal("dragging inside a foldable block must still copy")
+	}
+	if _, ok := cmd().(selectionCopyMsg); !ok {
+		t.Fatalf("copy command returned %T", cmd())
+	}
+	if app.transcript.Expanded(0) {
+		t.Error("a drag must not toggle the block")
+	}
+	if host.copied == "" {
+		t.Error("a drag inside a foldable block must copy the selected text")
+	}
+}

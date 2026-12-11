@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -235,6 +236,19 @@ func (t *Transcript) ScrollToTop() {
 	t.anchorLine = 0
 }
 
+// AnchorEntry pins a scrolled-away viewport to a row inside one entry. The row
+// is clamped to the block's rendered height, so collapsing the block under the
+// cursor cannot leave the anchor past its end.
+func (t *Transcript) AnchorEntry(index, row int) {
+	t.flatten()
+	if index < 0 || index >= len(t.starts) {
+		return
+	}
+	t.follow = false
+	t.anchor = index
+	t.anchorLine = clamp(row, 0, max(0, t.blockLen(index)-1))
+}
+
 // ScrollLines moves the viewport by delta lines (negative scrolls up). Landing
 // on the last line re-pins the view to the tail: following is derived from the
 // scroll position, the way pi's ScrollView computes it from scrollTop.
@@ -279,6 +293,34 @@ func (t *Transcript) TotalLines() int {
 func (t *Transcript) Lines() []string {
 	t.flatten()
 	return t.lines
+}
+
+// EntryAtLine maps an absolute rendered line to the entry that contains it and
+// the row inside that entry's block (mouse click-to-toggle folding). It
+// reports false for lines outside the transcript; zero-line entries fall
+// through to the neighbouring block because starts repeats their position.
+func (t *Transcript) EntryAtLine(line int) (index, row int, ok bool) {
+	t.flatten()
+	if line < 0 || line >= len(t.lines) || len(t.starts) == 0 {
+		return 0, 0, false
+	}
+	index = sort.Search(len(t.starts), func(i int) bool { return t.starts[i] > line }) - 1
+	if index < 0 {
+		return 0, 0, false
+	}
+	return index, line - t.starts[index], true
+}
+
+// blockLen returns the number of rendered lines of one entry. Callers must
+// flatten the transcript first.
+func (t *Transcript) blockLen(index int) int {
+	if index < 0 || index >= len(t.starts) {
+		return 0
+	}
+	if index+1 < len(t.starts) {
+		return t.starts[index+1] - t.starts[index]
+	}
+	return len(t.lines) - t.starts[index]
 }
 
 // VisibleLines returns the rendered lines currently inside the viewport and

@@ -88,6 +88,7 @@ E:\MyWork\textkit
 - 状态行左侧：输入 token、输出 token、缓存读取、上下文占用百分比、累计费用。
 - 状态行右侧：`(provider) model • thinking`。
 - 工具调用默认折叠；`ctrl+o` 展开全部输出；失败的调用自动展开尾部。
+- 折叠块（tool / thinking）可用鼠标左键单击展开 / 收起；块内拖拽仍可划选复制，双击选词让位于折叠（严格对齐 pi 的 MouseRegion）。
 - 工作中显示一行 `─── ✳  <活动>... ─── (12s)`：活动文案由 agent 事件决定（`Thinking` / `Writing` / `Running <命令>` / `Summarizing context`，默认 `Working`），星形单独转动，耗时按整秒刷新。
 - 一轮结束后折叠成一行 `Worked for 2m 10s · 3 commands`。
 
@@ -111,6 +112,7 @@ E:\MyWork\textkit
 | `Alt+Enter` | 把消息排队为 follow-up |
 | `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
 | 鼠标拖拽（消息区） | 划选文本并反显高亮，松手自动复制；双击选词、三击选行；拖出视口边缘自动滚动 |
+| 鼠标单击（折叠块） | 展开 / 收起该 tool 或 thinking 块；`hideThinkingBlock=true` 时 thinking 忽略点击 |
 | `Ctrl+Home` / `Ctrl+End` | 跳到对话顶部 / 底部（到底恢复自动跟随） |
 | `Ctrl+R` | 搜索输入历史 |
 | `?` / `/hotkeys` | 快捷键列表 |
