@@ -37,11 +37,26 @@ func TestParseRunFlags(t *testing.T) {
 	if err != nil || len(positional) != 2 || positional[0] != "-p" {
 		t.Errorf("dashdash: %v %v", positional, err)
 	}
+
+	flags, _, err = parseRunFlags([]string{"--use-theme", "dark", "--resume", "abc12345"})
+	if err != nil {
+		t.Fatalf("parseRunFlags theme/resume: %v", err)
+	}
+	if flags.UseTheme != "dark" || flags.Resume != "abc12345" || !flags.ResumeSet {
+		t.Errorf("flags = %+v", flags)
+	}
 }
 
-func TestRunWithoutPrintIsNotImplemented(t *testing.T) {
+func TestJSONWithoutPrintIsUsageError(t *testing.T) {
+	err := Run(context.Background(), []string{"--json", "hello"}, Streams{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
+	if !errors.Is(err, ErrUsage) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunWithoutPrintRequiresTerminal(t *testing.T) {
 	err := Run(context.Background(), []string{"hello"}, Streams{In: strings.NewReader(""), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
-	if !errors.Is(err, ErrNotImplemented) {
+	if !errors.Is(err, ErrUsage) {
 		t.Fatalf("err = %v", err)
 	}
 }

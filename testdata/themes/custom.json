@@ -1,0 +1,19 @@
+{
+  "$schema": "https://pi.dev/schemas/theme.schema.json",
+  "name": "custom",
+  "appearance": "dark",
+  "vars": {
+    "violet": "#7c6bd6",
+    "soft": "violet",
+    "bg": "okhsl(240 20% 12%)"
+  },
+  "colors": {
+    "accent": "soft",
+    "text": "#eee",
+    "muted": "oklch(60% 0.02 240)",
+    "border": 39,
+    "success": "",
+    "userMessageBg": "bg"
+  },
+  "export": { "pageBg": "bg" }
+}

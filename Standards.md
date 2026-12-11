@@ -6,7 +6,7 @@
 
 | 项 | 规定 |
 |---|---|
-| Go | `go.mod` 写 `go 1.24`；CI 用最新稳定版构建，额外跑一次 1.24 |
+| Go | `go.mod` 写 `go 1.26`（`charm.land` 系依赖的下限）；CI 用最新稳定版构建，额外跑一次 1.26 |
 | 模块路径 | `github.com/cnjam/ezpi`（初始化时可一次性改掉，之后不再变） |
 | 格式化 | `gofmt -l .` 必须为空；CI 强制 |
 | 静态检查 | `go vet ./...` + `staticcheck ./...`；CI 强制 |
@@ -19,12 +19,15 @@
 
 | 依赖 | 用途 | 许可证 |
 |---|---|---|
-| `github.com/charmbracelet/bubbletea/v2` | TUI 事件循环 | MIT |
-| `github.com/charmbracelet/bubbles/v2` | viewport、textarea、list 等组件 | MIT |
-| `github.com/charmbracelet/lipgloss/v2` | 样式与布局 | MIT |
-| `github.com/charmbracelet/glamour` | Markdown 渲染 | MIT |
-| `github.com/mattn/go-runewidth`（或 `rivo/uniseg`） | 东亚宽字符宽度 | MIT |
-| `golang.org/x/term` | `ezpi auth set` 的终端隐藏输入（间接依赖 `golang.org/x/sys`） | BSD-3-Clause |
+| `charm.land/bubbletea/v2` `v2.3.0` | TUI 事件循环 | MIT |
+| `charm.land/bubbles/v2` `v2.2.2` | viewport、textarea、list 等组件 | MIT |
+| `charm.land/lipgloss/v2` `v2.1.1` | 样式与布局 | MIT |
+| `charm.land/glamour/v2` `v2.1.0` | Markdown 渲染（自带 goldmark/chroma/bluemonday） | MIT |
+| `github.com/mattn/go-runewidth` `v0.0.31`（`rivo/uniseg` 为其上游） | 东亚宽字符宽度 | MIT |
+| `golang.org/x/term` `v0.44.0` | `ezpi auth set` 的终端隐藏输入（间接依赖 `golang.org/x/sys`） | BSD-3-Clause |
+
+`charm.land/*` 是 Charmbracelet v2 的正式模块路径（`github.com/charmbracelet/*/v2` 已归档）；
+v2 的 `go` 指令下限是 1.26，因此 `go.mod` 与 CI 同步升到 1.26。
 
 不引入：cobra/viper（用标准库 `flag` + 手写路由）、testify（用标准库 + golden 文件）、任何 SDK（HTTP/SSE 用标准库）。
 
@@ -176,6 +179,17 @@ ezpi 写入的条目类型：
 - clone：复制当前活动分支到末尾，新建文件。
 - 不实现文件锁：与 pi 相同，两个进程同时写同一会话是未定义行为；`ezpi sessions` 会显示会话是否被最近修改过，不阻止。
 
+### 4.5 资源格式（技能、模板、主题）
+
+| 资源 | 位置 | 规则 |
+|---|---|---|
+| 技能 | `<agent>/skills/**/SKILL.md`；受信任项目 `<repo>/.pi/skills/**` | 含 `SKILL.md` 的目录即技能根，不再下钻；`name`（缺省用目录名）与 `description` 来自 front-matter，缺描述跳过并警告；名称按 Agent Skills 规范校验（不合规仅警告，仍加载）；重名保留先发现者；`disable-model-invocation: true` 不进入 system 提示词，但仍可用 `/skill:名`。正文不预载。 |
+| 模板 | `<agent>/prompts/*.md`；受信任项目 `<repo>/.pi/prompts/*.md` | 只读一层；文件名即命令名；`description` 缺省取正文第一非空行（截 60 字符）；支持 `$1`、`$@`、`$ARGUMENTS`、`${1:-默认}`、`${@:-默认}`、`${@:N}`、`${@:N:L}`；参数按 shell 引号规则切分（引号只在参数开头生效，未闭合引号按字面保留）；替换结果不再递归展开。 |
+| 主题 | `<agent>/themes/*.json`；受信任项目 `<repo>/.pi/themes/*.json` | 顶层只允许 `$schema`、`name`、`appearance`、`vars`、`colors`、`export`；`name` 必填、不含 `/`、不得为 `system`；颜色只接受 `#rgb`/`#rrggbb`、`okhsl()`、`oklch()`、0–255 索引、`vars` 引用、空串（终端默认）；非法主题回退 dark 并警告。 |
+| front-matter | 技能与模板 | YAML 子集：`key: value`、引号字符串、布尔、`>`/`>-` 与 `|` 块标量；忽略嵌套映射与列表。 |
+
+发现顺序：用户级先于项目级；同名保留先发现者并产生警告。项目级资源仅在 `trust.json` 判定为受信任时读取；项目根取 Git 仓库根（不在仓库内时取 cwd）。
+
 ## 5. Provider 层（`internal/provider`）
 
 ### 5.1 接口
@@ -246,6 +260,8 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
 | hooks | `pre_bash` 非零退出 → 命令不执行，输出作为错误结果返回；`post_bash`、`post_turn` 不影响结果 |
 
+MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注册进工具表、不参与 agent 循环。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.pi/mcp.json` 不读取（README §13）。
+
 ## 7. 上下文（`internal/context`）
 
 ### 7.1 `context.json`
@@ -314,7 +330,7 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 - 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
 - 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
-- 主题从 `settings.theme` 与 `themes/*.json` 读取；支持的颜色形式：十六进制、256 色索引、变量引用；`oklch`/`okhsl` 解析失败时回退到内置主题并警告。
+- 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
 - `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
 
 ### 9.2 渲染约束
@@ -325,14 +341,14 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 | 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染 |
 | 大对话 | 10k 条消息下滚动保持流畅；viewport 只渲染可见区间 |
 | 宽度 | 用 `uniseg`/`runewidth` 计算显示宽度，CJK 按 2 列 |
-| 阻塞 | `Update` 内不做 IO；IO 一律通过 `tea.Cmd` |
+| 阻塞 | `Update` 内不做长时间 IO：网络、子进程、外部编辑器、会话列表一律通过 `tea.Cmd`；补全的目录扫描有 200 项上限 |
 | 中断 | Esc 取消 `context.Context`；正在跑的命令被杀掉；已收到的文本保留 |
 
 ### 9.3 键位
 
 - action id 与 pi 的 `keybindings.json` 一致（`tui.input.submit`、`app.interrupt` 等），只实现本文件登记的子集。
 - 解析 `ctrl+shift+x`、`alt+enter` 等组合；Windows 上 `ctrl+z` 无默认绑定。
-- 键位冲突时：应用级 > 编辑器级，并记录警告。
+- 同一个键被多个层绑定是正常的上下文分派：overlay（`tui.select.*`）> 会话滚动（`tui.altScreen.*`）> 应用（`app.*`）> 编辑器（`tui.editor.*`）。只有同一层内重复占用同一个键才记录警告。
 
 ### 9.4 编辑器
 
@@ -361,9 +377,9 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 | 类型 | 要求 |
 |---|---|
 | 单元测试 | 表驱动；覆盖 JSONC、会话读写、消息投影、usage 映射、路径命名、提示词模板替换 |
-| golden | `testdata/` 下的会话、配置、主题、TUI 快照；用 `-update` flag 更新 |
+| golden | `testdata/` 下的会话、配置、主题；用 `-update` flag 更新 |
 | provider | 用 `internal/provider/fake` 与本地 SSE fixture；**绝不**调用真实 API、绝不读 `~/.pi/agent` 的真实密钥 |
-| TUI | 固定宽度/高度/主题渲染成字符串做快照；避免时间与随机数（转圈词用固定种子） |
+| TUI | 纯函数单测：状态行格式、折叠状态机、命令解析、编辑器粘贴/光标、主题与色彩解析；v1 不做渲染快照（用户决定），交互验收手工做 |
 | 端到端 | 假 provider + 真 bash 工具 + 临时目录；断言会话 JSONL 形状与 `--json` 事件序列 |
 | 兼容 | `testdata/sessions/` 里放真实 pi 生成的会话样本；ezpi 读→写→pi 能读（CI 有 pi 时跑，没有则跳过并报告） |
 | 竞态 | CI 跑 `go test -race ./...` |
@@ -375,6 +391,7 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 
 - 不做 sandbox，不弹审批；文档必须显式声明（`README.md` §13）。
 - 信任决定只影响指令/技能/模板/主题是否加载；不限制命令。
+- 交互启动仅在项目根存在受保护资源时询问信任；命中该目录或任一祖先的 `trust.json` 决定即复用，不再重复询问。非交互运行不询问，按未信任处理并在 stderr 说明。
 - `auth.json` 读写权限 `0600`；写回时先备份。
 - 项目目录不能改变 ezpi 配置：不读项目里的 `settings.json`、`models.json`、`mcp.json`、`keybindings.json`。
 - 不自动更新、不上报遥测、不发起与模型无关的网络请求。

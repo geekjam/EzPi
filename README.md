@@ -207,7 +207,7 @@ ezpi auth list|set|remove     管理 auth.json 中的 API key
 ezpi sessions list|rm|export|import  会话管理（export 支持 Markdown / HTML）
 ezpi skills                   列出本会话会加载的技能
 ezpi mcp list|tools|call|add|remove
-ezpi doctor                   离线自检（配置、密钥、shell、会话目录）
+ezpi doctor                   离线自检（配置、密钥、shell、会话目录、资源、信任、MCP）
 ezpi version
 ```
 
@@ -379,7 +379,7 @@ internal/prompt  提示词、AGENTS.md 链、技能清单
 ## 13. 安全模型
 
 - **没有 sandbox，也不会问你**。所有命令以你的账户权限运行。不信任的代码请放进容器/虚拟机。
-- 首次在某个目录交互启动时询问是否信任；答案写入 `trust.json`。信任只决定一件事：该目录的 `AGENTS.md`、`.pi/skills/`、`.pi/prompts/`、`.pi/themes/` 是否加载；它不限制命令能做什么。
+- 首次在某个目录交互启动时询问是否信任（仅在仓库根存在 `AGENTS.md` / `.pi/skills` / `.pi/prompts` / `.pi/themes` 等受保护资源时）；答案写入 `trust.json`，之后该目录及其子目录沿用最近的记录。信任只决定一件事：项目级 `AGENTS.md`、`.pi/skills/`、`.pi/prompts/`、`.pi/themes/` 是否加载；它不限制命令能做什么。
 - `auth.json` 权限 `0600`；密钥不写日志、不写会话、不进 `--json` 事件。`shell_environment_policy` 可以把 `*KEY*`、`*SECRET*`、`*TOKEN*` 变量挡在子进程之外。
 - 项目目录**不能**改变 ezpi 的配置（不能指向别的服务器、不能加 hook、不能加 MCP）；仓库能提供的只有指令（`AGENTS.md`）和技能。
 
@@ -401,9 +401,9 @@ go vet ./... && gofmt -l .     # 静态检查
 | M0 骨架 ✅ | `cmd/ezpi`、配置层（JSONC / agent dir）、`ezpi doctor`、`ezpi models` | 能读本机 `settings.json` + `models.json` 并列出模型 |
 | M1 无头跑通 ✅ | 三个协议 provider、agent 循环、bash 工具、`-p` 与 `--json` | `ezpi -p "echo hi"` 端到端成功；JSONL 事件齐全 |
 | M2 会话 | pi v3 JSONL 读写、`-c`/`--resume`、`ezpi sessions` | ezpi 写的会话 pi 能 resume，pi 写的 ezpi 能 resume |
-| M3 TUI | 布局、折叠、状态行、键位、模型/thinking 选择器、`/` 与 `@` 补全 | 日常使用可替代 pi 的终端界面 |
+| M3 TUI ✅ | 布局、折叠、状态行、键位、模型/thinking 选择器、`/` 与 `@` 补全 | 日常使用可替代 pi 的终端界面 |
 | M4 上下文与仪表盘 | `context.json` 监听/校验/归档、仪表盘行、费用表、兜底压缩 | 模型删减上下文后下一轮真的变短；`--json` 有 `context_edit` |
-| M5 资源 | skills、prompts、themes、`mcp.json` + `ezpi mcp`、trust | 现有 pi 技能/模板/主题直接可用 |
+| M5 资源 ✅ | skills、prompts、themes、`mcp.json` + `ezpi mcp`、trust | 现有 pi 技能/模板/主题直接可用 |
 | M6 打磨（可选） | `/undo` 快照、图片输入、`/tree`、RPC | —— |
 
 ## 16. 文档

@@ -57,6 +57,22 @@ func (t *Trust) Lookup(dir string) (trusted, ok bool) {
 	return false, false
 }
 
+// LookupClosest finds the decision for dir or its nearest recorded ancestor,
+// matching pi's "the closest saved decision applies" rule.
+func (t *Trust) LookupClosest(dir string) (trusted, ok bool) {
+	current := filepath.Clean(dir)
+	for {
+		if value, found := t.Lookup(current); found {
+			return value, true
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false, false
+		}
+		current = parent
+	}
+}
+
 // Set stores a decision for dir.
 func (t *Trust) Set(dir string, trusted bool) {
 	t.raw[filepath.Clean(dir)] = trusted
@@ -65,6 +81,35 @@ func (t *Trust) Set(dir string, trusted bool) {
 // Dirs returns the recorded directories sorted alphabetically.
 func (t *Trust) Dirs() []string {
 	return sortedKeys(t.raw)
+}
+
+// projectResourcePaths are the files and directories that make a folder ask
+// for a trust decision (README.md §13, pi docs/security.md). A bare .pi
+// directory does not count.
+var projectResourcePaths = []string{
+	".pi/settings.json",
+	".pi/mcp.json",
+	".pi/extensions",
+	".pi/skills",
+	".pi/prompts",
+	".pi/themes",
+	".pi/SYSTEM.md",
+	".pi/APPEND_SYSTEM.md",
+	"AGENTS.md",
+	"AGENTS.override.md",
+	"CLAUDE.md",
+}
+
+// HasProjectResources reports whether dir contains anything whose loading is
+// gated by project trust. It only inspects dir itself; callers pass the
+// repository root.
+func HasProjectResources(dir string) bool {
+	for _, relative := range projectResourcePaths {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(relative))); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Save backs up and atomically writes trust.json.

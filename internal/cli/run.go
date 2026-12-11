@@ -41,6 +41,7 @@ Flags:
       --model MODEL       model id, or provider/model
       --provider NAME     provider from models.json
       --thinking LEVEL    off, minimal, low, medium, high, xhigh, max
+      --use-theme NAME  theme for this run (system, dark, light, or a custom name)
   -c, --continue          continue the most recent session for this directory
   -r, --resume [ID]       resume a session by id or path (default: most recent)
       --fork              fork the selected session into a new session
@@ -54,6 +55,7 @@ type runFlags struct {
 	Model     string
 	Provider  string
 	Thinking  string
+	UseTheme  string
 	Continue  bool
 	Resume    string
 	ResumeSet bool
@@ -94,7 +96,7 @@ func parseRunFlags(args []string) (runFlags, []string, error) {
 			if hasValue {
 				flags.Resume = value
 			}
-		case "model", "provider", "thinking":
+		case "model", "provider", "thinking", "use-theme":
 			if !hasValue {
 				if i+1 >= len(args) {
 					return flags, nil, fmt.Errorf("%w: flag --%s needs a value", ErrUsage, name)
@@ -109,6 +111,8 @@ func parseRunFlags(args []string) (runFlags, []string, error) {
 				flags.Provider = value
 			case "thinking":
 				flags.Thinking = value
+			case "use-theme":
+				flags.UseTheme = value
 			}
 		case "help", "h":
 			flags.Help = true
@@ -151,9 +155,11 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 		fmt.Fprint(streams.Out, runUsageText)
 		return nil
 	}
+	if flags.JSON && !flags.Print {
+		return fmt.Errorf("%w: --json requires -p/--print", ErrUsage)
+	}
 	if !flags.Print {
-		// The interactive TUI arrives with task 005.
-		return fmt.Errorf("%w: the TUI arrives with milestone M3; use -p TEXT for a headless run", ErrNotImplemented)
+		return runInteractive(ctx, g, flags, streams)
 	}
 	text := strings.TrimSpace(strings.Join(positional, " "))
 	if text == "-" {
@@ -310,18 +316,26 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
+	resources, err := loadResources(agentDir, cwd, settings)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
+	for _, warning := range resources.Warnings {
+		fmt.Fprintf(streams.Err, "warning: %s\n", warning)
+	}
+	if !resources.Trusted && config.HasProjectResources(resources.ProjectRoot) {
+		fmt.Fprintln(streams.Err, "note: project resources (instructions, skills, prompts, themes) are not loaded because the directory is not trusted")
+	}
 	sections, err := prompt.Build(prompt.Options{
 		AgentDir:    agentDir,
 		Cwd:         cwd,
 		ContextPath: contextPath,
-		Trusted:     false,
+		Trusted:     resources.Trusted,
+		Skills:      resources.SkillLines(),
 		Shell:       shellPath,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
-	}
-	if len(prompt.InstructionFiles(agentDir, cwd, true)) > len(prompt.InstructionFiles(agentDir, cwd, false)) {
-		fmt.Fprintln(streams.Err, "note: project instruction files are not loaded in non-interactive mode (directory is not trusted)")
 	}
 
 	httpClient, err := httpClientFor(settings.HTTPProxy)

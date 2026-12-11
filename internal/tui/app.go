@@ -1,0 +1,1555 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/cnjam/ezpi/internal/agent"
+	"github.com/cnjam/ezpi/internal/keymap"
+	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/cnjam/ezpi/internal/tui/picker"
+	"github.com/cnjam/ezpi/internal/tui/render"
+)
+
+// Runner is the agent loop as the TUI sees it. *agent.Agent implements it.
+type Runner interface {
+	Run(ctx context.Context, prompt string) (*agent.ResultEvent, error)
+	SetOnEvent(handler func(agent.Event))
+	Usage() pi.Usage
+	Cost() (float64, bool)
+	Turn() int
+	ContextWindow() int
+	ModelLabel() string
+	ModelID() string
+	ThinkingLevel() provider.ThinkingLevel
+	Session() agent.SessionInfo
+	Queue() *agent.Queue
+	SetSessionName(name string) error
+	Close() error
+}
+
+// Meta describes the active session and model.
+type Meta struct {
+	Provider    string
+	Model       string
+	Thinking    string
+	Cwd         string
+	AgentDir    string
+	SessionID   string
+	SessionPath string
+	ContextPath string
+	ThemeName   string
+
+	HideThinking      bool
+	Meter             bool
+	CompactionEnabled bool
+	StatusLine        bool
+
+	Trusted     bool
+	ProjectRoot string
+	TrustPath   string
+	Themes      []string
+	Skills      []SkillInfo
+	Templates   []TemplateInfo
+	MCPServers  []MCPServerInfo
+}
+
+// ReloadOptions selects the session and model for a rebuild.
+type ReloadOptions struct {
+	Provider   string
+	Model      string
+	Thinking   string
+	NewSession bool
+	ResumeID   string
+	Fork       bool
+	Name       string
+}
+
+// Host is the cli-owned bridge between the TUI and the agent runtime.
+type Host interface {
+	Meta() Meta
+	Runner() Runner
+	Models() []picker.ModelEntry
+	Reload(opts ReloadOptions) (Runner, []pi.Message, Meta, error)
+	SaveSetting(key, value string) error
+	Sessions() ([]picker.SessionItem, error)
+	DeleteSession(id string) error
+	RenameSession(id, name string) error
+	Export(path string) (string, error)
+	EditText(text string) (string, error)
+	OpenPath(path string) error
+	CopyText(text string) error
+	RunShell(ctx context.Context, command string) (string, int, error)
+	Compact(ctx context.Context) error
+	Trust(trusted bool) error
+	Resources() (Resources, error)
+	SkillInstructions(name string) (string, error)
+	MCPTools(ctx context.Context, name string) ([]string, error)
+}
+
+// Options configure one interactive run.
+type Options struct {
+	Host     Host
+	Meta     Meta
+	Theme    *Theme
+	Keys     *keymap.Map
+	Startup  StartupOptions
+	AskTrust bool
+	Now      func() time.Time
+}
+
+// App is the Bubble Tea model of the interactive interface.
+type App struct {
+	host    Host
+	meta    Meta
+	theme   *Theme
+	keys    *keymap.Map
+	startup StartupOptions
+	now     func() time.Time
+
+	transcript *Transcript
+	editor     *Editor
+	status     Status
+
+	width  int
+	height int
+
+	runner  Runner
+	events  chan runMsg
+	cancel  context.CancelFunc
+	running bool
+
+	runStart      time.Time
+	commandCount  int
+	spinner       *render.Spinner
+	lastAssistant string
+
+	completion         *Completion
+	historySearchPos   int
+	pendingShare       string
+	shellCancel        context.CancelFunc
+	overlay            overlayKind
+	modelPick          *picker.ModelPicker
+	settings           *picker.Settings
+	resume             *picker.Resume
+	trustPick          *picker.List
+	hotkeys            []string
+	pendingTrustReload bool
+
+	thinkingLevels []string
+	models         []picker.ModelEntry
+
+	showStatus bool
+	quit       bool
+}
+
+type overlayKind int
+
+const (
+	overlayNone overlayKind = iota
+	overlayModel
+	overlaySettings
+	overlayResume
+	overlayTrust
+	overlayHotkeys
+)
+
+type runMsg struct {
+	event *agent.Event
+	err   error
+	done  bool
+}
+
+type agentEventMsg struct{ event agent.Event }
+type runDoneMsg struct{ err error }
+type spinnerTickMsg struct{}
+type shellDoneMsg struct {
+	command string
+	output  string
+	code    int
+	err     error
+	silent  bool
+	index   int
+}
+
+type reloadedMsg struct {
+	runner  Runner
+	history []pi.Message
+	meta    Meta
+	err     error
+}
+
+type resumeLoadedMsg struct {
+	sessions []picker.SessionItem
+	err      error
+}
+
+type trustDoneMsg struct {
+	granted bool
+	err     error
+}
+
+type resourcesMsg struct {
+	resources Resources
+	err       error
+}
+
+type skillLoadedMsg struct {
+	name string
+	body string
+	args string
+	err  error
+}
+
+type mcpToolsMsg struct {
+	name  string
+	tools []string
+	err   error
+}
+
+type pathDoneMsg struct{ err error }
+type copyDoneMsg struct{ err error }
+
+const (
+	statusLines     = 2 // cwd + metrics
+	maxCompletions  = 5
+	spinnerInterval = 120 * time.Millisecond
+)
+
+// New builds the interactive model.
+func New(opts Options) *App {
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	theme := opts.Theme
+	if theme == nil {
+		theme = SystemTheme()
+	}
+	keys := opts.Keys
+	if keys == nil {
+		keys = keymap.New(keymap.Defaults(""), nil)
+	}
+	app := &App{
+		host:       opts.Host,
+		meta:       opts.Meta,
+		theme:      theme,
+		keys:       keys,
+		startup:    opts.Startup,
+		now:        now,
+		transcript: NewTranscript(theme),
+		editor:     NewEditor(),
+		spinner:    render.NewSpinner(nil),
+		showStatus: true,
+	}
+	app.transcript.SetKeyExpand(keys.Key(keymap.ActionToolsExpand))
+	app.transcript.SetHideThinking(opts.Meta.HideThinking)
+	if opts.Host != nil {
+		app.runner = opts.Host.Runner()
+		app.models = opts.Host.Models()
+	}
+	app.thinkingLevels = thinkingLevelNames()
+	app.status = Status{
+		Cwd:           opts.Meta.Cwd,
+		Provider:      opts.Meta.Provider,
+		Model:         opts.Meta.Model,
+		Thinking:      opts.Meta.Thinking,
+		ContextWindow: app.contextWindow(),
+	}
+	for _, line := range opts.Startup.Header() {
+		app.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
+	}
+	app.transcript.Add(&Entry{Kind: EntryHeader, Text: ""})
+	if opts.AskTrust {
+		list := picker.NewList("Trust this directory?")
+		list.Width = 72
+		list.Height = 3
+		list.SetItems([]picker.Item{
+			{ID: "trust", Label: "Trust and remember", Description: opts.Meta.ProjectRoot},
+			{ID: "deny", Label: "Don't trust", Description: "project resources stay disabled"},
+			{ID: "later", Label: "Not now", Description: "ask again next time"},
+		})
+		app.trustPick = list
+		app.overlay = overlayTrust
+	}
+	return app
+}
+
+func containsAction(actions []keymap.Action, want keymap.Action) bool {
+	for _, action := range actions {
+		if action == want {
+			return true
+		}
+	}
+	return false
+}
+
+func thinkingLevelNames() []string {
+	levels := provider.ThinkingLevels()
+	names := make([]string, len(levels))
+	for i, level := range levels {
+		names[i] = string(level)
+	}
+	return names
+}
+
+// Init implements tea.Model.
+func (a *App) Init() tea.Cmd { return nil }
+
+// Update implements tea.Model.
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		a.resize(msg.Width, msg.Height)
+		return a, nil
+	case tea.KeyPressMsg:
+		return a, a.handleKey(msg)
+	case tea.PasteMsg:
+		a.editor.Paste(msg.Content)
+		a.refreshCompletion()
+		return a, nil
+	case tea.MouseWheelMsg:
+		if msg.Mouse().Button == tea.MouseWheelUp {
+			a.transcript.ScrollLines(-3)
+		} else {
+			a.transcript.ScrollLines(3)
+		}
+		return a, nil
+	case agentEventMsg:
+		a.applyEvent(msg.event)
+		return a, waitForRunMsg(a.events)
+	case runDoneMsg:
+		a.finishRun(msg.err)
+		return a, nil
+	case spinnerTickMsg:
+		if a.running {
+			a.spinner.Advance()
+			return a, tickSpinner()
+		}
+		return a, nil
+	case shellDoneMsg:
+		return a, a.applyShellDone(msg)
+	case reloadedMsg:
+		return a, a.applyReload(msg)
+	case externalEditorMsg:
+		if msg.err != nil {
+			a.note("editor failed: " + msg.err.Error())
+			return a, nil
+		}
+		a.editor.SetText(msg.text)
+		a.refreshCompletion()
+		return a, nil
+	case compactDoneMsg:
+		if msg.err != nil {
+			a.note("compaction failed: " + msg.err.Error())
+		} else {
+			a.note("context compacted")
+		}
+		return a, nil
+	case exportDoneMsg:
+		if msg.err != nil {
+			a.note("export failed: " + msg.err.Error())
+		} else {
+			a.note("exported to " + msg.path)
+		}
+		return a, nil
+	case resumeLoadedMsg:
+		if msg.err != nil {
+			a.note("cannot list sessions: " + msg.err.Error())
+			a.closeOverlay()
+			return a, nil
+		}
+		if len(msg.sessions) == 0 {
+			a.note("no saved sessions")
+			a.closeOverlay()
+			return a, nil
+		}
+		a.resume = picker.NewResume(msg.sessions)
+		a.overlay = overlayResume
+		return a, nil
+	case trustDoneMsg:
+		if msg.err != nil {
+			a.note("trust failed: " + msg.err.Error())
+			return a, nil
+		}
+		a.pendingTrustReload = msg.granted
+		return a, a.loadResourcesCmd()
+	case resourcesMsg:
+		return a, a.applyResources(msg)
+	case skillLoadedMsg:
+		if msg.err != nil {
+			a.note("cannot load skill " + msg.name + ": " + msg.err.Error())
+			return a, nil
+		}
+		text := msg.body
+		if strings.TrimSpace(msg.args) != "" {
+			text += "\n\n" + msg.args
+		}
+		return a, a.startRun(text, true)
+	case mcpToolsMsg:
+		if msg.err != nil {
+			a.note("mcp " + msg.name + ": " + msg.err.Error())
+			return a, nil
+		}
+		if len(msg.tools) == 0 {
+			a.note(msg.name + ": no tools")
+			return a, nil
+		}
+		a.note(msg.name + ":\n  " + strings.Join(msg.tools, "\n  "))
+		return a, nil
+	case pathDoneMsg:
+		if msg.err != nil {
+			a.note("cannot open editor: " + msg.err.Error())
+		}
+		return a, nil
+	case copyDoneMsg:
+		if msg.err != nil {
+			a.note("copy failed: " + msg.err.Error())
+		} else {
+			a.note("copied the last reply")
+		}
+		return a, nil
+	}
+	return a, nil
+}
+
+// View implements tea.Model.
+func (a *App) View() tea.View {
+	width := a.width
+	height := a.height
+	if width <= 0 || height <= 0 {
+		view := tea.NewView("")
+		view.AltScreen = true
+		return view
+	}
+
+	editorLines, cursorRow, cursorCol := a.editor.Render()
+	editorHeight := len(editorLines)
+	if editorHeight > editorMaxRows {
+		offset := 0
+		if cursorRow >= editorMaxRows {
+			offset = cursorRow - editorMaxRows + 1
+		}
+		editorLines = editorLines[offset : offset+editorMaxRows]
+		cursorRow -= offset
+	}
+
+	completionLines := a.completionLines(width)
+	spinnerLines := 0
+	var spinnerLine string
+	if a.running {
+		spinnerLine = a.spinner.Line(a.theme, width, a.now().Sub(a.runStart))
+		spinnerLines = 1
+	}
+	statusHeight := 0
+	if a.showStatus {
+		statusHeight = statusLines
+	}
+	transcriptHeight := height - editorHeight - len(completionLines) - spinnerLines - statusHeight - 1
+	if transcriptHeight < 1 {
+		transcriptHeight = 1
+	}
+	a.transcript.SetSize(width, transcriptHeight)
+
+	var lines []string
+	if a.overlay != overlayNone {
+		lines = a.overlayLines(width, transcriptHeight)
+	} else {
+		lines = strings.Split(a.transcript.View(), "\n")
+		if len(lines) == 1 && lines[0] == "" {
+			lines = nil
+		}
+		// Pin the editor and status line to the bottom of the screen.
+		for len(lines) < transcriptHeight {
+			lines = append(lines, "")
+		}
+	}
+	cursorY := -1
+	if spinnerLine != "" {
+		lines = append(lines, spinnerLine)
+	}
+	lines = append(lines, completionLines...)
+	lines = append(lines, a.theme.Fg("borderMuted", strings.Repeat("─", width)))
+	if a.overlay == overlayNone {
+		cursorY = len(lines) + cursorRow
+	}
+	lines = append(lines, editorLines...)
+	if a.showStatus {
+		lines = append(lines, FormatCwd(a.status, width, a.theme))
+		lines = append(lines, FormatStatus(a.status, width, a.theme))
+	}
+	content := strings.Join(lines, "\n")
+
+	view := tea.NewView(content)
+	view.AltScreen = true
+	view.MouseMode = tea.MouseModeCellMotion
+	if cursorY >= 0 && cursorY < len(lines) {
+		view.Cursor = tea.NewCursor(cursorCol, cursorY)
+	}
+	return view
+}
+
+func (a *App) resize(width, height int) {
+	a.width = width
+	a.height = height
+	editorWidth := width - 1
+	if editorWidth < 10 {
+		editorWidth = 10
+	}
+	a.editor.SetWidth(editorWidth)
+}
+
+func (a *App) completionLines(width int) []string {
+	if !a.completion.Visible() {
+		return nil
+	}
+	items := a.completion.Items
+	start := 0
+	if a.completion.Index >= maxCompletions {
+		start = a.completion.Index - maxCompletions + 1
+	}
+	end := start + maxCompletions
+	if end > len(items) {
+		end = len(items)
+	}
+	lines := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		item := items[i]
+		label := item.Label
+		if item.Description != "" {
+			label += "  " + a.theme.Fg("dim", item.Description)
+		}
+		if i == a.completion.Index {
+			lines = append(lines, a.theme.Fg("accent", "❯ "+item.Label))
+			if item.Description != "" {
+				lines[len(lines)-1] += "  " + a.theme.Fg("dim", item.Description)
+			}
+		} else {
+			lines = append(lines, "  "+label)
+		}
+	}
+	return lines
+}
+
+func (a *App) overlayLines(width, height int) []string {
+	var content string
+	switch a.overlay {
+	case overlayModel:
+		a.modelPick.SetSize(min(width-4, 70), min(height-4, 16))
+		content = a.modelPick.View(a.theme)
+	case overlaySettings:
+		a.settings.SetSize(min(width-4, 70), min(height-4, 10))
+		content = a.settings.View(a.theme)
+	case overlayResume:
+		a.resume.SetSize(min(width-4, 80), min(height-4, 16))
+		content = a.resume.View(a.theme)
+	case overlayTrust:
+		a.trustPick.Width = min(width-4, 72)
+		content = a.trustPick.View(a.theme) + "\n" + a.theme.Fg("dim", "  project resources: instructions, skills, prompts, themes")
+	case overlayHotkeys:
+		content = a.hotkeysView()
+	}
+	lines := strings.Split(content, "\n")
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	for len(lines) < height {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+func (a *App) hotkeysView() string {
+	var sb strings.Builder
+	sb.WriteString(a.theme.Fg("borderAccent", "Keyboard shortcuts") + "\n")
+	for _, binding := range a.keys.Bindings() {
+		if len(binding.Keys) == 0 {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("  %-24s %s\n", strings.Join(binding.Keys, ", "), binding.Action))
+	}
+	sb.WriteString(a.theme.Fg("dim", "\npress any key to close"))
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
+	actions := a.keys.ActionsFor(msg)
+	if a.overlay != overlayNone {
+		return a.handleOverlay(actions, msg)
+	}
+	if a.completion.Visible() {
+		switch {
+		case containsAction(actions, keymap.ActionSelectUp):
+			a.completion.Move(-1)
+			return nil
+		case containsAction(actions, keymap.ActionSelectDown):
+			a.completion.Move(1)
+			return nil
+		case containsAction(actions, keymap.ActionSelectCancel), containsAction(actions, keymap.ActionInterrupt):
+			a.completion = nil
+			return nil
+		case containsAction(actions, keymap.ActionInputSubmit), containsAction(actions, keymap.ActionSelectConfirm):
+			// An exact match means the prompt is already complete: pressing
+			// enter again runs it (commands) or sends it (@file).
+			if a.completionExact() {
+				a.completion = nil
+				return a.submit()
+			}
+			return a.applyCompletion()
+		case containsAction(actions, keymap.ActionInputTab):
+			return a.applyCompletion()
+		}
+	}
+	for _, action := range actions {
+		if cmd, handled := a.dispatch(action, msg); handled {
+			if action != keymap.ActionEditorHistorySearch {
+				a.historySearchPos = 0
+			}
+			return cmd
+		}
+	}
+	key := msg.Key()
+	if key.Text == "?" && a.editor.IsEmpty() {
+		a.overlay = overlayHotkeys
+		return nil
+	}
+	if key.Text != "" && !key.Mod.Contains(tea.ModCtrl) && !key.Mod.Contains(tea.ModAlt) {
+		a.historySearchPos = 0
+		a.editor.Insert(key.Text)
+		a.refreshCompletion()
+	}
+	return nil
+}
+
+func (a *App) dispatch(action keymap.Action, msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	switch action {
+	case keymap.ActionInputSubmit:
+		return a.submit(), true
+	case keymap.ActionInputNewLine:
+		a.editor.NewLine()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionInputTab:
+		a.editor.Insert("  ")
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorCursorLeft:
+		a.editor.MoveLeft()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorCursorRight:
+		a.editor.MoveRight()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorCursorUp:
+		if a.editor.MoveUp() {
+			a.refreshCompletion()
+			return nil, true
+		}
+		if a.editor.HistoryPrev() {
+			a.refreshCompletion()
+			return nil, true
+		}
+		return nil, false
+	case keymap.ActionEditorCursorDown:
+		if a.editor.MoveDown() {
+			a.refreshCompletion()
+			return nil, true
+		}
+		if a.editor.HistoryNext() {
+			a.refreshCompletion()
+			return nil, true
+		}
+		return nil, false
+	case keymap.ActionEditorCursorLineStart:
+		a.editor.MoveLineStart()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorCursorLineEnd:
+		a.editor.MoveLineEnd()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorCursorWordLeft:
+		a.editor.MoveWordLeft()
+		return nil, true
+	case keymap.ActionEditorCursorWordRight:
+		a.editor.MoveWordRight()
+		return nil, true
+	case keymap.ActionEditorDeleteCharBack:
+		a.editor.Backspace()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorDeleteCharForward:
+		a.editor.Delete()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorDeleteWordBack:
+		a.editor.DeleteWordBackward()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorDeleteWordForward:
+		a.editor.DeleteWordForward()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorDeleteToLineStart:
+		a.editor.DeleteToLineStart()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorDeleteToLineEnd:
+		a.editor.DeleteToLineEnd()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorYank:
+		a.editor.Yank()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorUndo:
+		a.editor.Undo()
+		a.refreshCompletion()
+		return nil, true
+	case keymap.ActionEditorHistorySearch:
+		a.searchHistory()
+		return nil, true
+	case keymap.ActionInterrupt:
+		if a.running && a.cancel != nil {
+			a.cancel()
+			a.transcript.Add(&Entry{Kind: EntryNote, Text: "interrupting…"})
+		}
+		if a.shellCancel != nil {
+			a.shellCancel()
+			a.shellCancel = nil
+		}
+		return nil, true
+	case keymap.ActionClear:
+		if !a.editor.IsEmpty() {
+			a.editor.Clear()
+			a.completion = nil
+			return nil, true
+		}
+		a.quit = true
+		return tea.Quit, true
+	case keymap.ActionExit:
+		if a.editor.IsEmpty() {
+			a.quit = true
+			return tea.Quit, true
+		}
+		a.editor.Delete()
+		return nil, true
+	case keymap.ActionToolsExpand:
+		a.transcript.ToggleAll()
+		return nil, true
+	case keymap.ActionThinkingToggle:
+		a.transcript.ToggleKind(EntryThinking)
+		return nil, true
+	case keymap.ActionTranscriptPageUp:
+		a.transcript.ScrollPage(-1)
+		return nil, true
+	case keymap.ActionTranscriptPageDown:
+		a.transcript.ScrollPage(1)
+		return nil, true
+	case keymap.ActionTranscriptTop:
+		a.transcript.ScrollToTop()
+		return nil, true
+	case keymap.ActionTranscriptBottom:
+		a.transcript.ScrollToBottom()
+		return nil, true
+	case keymap.ActionModelSelect:
+		a.openModelPicker()
+		return nil, true
+	case keymap.ActionModelForward:
+		return a.cycleModel(1), true
+	case keymap.ActionModelBackward:
+		return a.cycleModel(-1), true
+	case keymap.ActionThinkingCycle:
+		return a.cycleThinking(1), true
+	case keymap.ActionMessageCopy:
+		return a.copyLast(), true
+	case keymap.ActionMessageFollow:
+		text := strings.TrimSpace(a.editor.ExpandedText())
+		if text == "" {
+			return nil, true
+		}
+		if a.runner != nil && a.running {
+			a.runner.Queue().Push(text)
+			a.editor.Clear()
+			a.transcript.Add(&Entry{Kind: EntryNote, Text: "queued follow-up"})
+			return nil, true
+		}
+		return a.submit(), true
+	case keymap.ActionExternalEditor:
+		return a.externalEditor(), true
+	case keymap.ActionSessionNew:
+		return a.reload(ReloadOptions{NewSession: true}), true
+	case keymap.ActionSessionResume:
+		return a.openResumePicker(), true
+	case keymap.ActionSessionRename:
+		return a.executeCommand("name", ""), true
+	}
+	return nil, false
+}
+
+func (a *App) handleOverlay(actions []keymap.Action, msg tea.KeyPressMsg) tea.Cmd {
+	key := msg.Key()
+	contains := func(want keymap.Action) bool {
+		for _, action := range actions {
+			if action == want {
+				return true
+			}
+		}
+		return false
+	}
+	if a.overlay == overlayTrust {
+		switch {
+		case contains(keymap.ActionSelectCancel) || key.Code == tea.KeyEscape:
+			a.closeOverlay()
+			return nil
+		case contains(keymap.ActionSelectUp):
+			a.trustPick.Move(-1)
+			return nil
+		case contains(keymap.ActionSelectDown):
+			a.trustPick.Move(1)
+			return nil
+		case contains(keymap.ActionSelectConfirm), key.Code == tea.KeyEnter:
+			item, ok := a.trustPick.Selected()
+			if !ok {
+				return nil
+			}
+			a.closeOverlay()
+			switch item.ID {
+			case "trust":
+				return a.trustSelected(true)
+			case "deny":
+				return a.trustSelected(false)
+			}
+			return nil
+		}
+		return nil
+	}
+	if a.overlay == overlayHotkeys {
+		a.overlay = overlayNone
+		return nil
+	}
+	if a.resume != nil && a.resume.Renaming() {
+		switch {
+		case contains(keymap.ActionSelectCancel) || key.Code == tea.KeyEscape:
+			a.resume.CancelRename()
+			return nil
+		case contains(keymap.ActionSelectConfirm) || key.Code == tea.KeyEnter:
+			id, name := a.resume.CommitRename()
+			if id != "" {
+				if err := a.host.RenameSession(id, name); err != nil {
+					a.note("rename failed: " + err.Error())
+				} else {
+					a.note("renamed session to " + name)
+				}
+			}
+			return nil
+		case key.Code == tea.KeyBackspace:
+			text := a.resume.RenameText()
+			if text != "" {
+				runes := []rune(text)
+				a.resume.SetRenameText(string(runes[:len(runes)-1]))
+			}
+			return nil
+		}
+		if key.Text != "" {
+			a.resume.SetRenameText(a.resume.RenameText() + key.Text)
+		}
+		return nil
+	}
+	switch {
+	case contains(keymap.ActionSelectCancel):
+		a.closeOverlay()
+		return nil
+	case contains(keymap.ActionSelectUp):
+		a.overlayMove(-1)
+		return nil
+	case contains(keymap.ActionSelectDown):
+		a.overlayMove(1)
+		return nil
+	case key.Code == tea.KeyLeft:
+		return a.overlayAdjust(-1)
+	case key.Code == tea.KeyRight:
+		return a.overlayAdjust(1)
+	case contains(keymap.ActionSelectConfirm):
+		return a.overlayConfirm()
+	case key.Code == 'r' && key.Mod.Contains(tea.ModCtrl) && a.overlay == overlayResume:
+		a.resume.BeginRename()
+		return nil
+	case key.Code == 'd' && key.Mod.Contains(tea.ModCtrl) && a.overlay == overlayResume:
+		if session, ok := a.resume.Selected(); ok {
+			if err := a.host.DeleteSession(session.ID); err != nil {
+				a.note("delete failed: " + err.Error())
+				return nil
+			}
+			a.resume.DeleteSelected()
+			a.note("deleted session " + session.ID)
+		}
+		return nil
+	}
+	return nil
+}
+
+func (a *App) overlayMove(delta int) {
+	switch a.overlay {
+	case overlayModel:
+		a.modelPick.Move(delta)
+	case overlaySettings:
+		a.settings.Move(delta)
+	case overlayResume:
+		a.resume.Move(delta)
+	case overlayTrust:
+		a.trustPick.Move(delta)
+	}
+}
+
+func (a *App) overlayAdjust(delta int) tea.Cmd {
+	switch a.overlay {
+	case overlayModel:
+		a.modelPick.CycleThinking(delta)
+	case overlaySettings:
+		key, value := a.settings.Cycle(delta)
+		if key != "" {
+			return a.applySetting(key, value)
+		}
+	}
+	return nil
+}
+
+func (a *App) overlayConfirm() tea.Cmd {
+	switch a.overlay {
+	case overlayModel:
+		entry, ok := a.modelPick.Selected()
+		if !ok {
+			return nil
+		}
+		thinking := a.modelPick.Thinking()
+		a.closeOverlay()
+		return a.reload(ReloadOptions{Provider: entry.Provider, Model: entry.Model, Thinking: thinking})
+	case overlaySettings:
+		key, value := a.settings.Cycle(1)
+		if key != "" {
+			return a.applySetting(key, value)
+		}
+		return nil
+	case overlayResume:
+		session, ok := a.resume.Selected()
+		if !ok {
+			return nil
+		}
+		a.closeOverlay()
+		return a.reload(ReloadOptions{ResumeID: session.Path})
+	}
+	return nil
+}
+
+func (a *App) closeOverlay() {
+	a.overlay = overlayNone
+	a.modelPick = nil
+	a.settings = nil
+	a.resume = nil
+	a.trustPick = nil
+}
+
+func (a *App) applySetting(key, value string) tea.Cmd {
+	var cmd tea.Cmd
+	switch key {
+	case "theme":
+		theme, warnings := LoadTheme(value, a.meta.AgentDir)
+		a.theme = theme
+		a.transcript.SetTheme(theme)
+		a.meta.ThemeName = value
+		for _, warning := range warnings {
+			a.note(warning)
+		}
+	case "statusLine":
+		a.showStatus = value == "on"
+	case "meter":
+		a.meta.Meter = value == "on"
+	case "compaction":
+		a.meta.CompactionEnabled = value == "on"
+	case "thinking":
+		cmd = a.reload(ReloadOptions{Provider: a.meta.Provider, Model: a.meta.Model, Thinking: value})
+	}
+	if err := a.host.SaveSetting(key, value); err != nil {
+		a.note("save setting failed: " + err.Error())
+	}
+	return cmd
+}
+
+func (a *App) submit() tea.Cmd {
+	text := strings.TrimSpace(a.editor.ExpandedText())
+	if text == "" {
+		return nil
+	}
+	mode := a.editor.Mode()
+	command := strings.TrimSpace(a.editor.ShellCommand())
+	a.editor.AddHistory(text)
+	a.editor.Clear()
+	a.completion = nil
+	if mode != ModePrompt {
+		return a.runShell(mode, command)
+	}
+	if name, args, ok := ParseCommand(text); ok {
+		return a.executeCommand(name, args)
+	}
+	prompt := text
+	shared := a.pendingShare != ""
+	if shared {
+		prompt = a.pendingShare + text
+		a.pendingShare = ""
+	}
+	if a.running {
+		if a.runner != nil {
+			a.runner.Queue().Push(prompt)
+			a.transcript.Add(&Entry{Kind: EntryNote, Text: "queued follow-up"})
+		}
+		return nil
+	}
+	if shared {
+		a.transcript.Add(&Entry{Kind: EntryUser, Text: text})
+	}
+	return a.startRun(prompt, !shared)
+}
+
+func (a *App) startRun(prompt string, addUser bool) tea.Cmd {
+	if a.runner == nil {
+		a.note("no agent configured")
+		return nil
+	}
+	if addUser {
+		a.transcript.Add(&Entry{Kind: EntryUser, Text: prompt})
+	}
+	a.transcript.ScrollToBottom()
+	a.running = true
+	a.runStart = a.now()
+	a.commandCount = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancel = cancel
+	events := make(chan runMsg, 1024)
+	a.events = events
+	runner := a.runner
+	go func() {
+		runner.SetOnEvent(func(event agent.Event) {
+			select {
+			case events <- runMsg{event: &event}:
+			case <-ctx.Done():
+			}
+		})
+		_, err := runner.Run(ctx, prompt)
+		events <- runMsg{done: true, err: err}
+	}()
+	return tea.Batch(waitForRunMsg(events), tickSpinner())
+}
+
+func waitForRunMsg(events chan runMsg) tea.Cmd {
+	return func() tea.Msg {
+		msg, ok := <-events
+		if !ok {
+			return runDoneMsg{}
+		}
+		if msg.done {
+			return runDoneMsg{err: msg.err}
+		}
+		return agentEventMsg{event: *msg.event}
+	}
+}
+
+func tickSpinner() tea.Cmd {
+	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
+}
+
+func (a *App) finishRun(err error) {
+	a.running = false
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		a.note("error: " + err.Error())
+	}
+	if !a.runStart.IsZero() {
+		duration := a.now().Sub(a.runStart)
+		if a.commandCount > 0 || duration > time.Second {
+			a.transcript.Add(&Entry{Kind: EntryNote, Text: render.WorkedFor(a.theme, duration, a.commandCount, "")})
+		}
+	}
+	a.refreshStatus()
+	a.transcript.ScrollToBottom()
+}
+
+func (a *App) applyEvent(event agent.Event) {
+	switch event.Type {
+	case agent.EventText:
+		a.transcript.AppendText(EntryAssistant, event.Delta)
+	case agent.EventReasoning:
+		a.transcript.AppendText(EntryThinking, event.Delta)
+	case agent.EventToolStart:
+		call := render.ToolCall{}
+		if event.Tool != nil {
+			call.Command = stringArg(event.Tool.Args, "command")
+			if timeout := numberArg(event.Tool.Args, "timeout_s"); timeout > 0 {
+				call.Timeout = fmt.Sprintf("%ds", int(timeout))
+			}
+		}
+		a.transcript.Add(&Entry{Kind: EntryTool, Tool: call})
+		a.commandCount++
+	case agent.EventToolEnd:
+		if event.Tool == nil {
+			break
+		}
+		index := a.lastToolIndex()
+		if index < 0 {
+			break
+		}
+		call := render.ToolCall{
+			Command:  stringArg(event.Tool.Args, "command"),
+			Output:   event.Tool.Result,
+			ExitCode: event.Tool.ExitCode,
+			IsError:  event.Tool.IsError,
+			Detached: event.Tool.Detached,
+			LogPath:  event.Tool.LogPath,
+			Duration: event.Tool.Duration,
+		}
+		if timeout := numberArg(event.Tool.Args, "timeout_s"); timeout > 0 {
+			call.Timeout = fmt.Sprintf("%ds", int(timeout))
+		}
+		a.transcript.UpdateTool(index, call)
+	case agent.EventUsage:
+		a.refreshStatus()
+		if event.Usage != nil {
+			a.status.ContextTokens = event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheWrite
+		}
+	case agent.EventRetry:
+		if event.Retry != nil {
+			a.note(fmt.Sprintf("retrying (%s, attempt %d, wait %.0fs)", event.Retry.Reason, event.Retry.Attempt, event.Retry.WaitS))
+		}
+	case agent.EventContextEdit:
+		if event.ContextEdit != nil {
+			if event.ContextEdit.Failed {
+				a.note("context edit rejected: " + event.ContextEdit.Error)
+			} else {
+				a.note(fmt.Sprintf("context edited: %d → %d tokens", event.ContextEdit.BeforeTokens, event.ContextEdit.AfterTokens))
+			}
+		}
+	case agent.EventCompactionStart:
+		a.note("compacting context…")
+	case agent.EventCompaction:
+		if event.Compaction != nil {
+			a.note(fmt.Sprintf("context compacted: %d → %d tokens", event.Compaction.TokensBefore, event.Compaction.TokensAfter))
+		}
+	case agent.EventCompactionFailed:
+		if event.Compaction != nil {
+			a.note("compaction failed: " + event.Compaction.Error)
+		}
+	case agent.EventResult:
+		if event.Result != nil {
+			a.lastAssistant = event.Result.Summary
+			a.refreshStatus()
+		}
+	}
+}
+
+func (a *App) lastToolIndex() int {
+	for i := a.transcript.Len() - 1; i >= 0; i-- {
+		if entry := a.transcript.Entry(i); entry != nil && entry.Kind == EntryTool {
+			return i
+		}
+	}
+	return -1
+}
+
+func stringArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	if value, ok := args[key].(string); ok {
+		return value
+	}
+	return ""
+}
+
+func numberArg(args map[string]any, key string) float64 {
+	if args == nil {
+		return 0
+	}
+	switch value := args[key].(type) {
+	case float64:
+		return value
+	case int:
+		return float64(value)
+	case int64:
+		return float64(value)
+	}
+	return 0
+}
+
+func (a *App) refreshStatus() {
+	a.status.Cwd = a.meta.Cwd
+	a.status.Provider = a.meta.Provider
+	a.status.Model = a.meta.Model
+	a.status.Thinking = a.meta.Thinking
+	a.status.ContextWindow = a.contextWindow()
+	if a.runner != nil {
+		a.status.Usage = a.runner.Usage()
+		if cost, known := a.runner.Cost(); known {
+			a.status.Cost = cost
+			a.status.CostKnown = true
+		}
+		if session := a.runner.Session(); session.ID != "" {
+			a.meta.SessionID = session.ID
+			a.meta.SessionPath = session.Path
+		}
+	}
+}
+
+func (a *App) contextWindow() int {
+	if a.runner == nil {
+		return 0
+	}
+	return a.runner.ContextWindow()
+}
+
+func (a *App) note(text string) {
+	if text == "" {
+		return
+	}
+	a.transcript.Add(&Entry{Kind: EntryNote, Text: text})
+}
+
+func (a *App) runShell(mode Mode, command string) tea.Cmd {
+	if command == "" {
+		return nil
+	}
+	index := a.transcript.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: command}})
+	a.transcript.ScrollToBottom()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.shellCancel = cancel
+	host := a.host
+	return func() tea.Msg {
+		defer cancel()
+		output, code, err := host.RunShell(ctx, command)
+		return shellDoneMsg{command: command, output: output, code: code, err: err, silent: mode == ModeBashSilent, index: index}
+	}
+}
+
+func (a *App) applyShellDone(msg shellDoneMsg) tea.Cmd {
+	a.shellCancel = nil
+	call := render.ToolCall{Command: msg.command, Output: msg.output, ExitCode: msg.code, IsError: msg.err != nil || msg.code != 0}
+	if msg.err != nil {
+		call.Output += "\nerror: " + msg.err.Error()
+	}
+	a.transcript.UpdateTool(msg.index, call)
+	if msg.silent {
+		return nil
+	}
+	// !command output is shared with the model on the next message, like pi;
+	// it never triggers a model call on its own.
+	a.pendingShare += "$ " + msg.command + "\n" + strings.TrimRight(msg.output, "\n") + "\n\n"
+	a.note("output will be shared with the next message")
+	return nil
+}
+
+func (a *App) refreshCompletion() {
+	if a.editor.Mode() != ModePrompt {
+		a.completion = nil
+		return
+	}
+	text := a.editor.Text()
+	row, col := a.editor.Cursor()
+	if row != 0 {
+		a.completion = nil
+		return
+	}
+	a.completion = Complete(text, col, a.commandInfos(), a.meta.Cwd)
+}
+
+// completionExact reports whether the typed token already equals the selected
+// completion, so enter should submit instead of re-inserting.
+func (a *App) completionExact() bool {
+	item, ok := a.completion.Current()
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(a.completion.Token, item.Insert)
+}
+
+func (a *App) applyCompletion() tea.Cmd {
+	item, ok := a.completion.Current()
+	if !ok {
+		a.completion = nil
+		return nil
+	}
+	text := a.editor.Text()
+	row, _ := a.editor.Cursor()
+	if row != 0 {
+		a.completion = nil
+		return nil
+	}
+	_, col := a.editor.Cursor()
+	newText, newCol := ApplyCompletion(text, col, a.completion.TokenStart, item.Insert)
+	a.completion = nil
+	a.editor.SetText(newText)
+	// Place the cursor right after the inserted token.
+	a.editor.MoveLineStart()
+	for i := 0; i < newCol; i++ {
+		a.editor.MoveRight()
+	}
+	return nil
+}
+
+func (a *App) openModelPicker() {
+	if len(a.models) == 0 {
+		a.note("no models configured")
+		return
+	}
+	a.modelPick = picker.NewModelPicker(a.models, a.meta.Provider, a.meta.Model, a.meta.Thinking, a.thinkingLevels)
+	a.overlay = overlayModel
+}
+
+func (a *App) openResumePicker() tea.Cmd {
+	host := a.host
+	return func() tea.Msg {
+		sessions, err := host.Sessions()
+		return resumeLoadedMsg{sessions: sessions, err: err}
+	}
+}
+
+func (a *App) searchHistory() {
+	history := a.editor.History()
+	if len(history) == 0 {
+		return
+	}
+	needle := strings.ToLower(a.editor.Text())
+	if a.historySearchPos <= 0 || a.historySearchPos > len(history) {
+		a.historySearchPos = len(history)
+	}
+	for i := a.historySearchPos - 1; i >= 0; i-- {
+		if needle == "" || strings.Contains(strings.ToLower(history[i]), needle) {
+			a.historySearchPos = i
+			a.editor.SetText(history[i])
+			a.editor.MoveLineEnd()
+			a.refreshCompletion()
+			return
+		}
+	}
+	a.note("history search: no more matches")
+}
+
+func (a *App) openSettings() {
+	themes := a.meta.Themes
+	if len(themes) == 0 {
+		themes = BuiltinNames()
+	}
+	a.settings = picker.NewSettings(themes, a.thinkingLevels, a.meta.ThemeName, a.meta.Thinking,
+		a.meta.CompactionEnabled, a.showStatus, a.meta.Meter)
+	a.overlay = overlaySettings
+}
+
+func (a *App) cycleModel(delta int) tea.Cmd {
+	if len(a.models) == 0 {
+		return nil
+	}
+	current := 0
+	for i, entry := range a.models {
+		if entry.Provider == a.meta.Provider && entry.Model == a.meta.Model {
+			current = i
+		}
+	}
+	next := (current + delta + len(a.models)) % len(a.models)
+	entry := a.models[next]
+	return a.reload(ReloadOptions{Provider: entry.Provider, Model: entry.Model, Thinking: a.meta.Thinking})
+}
+
+func (a *App) cycleThinking(delta int) tea.Cmd {
+	levels := a.thinkingLevels
+	if len(levels) == 0 {
+		return nil
+	}
+	current := 0
+	for i, level := range levels {
+		if level == a.meta.Thinking {
+			current = i
+		}
+	}
+	next := (current + delta + len(levels)) % len(levels)
+	return a.reload(ReloadOptions{Provider: a.meta.Provider, Model: a.meta.Model, Thinking: levels[next]})
+}
+
+func (a *App) copyLast() tea.Cmd {
+	if a.lastAssistant == "" {
+		a.note("nothing to copy yet")
+		return nil
+	}
+	text := a.lastAssistant
+	host := a.host
+	return func() tea.Msg { return copyDoneMsg{err: host.CopyText(text)} }
+}
+
+func (a *App) externalEditor() tea.Cmd {
+	text := a.editor.Text()
+	host := a.host
+	return func() tea.Msg {
+		edited, err := host.EditText(text)
+		if err != nil {
+			return externalEditorMsg{err: err}
+		}
+		return externalEditorMsg{text: edited}
+	}
+}
+
+type externalEditorMsg struct {
+	text string
+	err  error
+}
+
+func (a *App) reload(opts ReloadOptions) tea.Cmd {
+	host := a.host
+	return func() tea.Msg {
+		runner, history, meta, err := host.Reload(opts)
+		return reloadedMsg{runner: runner, history: history, meta: meta, err: err}
+	}
+}
+
+func (a *App) applyReload(msg reloadedMsg) tea.Cmd {
+	if msg.err != nil {
+		a.note("reload failed: " + msg.err.Error())
+		return nil
+	}
+	if a.runner != nil {
+		_ = a.runner.Close()
+	}
+	a.runner = msg.runner
+	a.meta = msg.meta
+	a.status = Status{Cwd: a.meta.Cwd, Provider: a.meta.Provider, Model: a.meta.Model, Thinking: a.meta.Thinking, ContextWindow: a.contextWindow()}
+	a.transcript = NewTranscript(a.theme)
+	a.transcript.SetKeyExpand(a.keys.Key(keymap.ActionToolsExpand))
+	a.transcript.SetHideThinking(a.meta.HideThinking)
+	for _, line := range a.startup.Header() {
+		a.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
+	}
+	a.transcript.Add(&Entry{Kind: EntryHeader, Text: ""})
+	for _, entry := range historyEntries(msg.history) {
+		a.transcript.Add(entry)
+	}
+	a.transcript.ScrollToBottom()
+	return a.loadResourcesCmd()
+}
+
+// loadResourcesCmd refreshes settings, discovery, keybindings, and the theme
+// through the host without rebuilding the agent or session.
+func (a *App) loadResourcesCmd() tea.Cmd {
+	host := a.host
+	return func() tea.Msg {
+		resources, err := host.Resources()
+		return resourcesMsg{resources: resources, err: err}
+	}
+}
+
+func (a *App) applyResources(msg resourcesMsg) tea.Cmd {
+	if msg.err != nil {
+		a.note("reload failed: " + msg.err.Error())
+		return nil
+	}
+	resources := msg.resources
+	a.meta = resources.Meta
+	a.startup = resources.Startup
+	a.theme = resources.Theme
+	if resources.Keys != nil {
+		a.keys = resources.Keys
+		a.transcript.SetKeyExpand(a.keys.Key(keymap.ActionToolsExpand))
+	}
+	a.status = Status{
+		Cwd:           a.meta.Cwd,
+		Provider:      a.meta.Provider,
+		Model:         a.meta.Model,
+		Thinking:      a.meta.Thinking,
+		ContextWindow: a.contextWindow(),
+	}
+	if a.pendingTrustReload {
+		a.pendingTrustReload = false
+		a.note("project resources enabled; reloading the session")
+		return a.reload(ReloadOptions{ResumeID: a.meta.SessionPath})
+	}
+	a.note("resources reloaded")
+	return nil
+}
+
+// trustSelected stores the decision and refreshes the resource list. Granting
+// trust also rebuilds the agent so project instructions and skills enter the
+// system prompt of the running session.
+func (a *App) trustSelected(granted bool) tea.Cmd {
+	host := a.host
+	return func() tea.Msg {
+		return trustDoneMsg{granted: granted, err: host.Trust(granted)}
+	}
+}
+
+func (a *App) loadSkill(name, args string) tea.Cmd {
+	host := a.host
+	return func() tea.Msg {
+		body, err := host.SkillInstructions(name)
+		return skillLoadedMsg{name: name, body: body, args: args, err: err}
+	}
+}
+
+// historyEntries converts a resumed session's messages into transcript blocks.
+func historyEntries(history []pi.Message) []*Entry {
+	var entries []*Entry
+	toolIndex := map[string]int{}
+	for _, message := range history {
+		switch message.Role {
+		case pi.RoleUser:
+			if text := message.TextContent(); text != "" {
+				entries = append(entries, &Entry{Kind: EntryUser, Text: text})
+			}
+		case pi.RoleAssistant:
+			for _, block := range message.Content {
+				switch block.Type {
+				case pi.BlockText:
+					if block.Text != "" {
+						entries = append(entries, &Entry{Kind: EntryAssistant, Text: block.Text})
+					}
+				case pi.BlockThinking:
+					if block.Thinking != "" {
+						entries = append(entries, &Entry{Kind: EntryThinking, Text: block.Thinking})
+					}
+				case pi.BlockToolCall:
+					call := render.ToolCall{Command: stringArg(block.Arguments, "command")}
+					toolIndex[block.ID] = len(entries)
+					entries = append(entries, &Entry{Kind: EntryTool, Tool: call})
+				}
+			}
+		case pi.RoleToolResult:
+			if index, ok := toolIndex[message.ToolCallID]; ok && index < len(entries) {
+				entries[index].Tool.Output = message.TextContent()
+				entries[index].Tool.IsError = message.IsError
+			}
+		}
+	}
+	return entries
+}
+
+// Run starts the interactive program.
+func Run(ctx context.Context, opts Options) error {
+	app := New(opts)
+	program := tea.NewProgram(app, tea.WithContext(ctx), tea.WithFPS(30))
+	_, err := program.Run()
+	return err
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+var _ = lipgloss.NewStyle

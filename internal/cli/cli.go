@@ -33,12 +33,12 @@ var (
 const usageText = `ezpi — a minimal coding agent that shares pi's configuration
 
 Usage:
-  ezpi [flags] [message]                interactive session (not implemented yet)
+  ezpi [flags] [message]                interactive session (TUI)
   ezpi models [--provider P]            list models from models.json
   ezpi auth list|set|remove             manage API keys in auth.json
   ezpi sessions list|rm|export|import   manage sessions
-  ezpi skills                            list skills (not implemented yet)
-  ezpi mcp list|tools|call|add|remove   manage MCP servers (not implemented yet)
+  ezpi skills [--json]                   list discovered skills
+  ezpi mcp list|tools|call|add|remove   inspect and manage MCP servers
   ezpi doctor                            offline self-check
   ezpi version                           print the version
   ezpi help                              print this help

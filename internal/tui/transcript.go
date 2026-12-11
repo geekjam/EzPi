@@ -1,0 +1,383 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"charm.land/lipgloss/v2"
+
+	"github.com/cnjam/ezpi/internal/tui/render"
+)
+
+// EntryKind identifies one transcript block.
+type EntryKind int
+
+// Transcript entry kinds.
+const (
+	EntryUser EntryKind = iota
+	EntryAssistant
+	EntryThinking
+	EntryTool
+	EntryNote
+	EntryHeader
+)
+
+// Entry is one block in the transcript.
+type Entry struct {
+	Kind EntryKind
+	Text string
+	Tool render.ToolCall
+
+	// expanded overrides the global fold state (ctrl+o on one entry).
+	expanded *bool
+	cacheKey string
+	cache    []string
+}
+
+// Transcript is the scrollable message list. It caches rendered lines and
+// only re-renders an entry when its fold state, the width, or the theme
+// change (Standards.md §9.2).
+type Transcript struct {
+	entries []*Entry
+	width   int
+	height  int
+
+	theme        *Theme
+	themeVersion int
+	keyExpand    string
+	hideThinking bool
+
+	globalExpanded bool
+	kindFold       map[EntryKind]bool
+
+	follow     bool
+	anchor     int
+	anchorLine int
+
+	lines  []string
+	starts []int
+}
+
+// NewTranscript returns a transcript for a theme.
+func NewTranscript(theme *Theme) *Transcript {
+	return &Transcript{theme: theme, follow: true, keyExpand: "ctrl+o"}
+}
+
+// SetSize updates the viewport size.
+func (t *Transcript) SetSize(width, height int) {
+	if width < 20 {
+		width = 20
+	}
+	if height < 1 {
+		height = 1
+	}
+	if t.width == width && t.height == height {
+		return
+	}
+	t.width, t.height = width, height
+	t.invalidate()
+}
+
+// SetTheme swaps the palette and invalidates every cached block.
+func (t *Transcript) SetTheme(theme *Theme) {
+	t.theme = theme
+	t.themeVersion++
+	t.invalidate()
+}
+
+// SetKeyExpand changes the hint key shown in collapsed tool output.
+func (t *Transcript) SetKeyExpand(key string) {
+	t.keyExpand = key
+}
+
+// SetHideThinking folds thinking blocks even when the transcript is expanded
+// (settings.hideThinkingBlock).
+func (t *Transcript) SetHideThinking(hidden bool) {
+	if t.hideThinking == hidden {
+		return
+	}
+	t.hideThinking = hidden
+	t.invalidate()
+}
+
+// Len returns the number of entries.
+func (t *Transcript) Len() int { return len(t.entries) }
+
+// Entry returns one entry by index.
+func (t *Transcript) Entry(i int) *Entry {
+	if i < 0 || i >= len(t.entries) {
+		return nil
+	}
+	return t.entries[i]
+}
+
+// Add appends an entry and scrolls to it only when the view is following the
+// tail; a scrolled-up reader keeps their position.
+func (t *Transcript) Add(entry *Entry) int {
+	t.entries = append(t.entries, entry)
+	t.invalidate()
+	if t.follow {
+		t.anchor = len(t.entries) - 1
+	}
+	return len(t.entries) - 1
+}
+
+// AppendText streams text into the last entry of the given kind, creating it
+// when the transcript does not end with one.
+func (t *Transcript) AppendText(kind EntryKind, text string) {
+	if text == "" {
+		return
+	}
+	if last := t.last(); last != nil && last.Kind == kind && kind != EntryTool {
+		last.Text += text
+		last.cacheKey = ""
+		t.invalidate()
+		return
+	}
+	t.Add(&Entry{Kind: kind, Text: text})
+}
+
+func (t *Transcript) last() *Entry {
+	if len(t.entries) == 0 {
+		return nil
+	}
+	return t.entries[len(t.entries)-1]
+}
+
+// UpdateTool replaces the data of the tool entry at index.
+func (t *Transcript) UpdateTool(index int, call render.ToolCall) {
+	if index < 0 || index >= len(t.entries) || t.entries[index].Kind != EntryTool {
+		return
+	}
+	t.entries[index].Tool = call
+	t.entries[index].cacheKey = ""
+	t.invalidate()
+}
+
+// ToggleAll flips the global fold state and drops per-entry overrides, the way
+// ctrl+o expands or collapses everything.
+func (t *Transcript) ToggleAll() {
+	t.globalExpanded = !t.globalExpanded
+	for _, entry := range t.entries {
+		entry.expanded = nil
+	}
+	t.invalidate()
+}
+
+// ToggleEntry flips one entry's fold state.
+func (t *Transcript) ToggleEntry(index int) {
+	entry := t.Entry(index)
+	if entry == nil {
+		return
+	}
+	value := !t.Expanded(index)
+	entry.expanded = &value
+	t.invalidate()
+}
+
+// AllExpanded reports the global fold state.
+func (t *Transcript) AllExpanded() bool { return t.globalExpanded }
+
+// ToggleKind flips the fold state of every entry of one kind (ctrl+t for
+// thinking blocks).
+func (t *Transcript) ToggleKind(kind EntryKind) {
+	if t.kindFold == nil {
+		t.kindFold = map[EntryKind]bool{}
+	}
+	current := t.globalExpanded
+	if value, ok := t.kindFold[kind]; ok {
+		current = value
+	}
+	t.kindFold[kind] = !current
+	for _, entry := range t.entries {
+		if entry.Kind == kind {
+			entry.expanded = nil
+		}
+	}
+	t.invalidate()
+}
+
+// Expanded reports whether an entry is currently expanded. Failed tool calls
+// auto-expand; an explicit per-entry toggle wins over the global state.
+func (t *Transcript) Expanded(index int) bool {
+	entry := t.Entry(index)
+	if entry == nil {
+		return false
+	}
+	if entry.expanded != nil {
+		return *entry.expanded
+	}
+	if value, ok := t.kindFold[entry.Kind]; ok {
+		return value
+	}
+	if t.globalExpanded {
+		return true
+	}
+	return entry.Kind == EntryTool && entry.Tool.IsError
+}
+
+// Follow reports whether the view is pinned to the tail.
+func (t *Transcript) Follow() bool { return t.follow }
+
+// ScrollToBottom pins the view back to the tail.
+func (t *Transcript) ScrollToBottom() {
+	t.follow = true
+	if len(t.entries) > 0 {
+		t.anchor = len(t.entries) - 1
+		t.anchorLine = 0
+	}
+}
+
+// ScrollToTop jumps to the first entry and stops following.
+func (t *Transcript) ScrollToTop() {
+	t.follow = false
+	t.anchor = 0
+	t.anchorLine = 0
+}
+
+// ScrollLines moves the viewport by delta lines (negative scrolls up).
+func (t *Transcript) ScrollLines(delta int) {
+	t.flatten()
+	start := t.startLine()
+	target := clamp(start+delta, 0, max(0, len(t.lines)-t.height))
+	t.setStart(target)
+}
+
+// ScrollPage moves the viewport by one page (negative scrolls up).
+func (t *Transcript) ScrollPage(delta int) {
+	t.ScrollLines(delta * t.pageSize())
+}
+
+func (t *Transcript) pageSize() int {
+	if t.height <= 2 {
+		return 1
+	}
+	return t.height - 1
+}
+
+// TotalLines returns the number of rendered lines.
+func (t *Transcript) TotalLines() int {
+	t.flatten()
+	return len(t.lines)
+}
+
+// View renders the visible slice of the transcript.
+func (t *Transcript) View() string {
+	t.flatten()
+	if len(t.lines) == 0 {
+		return ""
+	}
+	start := t.startLine()
+	end := start + t.height
+	if end > len(t.lines) {
+		end = len(t.lines)
+	}
+	return strings.Join(t.lines[start:end], "\n")
+}
+
+func (t *Transcript) startLine() int {
+	if t.follow {
+		return max(0, len(t.lines)-t.height)
+	}
+	start := 0
+	if t.anchor < len(t.starts) {
+		start = t.starts[t.anchor] + t.anchorLine
+	}
+	return clamp(start, 0, max(0, len(t.lines)-t.height))
+}
+
+func (t *Transcript) setStart(target int) {
+	t.follow = false
+	if len(t.entries) == 0 {
+		return
+	}
+	// Find the entry that contains the target line.
+	index := len(t.entries) - 1
+	for i := len(t.starts) - 1; i >= 0; i-- {
+		if t.starts[i] <= target {
+			index = i
+			break
+		}
+	}
+	t.anchor = index
+	t.anchorLine = target - t.starts[index]
+}
+
+func (t *Transcript) invalidate() {
+	t.lines = nil
+	t.starts = nil
+}
+
+// flatten renders every entry into lines, reusing cached blocks.
+func (t *Transcript) flatten() {
+	if t.lines != nil {
+		return
+	}
+	t.lines = make([]string, 0, 64)
+	t.starts = make([]int, 0, len(t.entries))
+	for i, entry := range t.entries {
+		t.starts = append(t.starts, len(t.lines))
+		block := t.renderEntry(i, entry)
+		for _, line := range block {
+			t.lines = append(t.lines, line)
+		}
+	}
+	if len(t.entries) == 0 {
+		t.starts = nil
+	}
+}
+
+func (t *Transcript) renderEntry(index int, entry *Entry) []string {
+	key := fmt.Sprintf("%d|%d|%v", t.themeVersion, t.width, t.Expanded(index))
+	if entry.cacheKey == key && entry.cache != nil {
+		return entry.cache
+	}
+	width := t.width
+	expanded := t.Expanded(index)
+	var text string
+	switch entry.Kind {
+	case EntryUser:
+		text = render.UserMessage(t.theme, entry.Text, width)
+	case EntryAssistant:
+		text = render.AssistantMessage(t.theme, entry.Text, width)
+	case EntryThinking:
+		text = render.Thinking(t.theme, entry.Text, width, expanded, t.hideThinking, t.keyExpand)
+	case EntryTool:
+		text = render.Tool(t.theme, entry.Tool, width, expanded, t.keyExpand)
+	case EntryNote:
+		text = t.theme.Fg("dim", entry.Text)
+	case EntryHeader:
+		text = entry.Text
+	}
+	lines := wrapLines(text, width)
+	entry.cacheKey = key
+	entry.cache = lines
+	return lines
+}
+
+func wrapLines(text string, width int) []string {
+	text = strings.TrimRight(text, "\n")
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if lipgloss.Width(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		out = append(out, strings.Split(lipgloss.Wrap(line, width, " "), "\n")...)
+	}
+	return out
+}
+
+func clamp(value, low, high int) int {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}

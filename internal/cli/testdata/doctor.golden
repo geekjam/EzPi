@@ -7,6 +7,11 @@ models.json    ok    2 provider(s), 2 model(s)
 auth.json      ok    1 credential(s)
 shell          ok    $TMP/bin/bash (settings.shellPath)
 session dir    ok    $TMP/sessions (writable)
+trust          ok    no project resources
+skills         ok    0 user, 0 project
+prompts        ok    0 template(s)
+themes         ok    3 built-in, 0 custom
+mcp.json       ok    no servers configured
 [Compat]       warn  packages: 1 not loaded (ezpi does not run TypeScript extensions): npm:@juicesharp/rpiv-ask-user-question
 
 0 problem(s), 2 warning(s)

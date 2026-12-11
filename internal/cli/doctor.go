@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cnjam/ezpi/internal/config"
+	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/version"
 )
 
@@ -135,12 +136,73 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 		rep.line("session dir", sessionDir+" (writable)", "ok")
 	}
 
-	if settingsErr == nil && settings != nil && len(settings.Packages) > 0 {
-		rep.line("[Compat]", fmt.Sprintf("packages: %d not loaded (ezpi does not run TypeScript extensions): %s",
-			len(settings.Packages), strings.Join(settings.Packages, ", ")), "warn")
-	}
-	if entries, err := os.ReadDir(filepath.Join(agentDir, "extensions")); err == nil && len(entries) > 0 {
-		rep.line("[Compat]", fmt.Sprintf("extensions: %d entries not loaded (ezpi does not run TypeScript extensions)", len(entries)), "warn")
+	if settingsErr == nil && settings != nil {
+		cwd, cwdErr := os.Getwd()
+		if cwdErr != nil {
+			cwd = ""
+		}
+		resources, resErr := loadResources(agentDir, cwd, settings)
+		if resErr != nil {
+			rep.line("resources", resErr.Error(), "error")
+		} else {
+			trustDetail := "no project resources"
+			if config.HasProjectResources(resources.ProjectRoot) {
+				if resources.Trusted {
+					trustDetail = resources.ProjectRoot + " (trusted)"
+				} else if resources.TrustKnown {
+					trustDetail = resources.ProjectRoot + " (not trusted)"
+				} else {
+					trustDetail = resources.ProjectRoot + " (not decided; the TUI asks on first start)"
+				}
+			}
+			level := "ok"
+			if config.HasProjectResources(resources.ProjectRoot) && !resources.Trusted {
+				level = "warn"
+			}
+			rep.line("trust", trustDetail, level)
+
+			projectSkills, userSkills := 0, 0
+			for _, skill := range resources.Skills {
+				if skill.Scope == "project" {
+					projectSkills++
+				} else {
+					userSkills++
+				}
+			}
+			rep.line("skills", fmt.Sprintf("%d user, %d project", userSkills, projectSkills), "ok")
+			rep.line("prompts", fmt.Sprintf("%d template(s)", len(resources.Templates)), "ok")
+			rep.line("themes", fmt.Sprintf("%d built-in, %d custom", len([]string{"system", "dark", "light"}), len(resources.Themes)), "ok")
+			for _, warning := range resources.Warnings {
+				rep.line("resources", warning, "warn")
+			}
+		}
+		mcp, mcpErr := config.LoadMCP(filepath.Join(agentDir, "mcp.json"))
+		switch {
+		case mcpErr != nil:
+			rep.line("mcp.json", mcpErr.Error(), "error")
+		case len(mcp.Servers) == 0:
+			rep.line("mcp.json", "no servers configured", "ok")
+		default:
+			disabled := 0
+			for _, server := range mcp.Servers {
+				if server.Enabled != nil && !*server.Enabled {
+					disabled++
+				}
+			}
+			rep.line("mcp.json", fmt.Sprintf("%d server(s), %d disabled", len(mcp.Servers), disabled), "ok")
+		}
+
+		compat := pi.ProbeCompat(agentDir, settings.Packages)
+		if !compat.Empty() {
+			if len(compat.Packages) > 0 {
+				rep.line("[Compat]", fmt.Sprintf("packages: %d not loaded (ezpi does not run TypeScript extensions): %s",
+					len(compat.Packages), strings.Join(compat.Packages, ", ")), "warn")
+			}
+			if len(compat.Extensions) > 0 {
+				rep.line("[Compat]", fmt.Sprintf("extensions: %d entries not loaded (ezpi does not run TypeScript extensions): %s",
+					len(compat.Extensions), strings.Join(compat.Extensions, ", ")), "warn")
+			}
+		}
 	}
 
 	return rep.finish()

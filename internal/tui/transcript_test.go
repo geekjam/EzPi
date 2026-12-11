@@ -1,0 +1,166 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/cnjam/ezpi/internal/tui/render"
+)
+
+func testTheme(t *testing.T) *Theme {
+	t.Helper()
+	theme, err := ParseTheme([]byte(`{
+		"name": "test",
+		"colors": {
+			"text": "#dddddd", "muted": "#888888", "dim": "#666666",
+			"userMessageBg": "#223344", "userMessageText": "#eeeeee",
+			"toolTitle": "#cccccc", "toolOutput": "#aaaaaa",
+			"thinkingText": "#999999", "mdHeading": "#ffcc00",
+			"mdCodeBlock": "#88ff88", "error": "#ff5555", "warning": "#ffaa00",
+			"borderMuted": "#555555"
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return theme
+}
+
+func TestTranscriptFoldStateMachine(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(60, 10)
+	assistant := tr.Add(&Entry{Kind: EntryAssistant, Text: "hello"})
+	failed := tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "false", IsError: true, ExitCode: 1, Output: "boom"}})
+	ok := tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "true", Output: "fine"}})
+
+	if !tr.Expanded(failed) {
+		t.Error("failed tool calls must auto-expand")
+	}
+	if tr.Expanded(ok) {
+		t.Error("successful tool calls start collapsed")
+	}
+	if tr.Expanded(assistant) {
+		t.Error("assistant text is not foldable")
+	}
+
+	tr.ToggleAll()
+	if !tr.Expanded(ok) || !tr.Expanded(assistant) {
+		t.Error("ctrl+o must expand everything")
+	}
+
+	tr.ToggleAll()
+	if tr.Expanded(ok) {
+		t.Error("second ctrl+o must collapse everything")
+	}
+	if !tr.Expanded(failed) {
+		t.Error("failed tool calls stay expanded after collapsing")
+	}
+
+	tr.ToggleEntry(failed)
+	if tr.Expanded(failed) {
+		t.Error("a per-entry toggle must win over auto-expand")
+	}
+	tr.ToggleAll()
+	if !tr.Expanded(failed) {
+		t.Error("global toggle clears per-entry overrides")
+	}
+}
+
+func TestTranscriptKeepsAnchorWhenAddingEntries(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 4)
+	for i := 0; i < 10; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: strings.Repeat("line ", i+1)})
+	}
+	tr.ScrollLines(-6)
+	if tr.Follow() {
+		t.Fatal("scrolling up must stop following")
+	}
+	before := tr.View()
+	tr.Add(&Entry{Kind: EntryNote, Text: "new entry"})
+	after := tr.View()
+	if before != after {
+		t.Errorf("view moved while scrolled up:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	tr.ScrollToBottom()
+	if !tr.Follow() {
+		t.Error("ScrollToBottom must resume following")
+	}
+	view := tr.View()
+	if !strings.Contains(view, "new entry") {
+		t.Errorf("tail must show the new entry:\n%s", view)
+	}
+}
+
+func TestTranscriptFollowShowsTail(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 3)
+	for i := 0; i < 6; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: "entry " + string(rune('a'+i))})
+	}
+	view := tr.View()
+	if !strings.Contains(view, "entry f") {
+		t.Errorf("following view must end at the tail:\n%s", view)
+	}
+	if strings.Count(view, "\n") != 2 {
+		t.Errorf("view height must be 3 lines, got %q", view)
+	}
+}
+
+func TestTranscriptStreamingAppendsToLastEntry(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(60, 10)
+	tr.AppendText(EntryAssistant, "Hello")
+	tr.AppendText(EntryAssistant, " world")
+	if tr.Len() != 1 {
+		t.Fatalf("streaming must extend the last block, got %d entries", tr.Len())
+	}
+	if got := tr.Entry(0).Text; got != "Hello world" {
+		t.Errorf("text = %q", got)
+	}
+	tr.AppendText(EntryThinking, "thinking")
+	if tr.Len() != 2 {
+		t.Errorf("a different kind starts a new block")
+	}
+}
+
+func TestTranscriptRerendersOnWidthChange(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(80, 20)
+	tr.Add(&Entry{Kind: EntryNote, Text: strings.Repeat("word ", 30)})
+	wide := tr.TotalLines()
+	tr.SetSize(24, 20)
+	narrow := tr.TotalLines()
+	if narrow <= wide {
+		t.Errorf("narrower width must wrap more: wide=%d narrow=%d", wide, narrow)
+	}
+}
+
+func TestTranscriptToolUpdate(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(60, 10)
+	index := tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "one"}})
+	if !strings.Contains(tr.View(), "one") {
+		t.Fatalf("initial output missing:\n%s", tr.View())
+	}
+	tr.UpdateTool(index, render.ToolCall{Command: "ls", Output: "one\ntwo\nthree\nfour"})
+	view := tr.View()
+	if !strings.Contains(view, "four") {
+		t.Errorf("updated tail missing:\n%s", view)
+	}
+	if !strings.Contains(view, "1 earlier line") {
+		t.Errorf("collapsed hint missing:\n%s", view)
+	}
+}
+
+func TestTranscriptEmpty(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(20, 5)
+	if tr.View() != "" {
+		t.Errorf("empty transcript renders nothing, got %q", tr.View())
+	}
+	tr.ScrollLines(-3)
+	tr.ScrollPage(1)
+	tr.ScrollToTop()
+	tr.ScrollToBottom()
+}

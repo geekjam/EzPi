@@ -115,6 +115,35 @@ func (a *Agent) Turn() int { return a.turn }
 // Queue returns the steering/follow-up queue.
 func (a *Agent) Queue() *Queue { return a.queue }
 
+// ModelLabel returns the "provider/model" label of the active model.
+func (a *Agent) ModelLabel() string { return a.modelLabel() }
+
+// ModelID returns the model id of the active model.
+func (a *Agent) ModelID() string { return a.options.Model.ID }
+
+// ThinkingLevel returns the active thinking level.
+func (a *Agent) ThinkingLevel() provider.ThinkingLevel { return a.options.Thinking }
+
+// Session returns the session descriptor of this run.
+func (a *Agent) Session() SessionInfo { return a.options.Session }
+
+// ContextWindow returns the model's context window in tokens (0 when unknown).
+func (a *Agent) ContextWindow() int { return a.options.ContextWindow }
+
+// Cwd returns the working directory this run uses.
+func (a *Agent) Cwd() string { return a.options.Cwd }
+
+// ContextPath returns the model-managed context.json path ("" when disabled).
+func (a *Agent) ContextPath() string { return a.options.ContextPath }
+
+// Cost returns the accumulated cost and whether the pricing is known.
+func (a *Agent) Cost() (float64, bool) {
+	if a.ctxMeter == nil {
+		return 0, false
+	}
+	return a.ctxMeter.Cost()
+}
+
 // Close releases the session file handle. It is safe to call multiple times.
 func (a *Agent) Close() error {
 	if a.session == nil {
@@ -323,6 +352,11 @@ func (a *Agent) recordJournal(assistant *pi.Message, retries int, duration time.
 	}
 	// A journal failure must never abort a run.
 	_ = a.journal.Append(entry)
+}
+
+// CompactNow forces one compaction pass (the /compact command).
+func (a *Agent) CompactNow(ctx context.Context) error {
+	return a.compact(ctx, "manual")
 }
 
 // SetSessionName appends a session_info entry.

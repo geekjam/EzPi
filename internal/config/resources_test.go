@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -175,5 +176,63 @@ func TestTrustWindowsCaseInsensitive(t *testing.T) {
 	}
 	if trusted, ok := tr.Lookup(`c:\work\proj`); !ok || !trusted {
 		t.Fatalf("lookup = %v ok=%v", trusted, ok)
+	}
+}
+
+func TestTrustLookupClosest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trust.json")
+	root := filepath.Join(t.TempDir(), "repo")
+	child := filepath.Join(root, "sub", "pkg")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]bool{root: true, child: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := LoadTrust(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trusted, ok := tr.LookupClosest(filepath.Join(root, "sub", "other")); !ok || !trusted {
+		t.Fatalf("ancestor lookup = %v ok=%v", trusted, ok)
+	}
+	if trusted, ok := tr.LookupClosest(child); !ok || trusted {
+		t.Fatalf("closest decision = %v ok=%v", trusted, ok)
+	}
+	if _, ok := tr.LookupClosest(filepath.Join(t.TempDir(), "elsewhere")); ok {
+		t.Fatal("unrelated directory matched")
+	}
+}
+
+func TestHasProjectResources(t *testing.T) {
+	dir := t.TempDir()
+	if HasProjectResources(dir) {
+		t.Fatal("empty directory must not require trust")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".pi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if HasProjectResources(dir) {
+		t.Fatal("a bare .pi directory must not require trust")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".pi", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".pi", "skills", "README.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !HasProjectResources(dir) {
+		t.Fatal("project skills must require trust")
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "AGENTS.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !HasProjectResources(other) {
+		t.Fatal("project instructions must require trust")
 	}
 }

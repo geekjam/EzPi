@@ -31,7 +31,9 @@ ezpi/
 │   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
 │   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
-│   │   ├── skills.go             # ezpi skills
+│   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任、剪贴板
+│   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]）
+│   │   ├── skills.go             # ezpi skills [--json]
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
 │   │   ├── doctor.go             # ezpi doctor（离线自检）
 │   │   └── version.go            # ezpi version
@@ -45,16 +47,17 @@ ezpi/
 │   │   ├── mcp.go                # mcp.json
 │   │   ├── trust.go              # trust.json
 │   │   └── ezpi.go               # ezpi.json（ezpi 自己的旋钮）
-│   ├── pi/                       # pi 格式兼容层（不含文件系统路径决策）
+│   ├── pi/                       # pi 格式兼容层（发现与校验；信任决策由调用方给出）
 │   │   ├── errors.go             # 共享哨兵错误（ErrNoCredentials、ErrUnsupportedAPI 等）
+│   │   ├── frontmatter.go        # SKILL.md / 模板的 front-matter（含 >- 与 | 块标量）
 │   │   ├── message.go            # AgentMessage、content blocks、Usage、stopReason
 │   │   ├── session.go            # v3 JSONL：读写、id/parentId 树、resume、fork、clone
 │   │   ├── context.go            # 会话树 → 模型消息（compaction/firstKeptEntryId 语义）
 │   │   ├── sanitize.go           # 会话目录名：--path-- 规则
-│   │   ├── skills.go             # SKILL.md front-matter、发现顺序、清单行
-│   │   ├── prompts.go            # 提示词模板：$1/$@/${1:-default} 替换与参数引号规则
-│   │   ├── theme.go              # 主题 JSON 子集：vars 解析、颜色形式、校验
-│   │   └── compat.go             # extensions/packages 探测与警告文案
+│   │   ├── skills.go             # SKILL.md 发现、名称/描述校验、正文按需读取
+│   │   ├── prompts.go            # 模板发现与 $1/$@/${1:-default}/${@:N:L} 替换、引号规则
+│   │   ├── theme.go              # 主题 JSON 严格校验（顶层字段、name、vars、颜色形式）
+│   │   └── compat.go             # extensions/ 与 settings.packages 探测
 │   ├── provider/                 # 模型协议适配
 │   │   ├── provider.go           # Provider 接口、Registry、统一的错误类型
 │   │   ├── types.go              # Request / Stream / Event / ToolSpec
@@ -97,13 +100,17 @@ ezpi/
 │   │   ├── contextfiles.go       # AGENTS.md / CLAUDE.md / AGENTS.override.md 发现链
 │   │   └── skills.go             # 技能清单行
 │   ├── tui/                      # Bubble Tea 界面
-│   │   ├── app.go                # 顶层 model、alt-screen、鼠标与窗口事件
-│   │   ├── theme.go              # 主题应用（pi 主题 → lipgloss 样式）
-│   │   ├── transcript.go         # 消息列表、折叠状态、滚动
-│   │   ├── editor.go             # 多行编辑器、粘贴折叠、光标
-│   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型）
-│   │   ├── completion.go         # / 命令与 @ 文件补全
-│   │   ├── keys.go               # 键位 → action 绑定
+│   │   ├── app.go                # 顶层 model：事件循环、输入路由、agent 事件接线
+│   │   ├── theme.go              # 主题解析、内置主题、缺失回退
+│   │   ├── color.go              # pi 色彩管线（OKHSL/OKLCH/hex/256 色）
+│   │   ├── themes/               # 内置 dark.json / light.json（pi 同源）
+│   │   ├── transcript.go         # 消息列表、折叠状态机、滚动锚点
+│   │   ├── editor.go             # 多行编辑器、CJK、粘贴折叠、历史、undo
+│   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型）与 cwd 行
+│   │   ├── completion.go         # / 命令、@ 文件补全（遵守 .gitignore）
+│   │   ├── commands.go           # 内置斜杠命令与参数解析
+│   │   ├── startup.go            # 启动头与 [Context]/[Skills]/[Prompts]/[Compat]
+│   │   ├── resources.go          # 可重载资源包（Meta/启动头/键位/主题）
 │   │   ├── render/
 │   │   │   ├── message.go        # 用户/assistant 消息渲染
 │   │   │   ├── markdown.go       # glamour 渲染与代码块配色
@@ -111,6 +118,7 @@ ezpi/
 │   │   │   ├── thinking.go       # thinking 折叠块
 │   │   │   └── spinner.go        # ✳ 转圈词与耗时
 │   │   └── picker/
+│   │       ├── picker.go         # 通用可过滤列表（边框面板、选中态）
 │   │       ├── model.go          # 模型选择器（含 thinking level）
 │   │       ├── settings.go       # /settings
 │   │       ├── resume.go         # /resume
@@ -134,12 +142,15 @@ ezpi/
 │   ├── settings/                 # settings.json 样例（未知键、嵌套值）
 │   ├── sessions/                 # 真实形状的 pi v3 JSONL 样本
 │   ├── models/                   # models.json（含注释、尾逗号、自定义 provider）
-│   ├── themes/                   # 主题 JSON
-│   └── tui/                      # 界面快照（渲染结果）
+│   ├── skills/                   # SKILL.md 样例（嵌套、重名、缺字段、块标量）
+│   ├── prompts/                  # 模板样例（front-matter、引号、嵌套）
+│   └── themes/                   # 主题 JSON（合法与各类非法样例）
 └── test/                         # 端到端（假 provider 驱动，绝不触网）
     ├── fake_provider.go
-    ├── e2e_tui_test.go
-    └── e2e_headless_test.go
+    ├── e2e_headless_test.go
+    ├── e2e_sessions_test.go
+    ├── e2e_context_test.go
+    └── e2e_resources_test.go   # 信任开关、技能清单、模板展开、MCP 调用
 ```
 
 ## 2. 各层职责与依赖方向

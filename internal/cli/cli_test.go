@@ -82,10 +82,10 @@ func TestExitCode(t *testing.T) {
 }
 
 func TestRunBareMessageIsInteractive(t *testing.T) {
-	// `ezpi [message]` is the interactive mode; the TUI arrives with
-	// milestone M3, so the placeholder error is expected and exits 2.
+	// `ezpi [message]` starts the TUI; without a terminal it must fail fast
+	// instead of waiting for input.
 	err, _, errOut := runCommand(t, []string{"frobnicate"}, nil)
-	if !errors.Is(err, ErrNotImplemented) {
+	if !errors.Is(err, ErrUsage) {
 		t.Fatalf("err = %v", err)
 	}
 	if ExitCode(err) != 2 {
@@ -120,18 +120,31 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
-func TestRunStubs(t *testing.T) {
-	for _, args := range [][]string{{"skills"}, {"mcp"}} {
-		err, _, _ := runCommand(t, args, nil)
-		if !errors.Is(err, ErrNotImplemented) {
-			t.Fatalf("%v: err = %v", args, err)
-		}
-		if ExitCode(err) != 2 {
-			t.Fatalf("%v: exit = %d", args, ExitCode(err))
-		}
+func TestRunResourceCommands(t *testing.T) {
+	agentDir := t.TempDir()
+	err, out, _ := runCommand(t, []string{"--agent-dir", agentDir, "skills"}, nil)
+	if err != nil {
+		t.Fatalf("skills: %v", err)
 	}
+	if !strings.Contains(out.String(), "no skills found") {
+		t.Fatalf("skills output = %q", out.String())
+	}
+
+	// mcp without a subcommand is a usage error; an empty config lists nothing.
+	err, _, _ = runCommand(t, []string{"--agent-dir", agentDir, "mcp"}, nil)
+	if !errors.Is(err, ErrUsage) || ExitCode(err) != 2 {
+		t.Fatalf("mcp: err = %v exit = %d", err, ExitCode(err))
+	}
+	err, out, _ = runCommand(t, []string{"--agent-dir", agentDir, "mcp", "list"}, nil)
+	if err != nil {
+		t.Fatalf("mcp list: %v", err)
+	}
+	if !strings.Contains(out.String(), "no MCP servers") {
+		t.Fatalf("mcp list output = %q", out.String())
+	}
+
 	// sessions is implemented; a missing subcommand is a usage error.
-	err, _, _ := runCommand(t, []string{"sessions"}, nil)
+	err, _, _ = runCommand(t, []string{"sessions"}, nil)
 	if !errors.Is(err, ErrUsage) {
 		t.Fatalf("sessions: err = %v", err)
 	}
