@@ -250,6 +250,11 @@ const (
 	statusLines    = 2 // cwd + metrics
 	maxCompletions = 5
 
+	// minSeparatorActivityWidth is the narrowest working line that can share
+	// the input border with the jump pill; below it the pill is dropped
+	// (render.Spinner.Line clamps to the same width).
+	minSeparatorActivityWidth = 30
+
 	// doubleClickWindow mirrors pi's double-click interval.
 	doubleClickWindow       = 500 * time.Millisecond
 	selectionScrollInterval = 50 * time.Millisecond
@@ -491,17 +496,11 @@ func (a *App) View() tea.View {
 	}
 
 	completionLines := a.completionLines(width)
-	spinnerLines := 0
-	var spinnerLine string
-	if a.running {
-		spinnerLine = a.spinner.Line(a.theme, width, a.now().Sub(a.runStart))
-		spinnerLines = 1
-	}
 	statusHeight := 0
 	if a.showStatus {
 		statusHeight = statusLines
 	}
-	transcriptHeight := height - editorHeight - len(completionLines) - spinnerLines - statusHeight - 1
+	transcriptHeight := height - editorHeight - len(completionLines) - statusHeight - 1
 	if transcriptHeight < 1 {
 		transcriptHeight = 1
 	}
@@ -522,16 +521,14 @@ func (a *App) View() tea.View {
 		}
 	}
 	cursorY := -1
-	if spinnerLine != "" {
-		lines = append(lines, spinnerLine)
-	}
 	lines = append(lines, completionLines...)
-	separator := a.theme.Fg("borderMuted", strings.Repeat("─", width))
-	a.hintShown = false
-	a.hintRow = -1
-	if a.overlay == overlayNone && !a.transcript.Follow() {
+	detached := a.overlay == overlayNone && !a.transcript.Follow()
+	separator, hintX, hintW, hintShown := a.separatorLine(width, detached)
+	a.hintX, a.hintW, a.hintShown = hintX, hintW, hintShown
+	if hintShown {
 		a.hintRow = len(lines)
-		separator, a.hintX, a.hintW, a.hintShown = a.jumpHint(width)
+	} else {
+		a.hintRow = -1
 	}
 	lines = append(lines, separator)
 	if a.overlay == overlayNone {
@@ -553,18 +550,35 @@ func (a *App) View() tea.View {
 	return view
 }
 
-// jumpHint renders the "jump to latest" pill right-aligned on the separator
-// row while the transcript is scrolled away from the tail (pi's
-// scrollToEndIndicator). It also reports the pill's hit box so Update can turn
-// a click into ScrollToBottom. Narrow terminals fall back to a plain
-// separator.
-func (a *App) jumpHint(width int) (line string, x, w int, shown bool) {
-	dashes := func(n int) string {
-		if n <= 0 {
-			return ""
+// separatorLine renders the input area's top border. While a run is active the
+// working line moves into this border, so the activity costs no extra screen
+// row; when the transcript is scrolled away from the tail the "jump to
+// latest" pill keeps the right edge and the elapsed time is dropped
+// (Standards.md §9.1). A terminal too narrow for both falls back to a
+// full-width working line without the pill.
+func (a *App) separatorLine(width int, detached bool) (line string, x, w int, shown bool) {
+	if a.running {
+		if detached {
+			if pill, pillX, pillW, ok := a.jumpPill(width); ok {
+				activity := a.spinner.Line(a.theme, width-pillW, 0)
+				if width-pillW >= minSeparatorActivityWidth && lipgloss.Width(activity) == width-pillW {
+					return activity + pill, pillX, pillW, true
+				}
+			}
 		}
-		return a.theme.Fg("borderMuted", strings.Repeat("─", n))
+		return a.spinner.Line(a.theme, width, a.now().Sub(a.runStart)), 0, 0, false
 	}
+	if detached {
+		return a.jumpHint(width)
+	}
+	return a.theme.Fg("borderMuted", strings.Repeat("─", width)), 0, 0, false
+}
+
+// jumpPill renders the "jump to latest" pill for the separator row while the
+// transcript is scrolled away from the tail (pi's scrollToEndIndicator). It
+// also reports the pill's hit box so Update can turn a click into
+// ScrollToBottom. A terminal too narrow for the pill reports shown=false.
+func (a *App) jumpPill(width int) (pill string, x, w int, shown bool) {
 	key := "ctrl+end"
 	if a.keys != nil {
 		key = a.keys.Key(keymap.ActionTranscriptBottom)
@@ -574,12 +588,28 @@ func (a *App) jumpHint(width int) (line string, x, w int, shown bool) {
 		label += " · " + key
 	}
 	label += " "
-	pill := a.theme.Bg("selectedBg", a.theme.Fg("text", label))
-	pillWidth := lipgloss.Width(pill)
-	if pillWidth >= width {
+	pill = a.theme.Bg("selectedBg", a.theme.Fg("text", label))
+	w = lipgloss.Width(pill)
+	if w >= width {
+		return "", 0, 0, false
+	}
+	return pill, width - w, w, true
+}
+
+// jumpHint renders the idle separator row with the pill right-aligned. Narrow
+// terminals fall back to a plain separator.
+func (a *App) jumpHint(width int) (line string, x, w int, shown bool) {
+	pill, x, w, shown := a.jumpPill(width)
+	dashes := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		return a.theme.Fg("borderMuted", strings.Repeat("─", n))
+	}
+	if !shown {
 		return dashes(width), 0, 0, false
 	}
-	return dashes(width-pillWidth) + pill, width - pillWidth, pillWidth, true
+	return dashes(width-w) + pill, x, w, true
 }
 
 func (a *App) resize(width, height int) {

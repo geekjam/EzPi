@@ -49,6 +49,33 @@ func TestSpinnerDeterministic(t *testing.T) {
 	}
 }
 
+func TestSpinnerLineForBorder(t *testing.T) {
+	spinner := NewSpinner("Reading")
+	for _, width := range []int{30, 60, 120} {
+		line := spinner.Line(nil, width, 0)
+		if got := lipgloss.Width(line); got != width {
+			t.Errorf("width %d: line width = %d: %q", width, got, line)
+		}
+		if strings.Contains(line, "(") {
+			t.Errorf("width %d: the border mode must not show elapsed: %q", width, line)
+		}
+	}
+
+	// The caller appends the pill; both parts must add up to the terminal
+	// width so the border never wraps.
+	pill := " ↓ Jump to latest message · ctrl+end "
+	line := spinner.Line(nil, 80-lipgloss.Width(pill), 0) + pill
+	if got := lipgloss.Width(line); got != 80 {
+		t.Errorf("spinner + pill width = %d; want 80: %q", got, line)
+	}
+
+	silent := NewSpinner(strings.Repeat("x", 60))
+	narrow := silent.Line(nil, 30, 0)
+	if strings.Contains(narrow, "─") || strings.Contains(narrow, "(") {
+		t.Errorf("a narrow border must drop dashes and elapsed: %q", narrow)
+	}
+}
+
 func TestTruncateActivity(t *testing.T) {
 	if got := TruncateActivity("Running ls"); got != "Running ls" {
 		t.Errorf("short message = %q", got)

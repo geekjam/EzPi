@@ -330,7 +330,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 - 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
 - 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
-- 工作行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动，耗时按整秒刷新。
+- 工作行渲染在输入区上边框（分隔线）内，不再单独占一行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动，耗时按整秒刷新；脱钩时药丸占右端、隐藏耗时，窄终端放弃药丸并恢复耗时。
 - 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
 - `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
 
@@ -341,7 +341,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 | 增量渲染 | 缓存已渲染的消息块，只在折叠/换行/主题/宽度变化时失效 |
 | 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染 |
 | 大对话 | 10k 条消息下滚动保持流畅；viewport 只渲染可见区间 |
-| 滚动跟随 | 跟随由位置推导（`follow == (scrollTop == maxScrollTop)`）；滚回底部自动续跟；脱钩时分隔线右对齐 `↓ Jump to latest message · ctrl+end`，可点击跳底 |
+| 滚动跟随 | 跟随由位置推导（`follow == (scrollTop == maxScrollTop)`）；滚回底部自动续跟；脱钩时分隔线右对齐 `↓ Jump to latest message · ctrl+end`，可点击跳底；运行中 spinner 与药丸同行、spinner 省略耗时，窄到放不下时放弃药丸 |
 | 选区 | 消息区鼠标拖选在渲染层叠加反显（`x/ansi` 解码，不改写缓存行）；双击选词、三击选行；拖出视口边缘 50ms/行自动滚动；坐标用 cell 列，宽字符/emoji 按 grapheme 对齐；松手复制由 `fullscreenCopyOnSelect` 控制 |
 | 点击折叠 | 左键单击 tool / thinking 块切换折叠；`EntryAtLine` 在 `starts` 上二分定位（与列无关）；可折叠块内双击 / 三击让位于折叠，拖选仍可用；`hideThinkingBlock` 时 thinking 点击忽略；视图脱钩时锚点重设到被点 entry 的行（clamp 到块高） |
 | 宽度 | 用 `uniseg`/`runewidth` 计算显示宽度，CJK 按 2 列 |

@@ -81,6 +81,9 @@ func (s *Spinner) Frame() string {
 //	─── ✳  Running go test ./... ──────────────── (12s)
 //
 // The star is followed by two spaces so the frame does not crowd the phrase.
+// With elapsed <= 0 the suffix is just a space: that is the mode the input
+// border uses to leave room for the caller to append a right-aligned pill
+// (the "jump to latest" hint), so no elapsed time is shown there.
 func (s *Spinner) Line(theme Colors, width int, elapsed time.Duration) string {
 	if width < 30 {
 		width = 30

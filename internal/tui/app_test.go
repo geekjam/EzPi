@@ -86,6 +86,78 @@ func TestJumpHintLayout(t *testing.T) {
 	}
 }
 
+func TestJumpPillLayout(t *testing.T) {
+	app := &App{transcript: NewTranscript(nil)}
+	pill, x, w, shown := app.jumpPill(80)
+	if !shown {
+		t.Fatal("wide terminals must show the pill")
+	}
+	if x+w != 80 {
+		t.Errorf("pill must be right-aligned: x=%d w=%d", x, w)
+	}
+	if got := lipgloss.Width(pill); got != w {
+		t.Errorf("pill width = %d; want %d", got, w)
+	}
+	text := stripANSI(pill)
+	if !strings.Contains(text, "Jump to latest message") || !strings.Contains(text, "ctrl+end") {
+		t.Errorf("pill text missing: %q", text)
+	}
+	if _, _, _, shown := app.jumpPill(10); shown {
+		t.Error("narrow terminals must hide the pill")
+	}
+}
+
+func TestSeparatorEmbedsSpinner(t *testing.T) {
+	now := time.Unix(0, 0)
+	app := &App{
+		transcript: NewTranscript(nil),
+		spinner:    render.NewSpinner("Reading"),
+		running:    true,
+		now:        func() time.Time { return now },
+		runStart:   now.Add(-12 * time.Second),
+	}
+
+	line, _, _, shown := app.separatorLine(80, false)
+	if shown {
+		t.Error("a followed transcript must not show the jump pill")
+	}
+	text := stripANSI(line)
+	if !strings.Contains(text, "✳  Reading") || !strings.Contains(text, "(12s)") {
+		t.Errorf("followed separator must embed the working line with elapsed: %q", text)
+	}
+	if got := lipgloss.Width(line); got != 80 {
+		t.Errorf("separator width = %d; want 80", got)
+	}
+
+	line, x, w, shown := app.separatorLine(80, true)
+	if !shown {
+		t.Fatal("a detached transcript must show the pill next to the spinner")
+	}
+	if x+w != 80 {
+		t.Errorf("pill must be right-aligned: x=%d w=%d", x, w)
+	}
+	text = stripANSI(line)
+	if !strings.Contains(text, "✳  Reading") || !strings.Contains(text, "Jump to latest message") {
+		t.Errorf("detached separator must keep both spinner and pill: %q", text)
+	}
+	if strings.Contains(text, "(12s)") {
+		t.Errorf("the pill must take the elapsed slot: %q", text)
+	}
+	if got := lipgloss.Width(line); got != 80 {
+		t.Errorf("separator width = %d; want 80", got)
+	}
+
+	// Too narrow for both: drop the pill and bring the elapsed time back.
+	line, _, _, shown = app.separatorLine(50, true)
+	if shown {
+		t.Error("a narrow separator must drop the pill")
+	}
+	text = stripANSI(line)
+	if !strings.Contains(text, "(12s)") || strings.Contains(text, "Jump to latest") {
+		t.Errorf("narrow separator must fall back to the working line: %q", text)
+	}
+}
+
 func TestJumpHintClickScrollsToBottom(t *testing.T) {
 	app := &App{transcript: NewTranscript(nil)}
 	app.transcript.SetSize(40, 4)

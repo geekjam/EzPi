@@ -89,7 +89,7 @@ E:\MyWork\textkit
 - 状态行右侧：`(provider) model • thinking`。
 - 工具调用默认折叠；`ctrl+o` 展开全部输出；失败的调用自动展开尾部。
 - 折叠块（tool / thinking）可用鼠标左键单击展开 / 收起；块内拖拽仍可划选复制，双击选词让位于折叠（严格对齐 pi 的 MouseRegion）。
-- 工作中显示一行 `─── ✳  <活动>... ─── (12s)`：活动文案由 agent 事件决定（`Thinking` / `Writing` / `Running <命令>` / `Summarizing context`，默认 `Working`），星形单独转动，耗时按整秒刷新。
+- 工作中把工作行嵌进输入区上边框（就是分隔线本身），不再额外占一行：`─── ✳  <活动>... ─── (12s)`；活动文案由 agent 事件决定（`Thinking` / `Writing` / `Running <命令>` / `Summarizing context`，默认 `Working`），星形单独转动，耗时按整秒刷新。对话区脱钩时右侧让给药丸并隐藏耗时：`─── ✳  <活动>... ─── ↓ Jump to latest message · ctrl+end`。
 - 一轮结束后折叠成一行 `Worked for 2m 10s · 3 commands`。
 
 ### 4.1 键位（对齐 pi，按 `keybindings.json` 覆盖）
