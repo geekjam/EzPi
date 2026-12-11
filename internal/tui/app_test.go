@@ -57,6 +57,19 @@ func TestApplyEventKeepsActivityWithoutPhrase(t *testing.T) {
 	}
 }
 
+func TestApplyEventMessageAddsUserBubble(t *testing.T) {
+	app := newTestApp()
+	message := pi.NewUserMessage("a follow-up")
+	app.applyEvent(agent.Event{Type: agent.EventMessage, Message: &message, Queued: true})
+	if app.transcript.Len() != 1 {
+		t.Fatalf("transcript entries = %d, want 1", app.transcript.Len())
+	}
+	entry := app.transcript.Entry(0)
+	if entry == nil || entry.Kind != EntryUser || entry.Text != "a follow-up" {
+		t.Errorf("entry = %+v", entry)
+	}
+}
+
 func TestApplyEventToolStartUsesAgentPhrase(t *testing.T) {
 	app := newTestApp()
 	call := agent.ToolEvent{Name: "bash", Args: map[string]any{"command": "go test ./..."}}

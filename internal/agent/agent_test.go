@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,9 +302,68 @@ func TestInterruptedStreamRetriesWholeTurn(t *testing.T) {
 	}
 }
 
+func TestRunSkipsToolCallsWhenTruncated(t *testing.T) {
+	p := fake.New(
+		fake.Step{
+			Text: "cut off while writ",
+			ToolCalls: []provider.ToolCall{
+				{ID: "call_1", Name: "echo", Arguments: map[string]any{"value": "a"}},
+				{ID: "call_2", Name: "echo", Arguments: map[string]any{"val": "b"}},
+			},
+			StopReason: pi.StopReasonLength,
+		},
+		fake.Step{Text: "done"},
+	)
+	a, events, echo := newTestAgent(t, p, nil)
+
+	result, err := a.Run(context.Background(), "go")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != "ok" || result.Summary != "done" {
+		t.Errorf("result = %+v", result)
+	}
+	if len(echo.calls) != 0 {
+		t.Fatalf("truncated tool calls ran: %#v", echo.calls)
+	}
+	// Every call still gets an error result so the request stays valid.
+	history := a.History()
+	results := 0
+	for _, message := range history {
+		if message.Role != pi.RoleToolResult {
+			continue
+		}
+		results++
+		if !message.IsError || !strings.Contains(message.TextContent(), "output token limit") {
+			t.Errorf("tool result = %+v", message)
+		}
+	}
+	if results != 2 {
+		t.Fatalf("tool results = %d, want 2", results)
+	}
+	// The event pair is emitted for each skipped call.
+	var starts, ends []*ToolEvent
+	for _, event := range *events {
+		switch event.Type {
+		case EventToolStart:
+			starts = append(starts, event.Tool)
+		case EventToolEnd:
+			ends = append(ends, event.Tool)
+		}
+	}
+	if len(starts) != 2 || len(ends) != 2 {
+		t.Fatalf("tool events = %d starts, %d ends", len(starts), len(ends))
+	}
+	for _, end := range ends {
+		if !end.IsError || end.ExitCode != -1 || !strings.Contains(end.Result, "was not executed") {
+			t.Errorf("tool end = %+v", end)
+		}
+	}
+}
+
 func TestQueueFollowUp(t *testing.T) {
 	p := fake.New(fake.Step{Text: "first"}, fake.Step{Text: "second"})
-	a, _, _ := newTestAgent(t, p, nil)
+	a, events, _ := newTestAgent(t, p, nil)
 	a.Queue().Push("another")
 
 	result, err := a.Run(context.Background(), "go")
@@ -316,5 +376,20 @@ func TestQueueFollowUp(t *testing.T) {
 	history := a.History()
 	if len(history) != 4 || history[2].Role != pi.RoleUser || history[2].TextContent() != "another" {
 		t.Errorf("history = %#v", history)
+	}
+	injected := 0
+	for i := range *events {
+		event := (*events)[i]
+		if event.Type != EventMessage {
+			continue
+		}
+		injected++
+		if event.Message == nil || event.Message.Role != pi.RoleUser ||
+			event.Message.TextContent() != "another" || !event.Queued {
+			t.Errorf("message event = %+v", event)
+		}
+	}
+	if injected != 1 {
+		t.Errorf("message events = %d, want only the queued follow-up", injected)
 	}
 }

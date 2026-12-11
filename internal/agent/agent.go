@@ -105,8 +105,22 @@ func New(options Options) (*Agent, error) {
 	}, nil
 }
 
-// History returns the messages that will be sent on the next request.
+// History returns the messages that will be sent on the next request. Aborted
+// and failed turns are not part of it.
 func (a *Agent) History() []pi.Message {
+	return a.requestMessages()
+}
+
+// DisplayHistory returns everything that happened in the session so far,
+// including aborted turns, meter lines, and context notes. The TUI uses it when
+// a session is loaded; History() stays the next-request projection
+// (README.md §9).
+func (a *Agent) DisplayHistory() []pi.Message {
+	if a.session != nil {
+		if messages, err := pi.BuildContext(a.session); err == nil {
+			return messages
+		}
+	}
 	return a.requestMessages()
 }
 
@@ -222,6 +236,12 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			status := "error"
 			if ctx.Err() != nil {
 				status = "aborted"
+				// A canceled turn keeps its partial answer in the session so
+				// the interruption is visible, but it is never replayed into
+				// the next request (Standards.md §5.2, §7.1).
+				if err := a.persistPartial(&assistant); err != nil {
+					return a.finish(status, summary, err)
+				}
 			}
 			return a.finish(status, summary, err)
 		}
@@ -250,8 +270,17 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			}
 			return a.finish("ok", summary, nil)
 		}
+		// A truncated response (StopReason length) may carry tool calls whose
+		// arguments were cut off mid-JSON. Never execute them; answer every
+		// call with an error result so the model can re-issue it.
+		truncated := assistant.StopReason == pi.StopReasonLength
 		for _, call := range calls {
-			result := a.runTool(ctx, call)
+			var result pi.Message
+			if truncated {
+				result = a.skipTool(call)
+			} else {
+				result = a.runTool(ctx, call)
+			}
 			if err := a.checkContextAfterTool(ctx, call, result); err != nil {
 				return a.finish("error", summary, err)
 			}
@@ -263,6 +292,21 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			return a.finish("error", summary, err)
 		}
 	}
+}
+
+// persistPartial records an interrupted assistant message in the session only.
+// It never reaches the request context, so the next turn starts from the last
+// completed message.
+func (a *Agent) persistPartial(assistant *pi.Message) error {
+	if assistant == nil || len(assistant.Content) == 0 {
+		return nil
+	}
+	partial := *assistant
+	partial.StopReason = pi.StopReasonAborted
+	if partial.Timestamp == 0 {
+		partial.Timestamp = a.now().UnixMilli()
+	}
+	return a.appendMessage(partial)
 }
 
 // finish emits the result event and returns it together with the run error.
@@ -296,6 +340,7 @@ func (a *Agent) drainQueue() error {
 		if err := a.appendMessage(message); err != nil {
 			return err
 		}
+		a.emit(Event{Type: EventMessage, Message: &message, Queued: true})
 	}
 }
 

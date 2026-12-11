@@ -145,6 +145,9 @@ type Entry struct {
 	Summary          string
 	FirstKeptEntryID string
 	TokensBefore     int
+	// Usage is the summary call's usage, recorded so a resumed session keeps
+	// its cumulative output and cost (pi v3 compaction usage).
+	Usage *Usage
 
 	// custom_message and custom
 	CustomType string
@@ -197,6 +200,9 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 		known["summary"] = e.Summary
 		known["firstKeptEntryId"] = e.FirstKeptEntryID
 		known["tokensBefore"] = e.TokensBefore
+		if e.Usage != nil {
+			known["usage"] = e.Usage
+		}
 	case EntryTypeCustomMessage:
 		known["customType"] = e.CustomType
 		if e.contentSet || e.Content != nil {
@@ -296,6 +302,9 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 				err = json.Unmarshal(value, &e.FirstKeptEntryID)
 			case "tokensBefore":
 				err = json.Unmarshal(value, &e.TokensBefore)
+			case "usage":
+				e.Usage = &Usage{}
+				err = json.Unmarshal(value, e.Usage)
 			default:
 				setExtra(e.extra, key, value)
 			}

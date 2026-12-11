@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/cnjam/ezpi/internal/pi"
@@ -24,15 +25,18 @@ func (a *Agent) runTurn(ctx context.Context) (pi.Message, int, time.Duration, er
 	assistant, retries, err := a.streamWithRetry(ctx, request)
 	duration := a.now().Sub(start)
 	if err != nil {
-		return pi.Message{}, retries, duration, err
+		// The partial message travels with the error so an interrupted turn
+		// can still be recorded (see Agent.Run).
+		return assistant, retries, duration, err
 	}
 	assistant.Timestamp = a.now().UnixMilli()
 	return assistant, retries, duration, nil
 }
 
 // streamWithRetry streams one request, retrying rate-limit, transient, and
-// network failures with exponential backoff. Partial text from a failed
-// attempt is discarded.
+// network failures with exponential backoff. A partial attempt is discarded
+// when it is retried; when the last attempt fails its partial content is
+// returned together with the error.
 func (a *Agent) streamWithRetry(ctx context.Context, request provider.Request) (pi.Message, int, error) {
 	policy := a.options.Retry
 	for attempt := 0; ; attempt++ {
@@ -41,11 +45,11 @@ func (a *Agent) streamWithRetry(ctx context.Context, request provider.Request) (
 			return assistant, attempt, nil
 		}
 		if ctx.Err() != nil {
-			return pi.Message{}, attempt, ctx.Err()
+			return assistant, attempt, ctx.Err()
 		}
 		reason, status, retryAfter, retryable := classifyRetry(err)
 		if !retryable || !policy.Enabled || attempt >= policy.MaxRetries {
-			return pi.Message{}, attempt, err
+			return assistant, attempt, err
 		}
 		wait := policy.delay(attempt, retryAfter)
 		retry := RetryEvent{Reason: reason, Status: status, WaitS: wait.Seconds(), Attempt: attempt + 1}
@@ -56,7 +60,9 @@ func (a *Agent) streamWithRetry(ctx context.Context, request provider.Request) (
 	}
 }
 
-// streamOnce consumes one provider stream into an assistant message.
+// streamOnce consumes one provider stream into an assistant message. On a
+// stream error it returns the content aggregated so far together with the
+// error, so the caller can decide whether to keep an interrupted turn.
 func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEvents bool) (pi.Message, error) {
 	stream, err := a.options.Provider.Stream(ctx, request)
 	if err != nil {
@@ -68,6 +74,16 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEv
 	usage := pi.Usage{}
 	stop := pi.StopReasonStop
 	done := false
+
+	build := func(stopReason pi.StopReason) pi.Message {
+		assistant := pi.NewAssistantMessage(blocks...)
+		assistant.API = a.options.Provider.API()
+		assistant.Provider = a.options.Provider.ID()
+		assistant.Model = request.Model.ID
+		assistant.Usage = &usage
+		assistant.StopReason = stopReason
+		return assistant
+	}
 
 	for event := range stream.Events() {
 		switch event.Type {
@@ -128,23 +144,37 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEv
 			if event.Err == nil {
 				event.Err = &provider.Error{Kind: provider.ErrorTransient, Message: "provider reported an empty error"}
 			}
-			return pi.Message{}, event.Err
+			return build(pi.StopReasonError), event.Err
 		}
 	}
 	if !done {
-		return pi.Message{}, &provider.Error{
+		stopReason := pi.StopReasonError
+		if ctx.Err() != nil {
+			stopReason = pi.StopReasonAborted
+		}
+		return build(stopReason), &provider.Error{
 			Kind:    provider.ErrorTransient,
 			Message: "stream ended without a done event",
 		}
 	}
+	return build(stop), nil
+}
 
-	assistant := pi.NewAssistantMessage(blocks...)
-	assistant.API = a.options.Provider.API()
-	assistant.Provider = a.options.Provider.ID()
-	assistant.Model = request.Model.ID
-	assistant.Usage = &usage
-	assistant.StopReason = stop
-	return assistant, nil
+// skipTool answers a tool call that must not run, currently one from a
+// response truncated at the output token limit (StopReason length). Its
+// arguments may be cut mid-JSON, so the result asks the model to re-issue the
+// call and the event pair keeps the TUI and --json output complete.
+func (a *Agent) skipTool(call pi.ContentBlock) pi.Message {
+	reason := fmt.Sprintf("Tool call %q was not executed: the response hit the output token limit, "+
+		"so its arguments may be truncated. Re-issue the tool call with complete arguments.", call.Name)
+	started := ToolEvent{Name: call.Name, Args: call.Arguments}
+	a.emit(Event{Type: EventToolStart, Turn: a.turn, Tool: &started, Activity: ActivityForTool(started)})
+	a.emit(Event{Type: EventToolEnd, Turn: a.turn, Tool: &ToolEvent{
+		Name: call.Name, Args: call.Arguments, Result: reason, ExitCode: -1, IsError: true,
+	}, Activity: ActivityWorking})
+	message := pi.NewToolResultMessage(call.ID, call.Name, reason, true)
+	message.Timestamp = a.now().UnixMilli()
+	return message
 }
 
 func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {

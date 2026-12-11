@@ -168,6 +168,7 @@ ezpi 写入的条目类型：
 ```
 
 - `stopReason` 只取 `stop | length | toolUse | error | aborted | deferred`。
+- `aborted` 的 assistant 消息只留在会话记录里（供界面与 resume 展示），`SanitizeForRequest` 会在请求边界剔除它与其 toolResult。
 - `usage` 的 `reasoning` 已包含在 `output` 内，不得重复相加。
 - 未知字段读取时忽略，写回时保留（向前兼容 pi 的新字段）。
 - 读取旧版本（v1/v2）会话：能读就升级到 v3 再继续；不能读就报错，不猜测。
@@ -227,10 +228,11 @@ type Stream interface {
 | usage 归一 | 各协议字段映射到 pi 的 `Usage`；缓存命中映射到 `cacheRead`，缓存写入映射到 `cacheWrite`。OpenAI 的 `prompt_tokens`/`input_tokens` 含缓存命中，映射时从 `input` 中扣除，保证 `input + cacheRead + cacheWrite` 是真实输入总量 |
 | 错误分类 | `auth`、`quota`、`invalid_request`、`rate_limit`、`transient`、`network`、`context_overflow`；只有 `rate_limit`/`transient`/`network` 重试 |
 | 重试 | 指数退避，起始 200ms，±10% 抖动，尊重 `Retry-After`（秒或 HTTP 日期），上限取 `settings.retry.*` |
-| 流中断 | 丢弃本轮已收到的部分文本，整轮重发；已完成的工具结果保留 |
+| 流中断 | 重试时丢弃本轮已收到的部分内容，整轮重发；最终取消失败时把 `StopReason=aborted` 的 partial 只写入会话，不进入下一轮请求投影；非取消的流错误不落盘 |
 | 空闲超时 | `settings.httpIdleTimeoutMs`（默认 300000）；只收到 keep-alive 时放宽 4 倍 |
 | 取消 | `ctx` 取消立即关闭连接；已收到的文本保留给界面（与 pi/FreeHand 一致） |
 | 不支持的 api | 启动即报错并列出支持的三种 api 与出错的 provider 名 |
+| 参数截断 | `tool_use` 的 `input_json_delta` 解析失败时不判死本轮，参数改为 `{"_raw": "<原文>"}` 照常发出 `toolCall`，由 agent 侧识别并给模型错误结果 |
 
 ### 5.3 协议覆盖
 
@@ -249,7 +251,7 @@ type Stream interface {
 
 | 规则 | 规定 |
 |---|---|
-| 入参 | `command`（必填）、`timeout_s`（可选，clamp 到 1–86400）、`detached`（可选） |
+| 入参 | `command`（必填）、`timeout_s`（可选，clamp 到 1–86400）、`detached`（可选）；`stopReason=length` 的截断回合不执行工具，统一回错误结果让模型重发 |
 | 默认超时 | `ezpi.json` 的 `bash_timeout_s`（默认 120） |
 | 工作目录 | 会话 cwd；不限制可写范围（无 sandbox） |
 | 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …` |
@@ -280,6 +282,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - assistant 消息在 `context.json` 里只要求 `role`、`content`、`timestamp`；`api`、`provider`、`model`、`usage`、`stopReason` 由框架在写入会话 JSONL 时补齐。
 - 首次创建：从会话树按 pi 语义（含 compaction 的 `firstKeptEntryId`）投影；之后不再自动重建。
 - 校验：角色合法、`toolCall.id` 唯一、`toolResult.toolCallId` 必须能对上、assistant 内容非空、图片块按模型 `input` 能力裁剪。
+- 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult 与 `aborted`/`error` 的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall，避免一次编辑被整体退回。
 - 失败处理：保留上一份有效版本；向 `context.json` 追加一条 user 文本 `[ezpi] context.json failed to parse: <err>; using the last valid version.`，并在会话里写一条 `custom_message`（`display:false`）。
 - 变更检测：`mtime + size + sha256`；每轮请求前与工具执行后各检查一次。
 - 备份：每次成功应用后写 `context.bak.json`（原子写）。
@@ -294,15 +297,18 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ```
 
 - `ctx` = 本次请求的输入 token 总数；`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
+- `$` 计入压缩摘要调用；摘要 usage 也写入会话 `compaction` 条目的 `usage`，resume 时由 `seedMeter` 恢复。
 - 作为 user 消息的 text 块追加到 `context.json` 尾部；模型可以删。
 - 同时写入会话 JSONL（`custom_message`，`display:false`），保证 pi resume 后仍能看到历史开销。
 
 ### 7.3 压缩
 
 - 默认关闭（`settings.json` 未写 `compaction` 时）。
+- 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间压缩。
 - 开启时：阈值 = 模型窗口 - `compaction.reserveTokens`；保留最近 `keepRecentTokens`。
-- 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。
+- 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。摘要调用的 usage 计入仪表盘、`max_cost_usd` 与会话 `compaction.usage`。
 - 关闭时的兜底：请求超过 `窗口 - reserveTokens` 或服务端返回 overflow 时压缩一次并重试；仍失败则以 `context_overflow` 结束本轮。
+- 阈值压缩失败只发 `compaction_failed` 并写 journal，本轮继续（上下文保持未压缩）；`/compact` 仍把错误返回界面。
 - 任何压缩都写 `journal.jsonl`（kind=`compaction`）与会话的 `compaction` 条目。
 
 ## 8. 提示词（`internal/prompt`）
@@ -373,6 +379,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - `-p`：stdout 只输出最终总结；过程（工具调用、重试、错误）走 stderr。
 - `--json`：stdout 每行一个事件对象；`schema` 固定为 `1`；首个事件 `session`，最后一个 `result`。
 - 事件字段只增不改；删除或改变含义必须升 `schema`。
+- `message` 事件表示队列注入的 follow-up：`role`、`text`、`queued`；初始 prompt 不产生该事件。
 - 事件结构定义在 `internal/agent/events.go`，TUI 用同一份结构，禁止复制粘贴一份。
 - `Event.Activity` 只是 TUI 工作行的文案，不属于 `--json` 的 schema 字段（无头输出不写它）。
 - 无头模式不 import `internal/tui`（CI 用 `go list -deps` 检查）。

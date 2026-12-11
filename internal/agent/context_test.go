@@ -242,7 +242,10 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 		)
 	}
 	p := fake.New(
-		fake.Step{Text: "summary of the older work"},
+		fake.Step{
+			Text:  "summary of the older work",
+			Usage: &pi.Usage{Input: 2000, Output: 100, TotalTokens: 2100},
+		},
 		fake.Step{Text: "done"},
 	)
 	sessionPath := filepath.Join(dir, "session.jsonl")
@@ -261,6 +264,7 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 		options.Journal = journal
 		options.Compaction = compactConfigForTest()
 		options.ArchiveDir = filepath.Join(dir, "outputs")
+		options.MeterPricing = pricingForTest()
 	})
 	if _, err := ag.Run(context.Background(), "continue"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -295,10 +299,18 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 			if entry.FirstKeptEntryID == "" || entry.TokensBefore == 0 {
 				t.Errorf("compaction entry = %+v", entry)
 			}
+			if entry.Usage == nil || entry.Usage.TotalTokens != 2100 {
+				t.Errorf("compaction entry usage = %+v", entry.Usage)
+			}
 		}
 	}
 	if compactionEntries != 1 {
 		t.Errorf("session compaction entries = %d", compactionEntries)
+	}
+	// The summary call is part of the dashboard cost: 2000 in at $1/M plus
+	// 100 out at $2/M = $0.0022.
+	if cost, known := ag.Cost(); !known || cost < 0.00219 || cost > 0.00221 {
+		t.Errorf("cost = %v (known %v), want ~0.0022", cost, known)
 	}
 	data, err := os.ReadFile(journal.Path())
 	if err != nil {
@@ -306,6 +318,115 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"kind":"compaction"`) {
 		t.Errorf("journal has no compaction line:\n%s", data)
+	}
+}
+
+func TestSeedMeterIncludesCompactionUsage(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	session, err := pi.CreateSession(filepath.Join(dir, "session.jsonl"), pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	usage := pi.Usage{Input: 1000, Output: 100, TotalTokens: 1100}
+	if err := session.Append(&pi.Entry{Type: pi.EntryTypeCompaction, Summary: "old", Usage: &usage}); err != nil {
+		t.Fatalf("append compaction: %v", err)
+	}
+	p := fake.New(fake.Step{Text: "done"})
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.SessionFile = session
+		options.MeterPricing = pricingForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// The seeded run must include the earlier summary call: 1000 in at $1/M
+	// plus 100 out at $2/M = $0.0012.
+	cost, known := ag.Cost()
+	if !known {
+		t.Fatal("cost is unknown")
+	}
+	if cost < 0.00119 || cost > 0.00121 {
+		t.Errorf("cost = %v, want ~0.0012", cost)
+	}
+}
+
+func TestRunSurvivesThresholdCompactionFailure(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	history := []pi.Message{}
+	for i := 0; i < 4; i++ {
+		history = append(history,
+			pi.NewUserMessage(strings.Repeat("a", 400)),
+			pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))),
+		)
+	}
+	p := fake.New(
+		fake.Step{Err: &provider.Error{Kind: provider.ErrorTransient, Message: "summary unavailable"}},
+		fake.Step{Text: "done"},
+	)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+		options.Compaction = compactConfigForTest()
+	})
+	result, err := ag.Run(context.Background(), "continue")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != "ok" {
+		t.Errorf("status = %q", result.Status)
+	}
+	var failed, compacted bool
+	for _, event := range *events {
+		switch event.Type {
+		case EventCompactionFailed:
+			failed = true
+		case EventCompaction:
+			compacted = true
+		}
+	}
+	if !failed || compacted {
+		t.Errorf("compaction events: failed=%v compacted=%v", failed, compacted)
+	}
+}
+
+func TestCompactionWaitsForToolBatch(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	big := strings.Repeat("x", 300)
+	p := fake.New(
+		fake.Step{ToolCalls: []provider.ToolCall{
+			{ID: "call_1", Name: "echo", Arguments: map[string]any{"value": big}},
+			{ID: "call_2", Name: "echo", Arguments: map[string]any{"value": big}},
+		}},
+		fake.Step{Text: "summary"},
+		fake.Step{Text: "done"},
+	)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.Tools = tool.NewRegistry(&echoTool{})
+		options.InitialHistory = []pi.Message{pi.NewUserMessage(strings.Repeat("a", 400))}
+		options.Compaction = compactConfigForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	lastToolEnd, firstCompactionStart := -1, -1
+	for i, event := range *events {
+		switch event.Type {
+		case EventToolEnd:
+			lastToolEnd = i
+		case EventCompactionStart:
+			if firstCompactionStart < 0 {
+				firstCompactionStart = i
+			}
+		}
+	}
+	if firstCompactionStart < 0 || lastToolEnd < 0 {
+		t.Fatalf("missing events: compaction=%d toolEnd=%d", firstCompactionStart, lastToolEnd)
+	}
+	if firstCompactionStart < lastToolEnd {
+		t.Errorf("compaction started at event %d, before the last tool_end at %d", firstCompactionStart, lastToolEnd)
 	}
 }
 
@@ -342,6 +463,109 @@ func TestRunRecoversFromOverflow(t *testing.T) {
 	}
 	if !overflow {
 		t.Errorf("no overflow compaction event: %+v", *events)
+	}
+}
+
+// TestRunSanitizesMissingToolResult covers a model edit that deleted a tool
+// result: the next request must still pair the call with a synthetic error.
+func TestRunSanitizesMissingToolResult(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	orphan := ctxstore.New()
+	orphan.Messages = []pi.Message{
+		pi.NewUserMessage("original"),
+		func() pi.Message {
+			message := pi.NewAssistantMessage(pi.NewToolCallBlock("call_1", "bash", map[string]any{"command": "true"}))
+			message.StopReason = pi.StopReasonToolUse
+			return message
+		}(),
+	}
+	if err := orphan.Save(contextPath); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := fake.New(fake.Step{Text: "done"})
+	ag, _ := contextAgent(t, p, dir, contextPath, nil)
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	messages := requests[0].Messages
+	if len(messages) != 4 {
+		t.Fatalf("request messages = %d, want user+assistant+result+user", len(messages))
+	}
+	result := messages[2]
+	if result.Role != pi.RoleToolResult || result.ToolCallID != "call_1" || !result.IsError {
+		t.Fatalf("synthetic result = %+v", result)
+	}
+	if !strings.Contains(result.TextContent(), "No result provided") {
+		t.Errorf("synthetic result text = %q", result.TextContent())
+	}
+}
+
+// TestRunResumeDropsAbortedAssistant covers a resumed session whose last
+// assistant turn was aborted: it stays in the session but never reaches
+// context.json or a request.
+func TestRunResumeDropsAbortedAssistant(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	session, err := pi.CreateSession(filepath.Join(dir, "session.jsonl"), pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	if _, err := session.AppendMessage(pi.NewSystemMessage(map[string]string{"preamble": "sys"}, nil)); err != nil {
+		t.Fatalf("system: %v", err)
+	}
+	if _, err := session.AppendMessage(pi.NewUserMessage("earlier question")); err != nil {
+		t.Fatalf("user: %v", err)
+	}
+	partial := pi.NewAssistantMessage(pi.NewTextBlock("half an answer"))
+	partial.StopReason = pi.StopReasonAborted
+	if _, err := session.AppendMessage(partial); err != nil {
+		t.Fatalf("assistant: %v", err)
+	}
+	history, err := pi.BuildContext(session)
+	if err != nil {
+		t.Fatalf("BuildContext: %v", err)
+	}
+	p := fake.New(fake.Step{Text: "done"})
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.SessionFile = session
+		options.InitialHistory = history
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	for _, message := range requests[0].Messages {
+		if strings.Contains(message.TextContent(), "half an answer") {
+			t.Errorf("aborted assistant reached the request: %+v", requests[0].Messages)
+		}
+	}
+	seeded, err := ctxstore.Load(contextPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, message := range seeded.Messages {
+		if strings.Contains(message.TextContent(), "half an answer") {
+			t.Errorf("aborted assistant was seeded into context.json: %+v", seeded.Messages)
+		}
+	}
+	// The session keeps the full record.
+	found := false
+	for _, entry := range session.Entries() {
+		if entry.Message != nil && strings.Contains(entry.Message.TextContent(), "half an answer") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("session lost the aborted assistant: %+v", session.Entries())
 	}
 }
 

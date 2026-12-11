@@ -135,6 +135,34 @@ func TestSessionAppendReadRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSessionCompactionUsageRoundTrip(t *testing.T) {
+	input := `{"type":"compaction","id":"c1","parentId":null,"timestamp":"2026-12-11T00:00:00.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":10,"usage":{"input":100,"output":5,"totalTokens":105}}`
+	var entry Entry
+	if err := json.Unmarshal([]byte(input), &entry); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if entry.Usage == nil || entry.Usage.Input != 100 || entry.Usage.Output != 5 {
+		t.Fatalf("usage = %+v", entry.Usage)
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if count := strings.Count(string(data), `"usage"`); count != 1 {
+		t.Errorf("usage appears %d times in %s", count, data)
+	}
+	var reopened Entry
+	if err := json.Unmarshal(data, &reopened); err != nil {
+		t.Fatalf("re-unmarshal: %v", err)
+	}
+	if reopened.Usage == nil || reopened.Usage.TotalTokens != 105 {
+		t.Errorf("reopened usage = %+v", reopened.Usage)
+	}
+	if _, ok := reopened.extra["usage"]; ok {
+		t.Errorf("usage leaked into extras")
+	}
+}
+
 func TestSessionUnknownFieldsPreserved(t *testing.T) {
 	path := writeSessionFile(t,
 		`{"type":"session","version":3,"id":"s1","timestamp":"2026-12-11T00:00:00.000Z","cwd":"/p","futureHeader":true}`,

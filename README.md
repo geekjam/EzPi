@@ -240,6 +240,7 @@ ezpi version
 | `session` | `schema`、`id`、`path`、`version`、`resumed` | 第一个事件 |
 | `model_call` | `turn` | 每次请求模型前 |
 | `text` / `reasoning` | `delta` | 流式输出 |
+| `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
 | `tool_start` | `name`、`args` | 命令开始 |
 | `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
 | `context_edit` | `before_tokens`、`after_tokens`、`when` | 模型（或你）改了 `context.json` |
@@ -346,6 +347,9 @@ MCP 工具的入参 schema 直接来自服务器的 `tools/list`；结果按 `to
 - 校验失败：保留上一份可用版本，并向 `context.json` 追加一条 `[ezpi] context.json failed to parse: …` 的 user 说明（同时写入会话的 `custom_message` 条目），让模型自己修正。
 - TUI 在对话中画一条横线：`─── context edited: 42.1k → 28.7k tokens ───`；正在执行写了 `context.json` 的命令时显示"模型正在编辑上下文"。
 - 会话的持久记录仍是 pi v3 JSONL（真实发生过的全部内容）；`context.json` 只是"下一轮要发什么"。用 pi resume 这个会话时，pi 会从完整历史重建上下文——这是有意的取舍，写在 §12。
+- 请求边界兜底：每次请求前（以及用会话播种 `context.json` 时）配对工具调用与结果——缺失的结果补一条错误文本 `No result provided`，孤儿结果与 `stopReason` 为 `aborted`/`error` 的 assistant 消息被剔除。`context.Validate` 不因此硬拒整份文件。
+- 被取消的回合把已流出的 partial 以 `stopReason: aborted` 写入会话 JSONL，供 TUI 与 resume 展示；它不进入 `context.json`，也不会出现在下一轮请求里。
+- 压缩只在回合边界发生：等本批工具结果全部落盘、下一次请求前。阈值压缩失败只记 `compaction_failed` 与 journal，本轮继续；overflow 恢复失败仍以 `context_overflow` 结束。
 
 自动压缩：默认关闭。显式 `"compaction": {"enabled": true}` 时按 pi 语义在 `窗口 - reserveTokens` 处滚动摘要；关着的时候只保留最后兜底：上下文顶到窗口减 `reserveTokens` 或服务端报溢出时，压缩一次并归档到 `outputs/compaction-*.json`。
 
@@ -358,6 +362,8 @@ MCP 工具的入参 schema 直接来自服务器的 `tools/list`；结果按 `to
 ```
 
 费用来自 `models.json` 的 `cost` 字段（每百万 token 的 input/output/cacheRead/cacheWrite），模型没写就用内置价格表，都没有就显示 `—` 而不是瞎猜。状态行实时显示同样的数字。
+
+费用（仪表盘与 `max_cost_usd`）包含压缩摘要调用的 usage；摘要 usage 同时写入会话 `compaction` 条目的 `usage` 字段，resume 后继续累计。
 
 ## 11. 目录结构
 

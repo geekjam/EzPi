@@ -333,7 +333,7 @@ func (h *tuiHost) Reload(opts tui.ReloadOptions) (tui.Runner, []pi.Message, tui.
 	if old != nil {
 		_ = old.Close()
 	}
-	return ag, ag.History(), h.meta(), nil
+	return ag, ag.DisplayHistory(), h.meta(), nil
 }
 
 func (h *tuiHost) sessionPath() string {

@@ -26,6 +26,8 @@ const (
 	EventCompaction       EventType = "compaction"
 	EventCompactionFailed EventType = "compaction_failed"
 	EventResult           EventType = "result"
+	// EventMessage reports a message injected from the queue (a follow-up).
+	EventMessage EventType = "message"
 )
 
 // SessionInfo describes the session a run writes to. Task 003 wires the actual
@@ -110,4 +112,8 @@ type Event struct {
 	ContextEdit *ContextEditEvent
 	Compaction  *CompactionEvent
 	Result      *ResultEvent
+	// Message carries a message injected from the queue; Queued marks it as
+	// such. The initial prompt is not reported this way.
+	Message *pi.Message
+	Queued  bool
 }

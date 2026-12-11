@@ -206,6 +206,52 @@ func TestStreamToolUseArguments(t *testing.T) {
 	}
 }
 
+func TestStreamToolUseTruncatedArguments(t *testing.T) {
+	body := []byte(strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_4","type":"message","role":"assistant","model":"claude-sonnet-5","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_cut","name":"bash","input":{}}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"ls -la /very/long"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":4096}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n"))
+	p := newTestClient(t, body, nil)
+	stream, err := p.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	events := collect(t, stream)
+
+	var call *provider.ToolCall
+	for _, event := range events {
+		switch event.Type {
+		case provider.EventToolCall:
+			call = event.ToolCall
+		case provider.EventError:
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+	}
+	if call == nil {
+		t.Fatal("tool call missing")
+	}
+	raw, _ := call.Arguments["_raw"].(string)
+	if !strings.Contains(raw, `"command":"ls -la /very/long`) {
+		t.Errorf("raw arguments = %q", raw)
+	}
+}
+
 func TestStreamErrorEvent(t *testing.T) {
 	p := newTestClient(t, fixture(t, "error.sse"), nil)
 	stream, err := p.Stream(context.Background(), testRequest())

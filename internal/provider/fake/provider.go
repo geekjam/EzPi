@@ -26,8 +26,13 @@ type Step struct {
 	StreamErr error
 	// Err fails the call before any event is emitted.
 	Err error
-	// Block keeps the stream open until the context is canceled.
+	// Block keeps the stream open until the context is canceled, emitting
+	// nothing.
 	Block bool
+	// BlockAfter emits the scripted content and then waits for the context to
+	// be canceled instead of sending usage and done: an interrupted stream
+	// that already produced a partial answer.
+	BlockAfter bool
 }
 
 // Provider is a scripted provider.
@@ -127,6 +132,10 @@ func newStream(ctx context.Context, step Step) *stream {
 		}
 		if step.StreamErr != nil {
 			emit(provider.Event{Type: provider.EventError, Err: step.StreamErr})
+			return
+		}
+		if step.BlockAfter {
+			<-ctx.Done()
 			return
 		}
 		usage := step.Usage

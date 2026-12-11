@@ -61,6 +61,16 @@ func eventPayload(event agent.Event) map[string]any {
 		return map[string]any{"type": "text", "delta": event.Delta}
 	case agent.EventReasoning:
 		return map[string]any{"type": "reasoning", "delta": event.Delta}
+	case agent.EventMessage:
+		if event.Message == nil {
+			return nil
+		}
+		return map[string]any{
+			"type":   "message",
+			"role":   event.Message.Role,
+			"text":   event.Message.TextContent(),
+			"queued": event.Queued,
+		}
 	case agent.EventToolStart:
 		if event.Tool == nil {
 			return nil

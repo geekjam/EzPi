@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +143,74 @@ func TestRunDoesNotPersistPartialStream(t *testing.T) {
 	}
 }
 
+func TestRunPersistsAbortedPartial(t *testing.T) {
+	session := newSessionForTest(t)
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	p := fake.New(fake.Step{Text: "half an answer", BlockAfter: true})
+	a, events, _ := newTestAgent(t, p, func(options *Options) {
+		options.SessionFile = session
+		options.ContextPath = contextPath
+		options.ContextBackupPath = filepath.Join(dir, "context.bak.json")
+		options.Retry.Enabled = false
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.Run(ctx, "go")
+		done <- err
+	}()
+	// Give the partial text time to stream before canceling.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop after cancel")
+	}
+
+	var partial *pi.Message
+	for _, entry := range messageEntries(t, session) {
+		if entry.Message.Role == pi.RoleAssistant {
+			partial = entry.Message
+		}
+	}
+	if partial == nil {
+		t.Fatalf("session has no partial assistant: %+v", session.Entries())
+	}
+	if partial.StopReason != pi.StopReasonAborted {
+		t.Errorf("stop reason = %q", partial.StopReason)
+	}
+	if partial.TextContent() != "half an answer" {
+		t.Errorf("partial text = %q", partial.TextContent())
+	}
+	// The partial never reaches the request projection or context.json.
+	for _, message := range a.History() {
+		if strings.Contains(message.TextContent(), "half an answer") {
+			t.Errorf("partial reached the request projection: %+v", a.History())
+		}
+	}
+	data, err := os.ReadFile(contextPath)
+	if err != nil {
+		t.Fatalf("read context.json: %v", err)
+	}
+	if strings.Contains(string(data), "half an answer") {
+		t.Errorf("partial was written to context.json: %s", data)
+	}
+	var result *ResultEvent
+	for _, event := range *events {
+		if event.Type == EventResult {
+			result = event.Result
+		}
+	}
+	if result == nil || result.Status != "aborted" {
+		t.Errorf("result = %+v", result)
+	}
+}
+
 func TestRunResumeUsesInitialHistory(t *testing.T) {
 	session := newSessionForTest(t)
 	// Simulate the state left by an earlier run.
@@ -183,6 +252,65 @@ func TestRunResumeUsesInitialHistory(t *testing.T) {
 	}
 	if systems != 1 {
 		t.Errorf("system messages = %d", systems)
+	}
+}
+
+// TestRunDisplayHistoryKeepsAbortedTurn shows the difference between the
+// display projection and the next-request projection.
+func TestRunDisplayHistoryKeepsAbortedTurn(t *testing.T) {
+	session := newSessionForTest(t)
+	p := fake.New(
+		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Arguments: map[string]any{"value": "x"}}}},
+		fake.Step{Text: "half an answer", BlockAfter: true},
+	)
+	a, _, echo := newTestAgent(t, p, func(options *Options) {
+		options.SessionFile = session
+		options.Retry.Enabled = false
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.Run(ctx, "go")
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop after cancel")
+	}
+	if len(echo.calls) != 1 {
+		t.Fatalf("tool calls = %d", len(echo.calls))
+	}
+
+	history := a.History()
+	display := a.DisplayHistory()
+	if len(display) <= len(history) {
+		t.Fatalf("display %d messages, history %d", len(display), len(history))
+	}
+	var displayHasPartial, displayHasResult, historyHasPartial bool
+	for _, message := range display {
+		if strings.Contains(message.TextContent(), "half an answer") {
+			displayHasPartial = true
+		}
+		if message.Role == pi.RoleToolResult && message.ToolCallID == "call_1" {
+			displayHasResult = true
+		}
+	}
+	for _, message := range history {
+		if strings.Contains(message.TextContent(), "half an answer") {
+			historyHasPartial = true
+		}
+	}
+	if !displayHasPartial || !displayHasResult {
+		t.Errorf("display projection missing content: partial=%v result=%v", displayHasPartial, displayHasResult)
+	}
+	if historyHasPartial {
+		t.Errorf("history contains the aborted partial: %+v", history)
 	}
 }
 

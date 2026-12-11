@@ -119,6 +119,33 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("boom") }
 
+func TestJSONMessageEvent(t *testing.T) {
+	p := fake.New(fake.Step{Text: "first"}, fake.Step{Text: "second"})
+	ag := newAgent(t, p)
+	ag.Queue().Push("a follow-up")
+	var out bytes.Buffer
+	if err := JSON(context.Background(), ag, "go", &out); err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	messages := 0
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("line is not JSON: %v", err)
+		}
+		if event["type"] != "message" {
+			continue
+		}
+		messages++
+		if event["role"] != "user" || event["text"] != "a follow-up" || event["queued"] != true {
+			t.Errorf("message event = %#v", event)
+		}
+	}
+	if messages != 1 {
+		t.Errorf("message events = %d, want 1", messages)
+	}
+}
+
 func TestJSONWriteError(t *testing.T) {
 	ag := newAgent(t, fake.New(fake.Step{Text: "hi"}))
 	err := JSON(context.Background(), ag, "go", failingWriter{})

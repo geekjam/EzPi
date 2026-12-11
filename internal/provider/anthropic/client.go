@@ -465,14 +465,11 @@ func (s *stream) run() {
 				arguments := map[string]any{}
 				if text := strings.TrimSpace(call.args.String()); text != "" {
 					if err := json.Unmarshal([]byte(text), &arguments); err != nil {
-						if !s.emit(provider.Event{Type: provider.EventError, Err: &provider.Error{
-							Kind:    provider.ErrorInvalidRequest,
-							Message: fmt.Sprintf("tool %s arguments are not valid JSON: %v", call.name, err),
-							Err:     err,
-						}}) {
-							return
-						}
-						return
+						// The arguments were cut off (usually by max_tokens).
+						// Salvage the raw text so the agent can answer the call
+						// with an error instead of failing the whole turn,
+						// matching the openai providers.
+						arguments = map[string]any{"_raw": text}
 					}
 				}
 				if !s.emit(provider.Event{Type: provider.EventToolCall, ToolCall: &provider.ToolCall{

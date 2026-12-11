@@ -1225,6 +1225,10 @@ func (a *App) applyEvent(event agent.Event) {
 		a.transcript.AppendText(EntryAssistant, event.Delta)
 	case agent.EventReasoning:
 		a.transcript.AppendText(EntryThinking, event.Delta)
+	case agent.EventMessage:
+		if event.Message != nil && event.Message.Role == pi.RoleUser {
+			a.transcript.Add(&Entry{Kind: EntryUser, Text: event.Message.TextContent()})
+		}
 	case agent.EventToolStart:
 		call := render.ToolCall{}
 		name := ""

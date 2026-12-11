@@ -30,7 +30,9 @@ func (a *Agent) initContext() error {
 	}
 	if _, err := os.Stat(a.options.ContextPath); errors.Is(err, os.ErrNotExist) {
 		seeded := ctxstore.New()
-		for _, message := range a.options.InitialHistory {
+		// Seed the provider-safe projection: context.json must never hold an
+		// aborted turn or an unpaired tool call (Standards.md §7.1).
+		for _, message := range pi.SanitizeForRequest(a.options.InitialHistory) {
 			seeded.Messages = append(seeded.Messages, message.Clone())
 		}
 		seeded.Normalize(normalize)
@@ -65,19 +67,20 @@ func (a *Agent) seedMeter() {
 		if entry.Type == pi.EntryTypeMessage && entry.Message != nil && entry.Message.Usage != nil {
 			a.ctxMeter.Record(*entry.Message.Usage)
 		}
-		if entry.Type == pi.EntryTypeCompaction && entry.Message == nil {
-			// Compaction usage is part of session totals when present; it is
-			// stored in the entry's extra fields, which the meter ignores here.
-			continue
+		if entry.Type == pi.EntryTypeCompaction && entry.Usage != nil {
+			a.ctxMeter.Record(*entry.Usage)
 		}
 	}
 }
 
+// requestMessages returns the messages for the next model request. Both paths
+// run the provider-boundary repair so a tool call always has a result
+// (pi.SanitizeForRequest).
 func (a *Agent) requestMessages() []pi.Message {
 	if a.ctx != nil {
-		return append([]pi.Message(nil), a.ctx.Current.Messages...)
+		return pi.SanitizeForRequest(a.ctx.Current.Messages)
 	}
-	return append([]pi.Message(nil), a.history...)
+	return pi.SanitizeForRequest(a.history)
 }
 
 // addMessage appends to the request context (or the in-memory history when
@@ -91,7 +94,9 @@ func (a *Agent) addMessage(message pi.Message) error {
 }
 
 // refreshContext applies model edits from disk and compacts when the context
-// crosses the configured threshold.
+// crosses the configured threshold. A failed automatic compaction is not
+// fatal: compact() already emitted compaction_failed and wrote the journal,
+// and the run continues with the uncompacted context (Standards.md §7.3).
 func (a *Agent) refreshContext(ctx context.Context, when string) error {
 	if a.ctx == nil {
 		return nil
@@ -106,7 +111,8 @@ func (a *Agent) refreshContext(ctx context.Context, when string) error {
 			return err
 		}
 	}
-	return a.maybeCompact(ctx, "threshold")
+	_ = a.maybeCompact(ctx, "threshold")
+	return nil
 }
 
 func (a *Agent) emitContextEdit(result ctxstore.EditResult, when string) {
@@ -170,7 +176,10 @@ func (a *Agent) checkContextAfterTool(ctx context.Context, call pi.ContentBlock,
 			return err
 		}
 	}
-	return a.maybeCompact(ctx, "threshold")
+	// Compaction waits for the turn boundary: summarizing now would cut the
+	// batch in half and drop results the model has not seen yet. The next
+	// request compacts the whole batch (Standards.md §7.3).
+	return nil
 }
 
 // firstKeptEntryID maps the first kept context message back to its session
@@ -253,6 +262,12 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		a.recordCompactionJournal(&result.Usage, duration, err)
 		return err
 	}
+	// The summary call counts toward the session totals and the cost limit
+	// (Standards.md §7.2, §7.3).
+	if a.ctxMeter != nil {
+		a.ctxMeter.Record(result.Usage)
+	}
+	a.totalUsage = addUsage(a.totalUsage, result.Usage)
 	if a.session != nil {
 		kept := []pi.Message{}
 		if len(result.Messages) > 1 {
@@ -263,6 +278,7 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 			Summary:          result.Summary,
 			FirstKeptEntryID: a.firstKeptEntryID(kept),
 			TokensBefore:     result.TokensBefore,
+			Usage:            &result.Usage,
 		}
 		if err := a.session.Append(entry); err != nil {
 			return err
