@@ -320,7 +320,7 @@ func (t *Transcript) blockLen(index int) int {
 	if index+1 < len(t.starts) {
 		return t.starts[index+1] - t.starts[index]
 	}
-	return len(t.lines) - t.starts[index]
+	return max(0, len(t.lines)-t.starts[index])
 }
 
 // VisibleLines returns the rendered lines currently inside the viewport and
@@ -384,22 +384,62 @@ func (t *Transcript) invalidate() {
 	t.starts = nil
 }
 
-// flatten renders every entry into lines, reusing cached blocks.
+// gapMatrix decides where a blank line separates two transcript blocks. Blocks
+// of the same kind stream together (assistant deltas, back-to-back commands),
+// while a switch of kind gets breathing room — except when prose simply
+// continues, so an expanded tool chain does not float away from its answer
+// (Standards.md §9.1). Rows are the previous kind, columns the next one.
+var gapMatrix = [6][6]bool{
+	/* user      */ {true, true, true, true, true, false},
+	/* assistant */ {false, false, true, true, true, false},
+	/* thinking  */ {false, false, false, true, true, false},
+	/* tool      */ {true, true, true, false, true, false},
+	/* note      */ {true, true, true, true, false, false},
+	/* header    */ {true, false, false, false, false, false},
+}
+
+// needsGap reports whether a blank line belongs between two block kinds.
+func needsGap(prev, next EntryKind) bool {
+	if prev < 0 || prev >= EntryKind(len(gapMatrix)) || next < 0 || next >= EntryKind(len(gapMatrix)) {
+		return false
+	}
+	return gapMatrix[prev][next]
+}
+
+// flatten renders every entry into lines, reusing cached blocks. Blocks are
+// joined with the gaps from gapMatrix; a trailing blank line is dropped so an
+// empty tail cannot eat a viewport row (Standards.md §9.2).
 func (t *Transcript) flatten() {
 	if t.lines != nil {
 		return
 	}
 	t.lines = make([]string, 0, 64)
 	t.starts = make([]int, 0, len(t.entries))
+	lastKind := EntryHeader
+	hasBlock := false
 	for i, entry := range t.entries {
 		t.starts = append(t.starts, len(t.lines))
 		block := t.renderEntry(i, entry)
+		if len(block) > 0 {
+			last := ""
+			if len(t.lines) > 0 {
+				last = t.lines[len(t.lines)-1]
+			}
+			if hasBlock && needsGap(lastKind, entry.Kind) && last != "" {
+				t.lines = append(t.lines, "")
+			}
+			lastKind = entry.Kind
+			hasBlock = true
+		}
 		for _, line := range block {
 			t.lines = append(t.lines, line)
 		}
 	}
 	if len(t.entries) == 0 {
 		t.starts = nil
+	}
+	for len(t.lines) > 0 && t.lines[len(t.lines)-1] == "" {
+		t.lines = t.lines[:len(t.lines)-1]
 	}
 }
 
@@ -421,7 +461,7 @@ func (t *Transcript) renderEntry(index int, entry *Entry) []string {
 	case EntryTool:
 		text = render.Tool(t.theme, entry.Tool, width, expanded, t.keyExpand)
 	case EntryNote:
-		text = t.theme.Fg("dim", entry.Text)
+		text = render.Note(t.theme, entry.Text, width)
 	case EntryHeader:
 		text = entry.Text
 	}

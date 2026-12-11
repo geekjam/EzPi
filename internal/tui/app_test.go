@@ -243,8 +243,8 @@ func TestMouseDragSelectsAndCopies(t *testing.T) {
 	cached := app.transcript.Entry(2).cache[0]
 
 	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
-	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 6, Y: 0})
-	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 6, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 8, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 8, Y: 0})
 	if cmd == nil {
 		t.Fatal("releasing a drag must copy the selection")
 	}
@@ -360,8 +360,8 @@ func TestSelectionCopyOnSelectDisabled(t *testing.T) {
 	app.copyOnSelect = false
 
 	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
-	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 5, Y: 0})
-	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 7, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 7, Y: 0})
 	if cmd != nil || host.copied != "" {
 		t.Errorf("copy-on-select off must not copy on release: %q %v", host.copied, cmd)
 	}

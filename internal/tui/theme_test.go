@@ -272,3 +272,21 @@ func TestLoadThemeFromProjectDirAndValidation(t *testing.T) {
 		t.Fatalf("invalid theme must fall back: theme=%s warnings=%v", theme.Name, warnings)
 	}
 }
+
+func TestBuiltinThemesDistinguishBlockChrome(t *testing.T) {
+	// The transcript tells blocks apart with fg colors and glyphs only, so the
+	// tool header has to stand out from body text and chrome has to stay darker
+	// than tool output (Standards.md §9.1).
+	for _, name := range []string{"dark", "light"} {
+		theme := builtinTheme(name)
+		if got, want := theme.Spec("toolTitle"), theme.Spec("border"); got != want {
+			t.Errorf("%s: toolTitle = %q; want the border color %q", name, got, want)
+		}
+		if theme.Spec("toolTitle") == theme.Spec("text") {
+			t.Errorf("%s: toolTitle must not equal text", name)
+		}
+		if theme.Spec("dim") == theme.Spec("muted") {
+			t.Errorf("%s: dim must differ from muted", name)
+		}
+	}
+}

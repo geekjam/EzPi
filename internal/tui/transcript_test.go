@@ -264,8 +264,8 @@ func TestEntryAtLine(t *testing.T) {
 	tr.Add(&Entry{Kind: EntryThinking, Text: "why"})
 	tr.Add(&Entry{Kind: EntryNote, Text: "tail"})
 
-	if got := tr.TotalLines(); got != 8 {
-		t.Fatalf("total lines = %d; want 8", got)
+	if got := tr.TotalLines(); got != 11 {
+		t.Fatalf("total lines = %d; want 11", got)
 	}
 	tests := []struct {
 		line  int
@@ -274,12 +274,15 @@ func TestEntryAtLine(t *testing.T) {
 		ok    bool
 	}{
 		{line: 0, index: 0, row: 0, ok: true},
-		{line: 1, index: 1, row: 0, ok: true},
-		{line: 5, index: 1, row: 4, ok: true},
-		{line: 6, index: 3, row: 0, ok: true}, // the empty entry at index 2 is skipped
-		{line: 7, index: 4, row: 0, ok: true},
+		{line: 1, index: 1, row: 0, ok: true}, // the gap above a block belongs to it
+		{line: 2, index: 1, row: 1, ok: true},
+		{line: 6, index: 1, row: 5, ok: true},
+		{line: 7, index: 3, row: 0, ok: true}, // the empty entry at index 2 is skipped
+		{line: 8, index: 3, row: 1, ok: true},
+		{line: 9, index: 4, row: 0, ok: true},
+		{line: 10, index: 4, row: 1, ok: true},
 		{line: -1, ok: false},
-		{line: 8, ok: false},
+		{line: 11, ok: false},
 	}
 	for _, tt := range tests {
 		index, row, ok := tr.EntryAtLine(tt.line)
@@ -293,6 +296,80 @@ func TestEntryAtLine(t *testing.T) {
 	empty.SetSize(40, 5)
 	if _, _, ok := empty.EntryAtLine(0); ok {
 		t.Error("an empty transcript has no entry for line 0")
+	}
+}
+
+// transcriptShape maps rendered lines to x (content) and . (blank), so spacing
+// assertions read as a pattern.
+func transcriptShape(tr *Transcript) string {
+	var sb strings.Builder
+	for _, line := range tr.Lines() {
+		if strings.TrimSpace(stripANSI(line)) == "" {
+			sb.WriteByte('.')
+		} else {
+			sb.WriteByte('x')
+		}
+	}
+	return sb.String()
+}
+
+func TestTranscriptBlockSpacing(t *testing.T) {
+	tool := func() *Entry {
+		return &Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "ok"}}
+	}
+	tests := []struct {
+		name    string
+		entries []*Entry
+		want    string
+	}{
+		{"user then assistant", []*Entry{{Kind: EntryUser, Text: "hi"}, {Kind: EntryAssistant, Text: "yo"}}, "x.x"},
+		{"assistant streams", []*Entry{{Kind: EntryAssistant, Text: "a"}, {Kind: EntryAssistant, Text: "b"}}, "xx"},
+		{"assistant then tool", []*Entry{{Kind: EntryAssistant, Text: "a"}, tool()}, "x.xx"},
+		{"commands stay together", []*Entry{tool(), tool()}, "xxxx"},
+		{"tool then note", []*Entry{tool(), {Kind: EntryNote, Text: "done"}}, "xx.x"},
+		{"note then user", []*Entry{{Kind: EntryNote, Text: "done"}, {Kind: EntryUser, Text: "hi"}}, "x.x"},
+		{"thinking then tool", []*Entry{{Kind: EntryThinking, Text: "why"}, tool()}, "x.xx"},
+		{"header then user", []*Entry{{Kind: EntryHeader, Text: "ezpi"}, {Kind: EntryUser, Text: "hi"}}, "x.x"},
+		{"header then assistant", []*Entry{{Kind: EntryHeader, Text: "ezpi"}, {Kind: EntryAssistant, Text: "hi"}}, "xx"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr := NewTranscript(testTheme(t))
+			tr.SetSize(60, 40)
+			for _, entry := range tt.entries {
+				tr.Add(entry)
+			}
+			if got := transcriptShape(tr); got != tt.want {
+				t.Errorf("shape = %q; want %q\n%s", got, tt.want, strings.Join(tr.Lines(), "\n"))
+			}
+		})
+	}
+}
+
+func TestTranscriptSkipsGapForEmptyBlock(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(60, 20)
+	tr.Add(&Entry{Kind: EntryNote, Text: "n"})
+	tr.Add(&Entry{Kind: EntryThinking}) // empty block renders no lines
+	tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "ls", Output: "ok"}})
+	if got := transcriptShape(tr); got != "x.xx" {
+		t.Errorf("shape = %q; want %q", got, "x.xx")
+	}
+	if strings.Contains(transcriptShape(tr), "..") {
+		t.Error("an empty block must not leave two blank lines")
+	}
+}
+
+func TestTranscriptNoTrailingBlank(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 10)
+	tr.Add(&Entry{Kind: EntryHeader, Text: "ezpi v1"})
+	tr.Add(&Entry{Kind: EntryHeader, Text: ""})
+	if got := tr.TotalLines(); got != 1 {
+		t.Errorf("total lines = %d; want 1 (a trailing blank eats a viewport row)", got)
+	}
+	if strings.HasSuffix(transcriptShape(tr), ".") {
+		t.Errorf("shape = %q; want no trailing blank", transcriptShape(tr))
 	}
 }
 

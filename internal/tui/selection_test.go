@@ -3,6 +3,8 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestSelectionText(t *testing.T) {
@@ -57,6 +59,42 @@ func TestSelectionText(t *testing.T) {
 				t.Errorf("text() = %q; want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSelectionTextStripsBlockChrome(t *testing.T) {
+	tests := []struct{ name, line, want string }{
+		{"tool header", "│ $ ls", "$ ls"},
+		{"tool output", "│   ok ezpi", "ok ezpi"},
+		{"tool close", "└ exit 0 · 4.1s", "exit 0 · 4.1s"},
+		{"note", "· Worked for 4.1s", "Worked for 4.1s"},
+		{"thinking", "◇ Thinking · 3 lines", "Thinking · 3 lines"},
+		{"styled note", "\x1b[38;5;240m· Worked for 4.1s\x1b[0m", "Worked for 4.1s"},
+		{"plain line", "no chrome", "no chrome"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := []string{tt.line}
+			width := ansi.StringWidth(tt.line)
+			sel := selection{
+				anchor: selPoint{line: 0, start: 0, end: 1},
+				focus:  selPoint{line: 0, start: width, end: width},
+			}
+			if got := sel.text(lines); got != tt.want {
+				t.Errorf("text() = %q; want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSelectionTextKeepsChromeForMidLineStart(t *testing.T) {
+	line := "· Worked for 4.1s"
+	sel := selection{
+		anchor: selPoint{line: 0, start: 2, end: 3},
+		focus:  selPoint{line: 0, start: 5, end: 6},
+	}
+	if got := sel.text([]string{line}); got != "Work" {
+		t.Errorf("mid-line selection = %q; want %q", got, "Work")
 	}
 }
 

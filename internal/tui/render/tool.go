@@ -20,27 +20,46 @@ type ToolCall struct {
 	Duration time.Duration
 }
 
-// Tool renders a bash tool call: one `$ command` line, then the output folded
-// to its tail. Failed calls stay expanded so the error is visible without
-// pressing ctrl+o (README.md §4, Standards.md §9.1).
+// Tool renders a bash tool call as a railed block: a `$ command` header, then
+// the output folded to its tail, then a closing `└` line with the status. The
+// rail and indent carry the nesting, so no background fill is needed; failed
+// calls stay expanded so the error is visible without pressing ctrl+o
+// (README.md §4, Standards.md §9.1).
 func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand string) string {
-	if width < 20 {
-		width = 20
+	headWidth := max(width-2, 12)
+	bodyWidth := max(width-4, 8)
+
+	command := "$ " + call.Command
+	if call.Timeout != "" {
+		command += " (timeout " + call.Timeout + ")"
 	}
 	var out strings.Builder
-	header := "$ " + call.Command
-	if call.Timeout != "" {
-		header += " (timeout " + call.Timeout + ")"
+	if expanded {
+		// The expanded header keeps the whole command; continuation lines stay
+		// indented under the rail.
+		header := wrapText(command, headWidth)
+		lines := make([]string, 0, len(header))
+		for i, line := range header {
+			if i > 0 {
+				line = blockIndent + line
+			}
+			lines = append(lines, rail(theme, fg(theme, "toolTitle", line)))
+		}
+		out.WriteString(strings.Join(lines, "\n"))
+	} else {
+		out.WriteString(rail(theme, fg(theme, "toolTitle", truncateWidth(command, headWidth))))
 	}
-	out.WriteString(fg(theme, "toolTitle", header))
 	if call.Detached {
-		out.WriteString(fg(theme, "warning", " (detached)"))
+		line := "(detached)"
 		if call.LogPath != "" {
-			out.WriteString(fg(theme, "dim", " log: "+call.LogPath))
+			line += " log: " + call.LogPath
+		}
+		for _, wrapped := range wrapText(line, bodyWidth) {
+			out.WriteString("\n" + rail(theme, fg(theme, "warning", wrapped)))
 		}
 	}
 
-	lines := outputLines(call.Output, width)
+	lines := outputLines(call.Output, bodyWidth)
 	limit := 0
 	if expanded {
 		limit = len(lines)
@@ -50,16 +69,20 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 		limit = 3
 	}
 	hidden := len(lines) - limit
-	if hidden > 0 {
-		hint := fmt.Sprintf(".. (%d earlier lines, %s to expand)", hidden, keyExpand)
-		out.WriteString("\n" + fg(theme, "dim", hint))
-	}
 	start := 0
 	if hidden > 0 {
+		hint := fmt.Sprintf(".. (%d earlier lines", hidden)
+		if keyExpand != "" {
+			hint += ", " + keyExpand + " to expand"
+		}
+		hint += ")"
+		for _, wrapped := range wrapText(hint, bodyWidth) {
+			out.WriteString("\n" + rail(theme, blockIndent+fg(theme, "dim", wrapped)))
+		}
 		start = hidden
 	}
 	for _, line := range lines[start:] {
-		out.WriteString("\n" + fg(theme, "toolOutput", line))
+		out.WriteString("\n" + rail(theme, blockIndent+fg(theme, "toolOutput", line)))
 	}
 
 	status := toolStatus(call)
@@ -68,7 +91,13 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 		if call.IsError || call.ExitCode != 0 {
 			role = "error"
 		}
-		out.WriteString("\n" + fg(theme, role, status))
+		for i, line := range wrapText(status, headWidth) {
+			if i == 0 {
+				out.WriteString("\n" + railEnd(theme, fg(theme, role, line)))
+				continue
+			}
+			out.WriteString("\n" + rail(theme, fg(theme, role, line)))
+		}
 	}
 	return out.String()
 }

@@ -108,8 +108,8 @@ ezpi/
 │   │   ├── theme.go              # 主题解析、内置主题、缺失回退
 │   │   ├── color.go              # pi 色彩管线（OKHSL/OKLCH/hex/256 色）
 │   │   ├── themes/               # 内置 dark.json / light.json（pi 同源）
-│   │   ├── transcript.go         # 消息列表、折叠状态机、行→entry 命中、滚动锚点与跟随状态
-│   │   ├── selection.go          # 消息区鼠标划选：坐标、取词/取行、反显高亮
+│   │   ├── transcript.go         # 消息列表、折叠状态机、块间距矩阵、行→entry 命中、滚动锚点与跟随状态
+│   │   ├── selection.go          # 消息区鼠标划选：坐标、取词/取行、反显高亮、复制时剥块装饰
 │   │   ├── editor.go             # 多行编辑器、CJK、粘贴折叠、历史、undo
 │   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型、瞬时提示）与 cwd 行
 │   │   ├── completion.go         # / 命令、@ 文件补全（遵守 .gitignore）
@@ -119,8 +119,9 @@ ezpi/
 │   │   ├── render/
 │   │   │   ├── message.go        # 用户/assistant 消息渲染
 │   │   │   ├── markdown.go       # glamour 渲染与代码块配色
-│   │   │   ├── tool.go           # $ 命令行、折叠提示、失败展开
-│   │   │   ├── thinking.go       # thinking 折叠块
+│   │   │   ├── tool.go           # rail 块：$ 命令行（截断/展开）、折叠提示、失败展开
+│   │   │   ├── thinking.go       # ◇ thinking 折叠块（符号 + 缩进）
+│   │   │   ├── note.go           # · 轮末摘要与提示（dim）
 │   │   │   └── spinner.go        # ✳ 工作行：活动文案 + 星形动画 + 耗时（嵌在输入区上边框）
 │   │   └── picker/
 │   │       ├── picker.go         # 通用可过滤列表（边框面板、选中态）

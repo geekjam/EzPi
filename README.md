@@ -74,9 +74,14 @@ Press ctrl+o to show full startup help and loaded resources.
 
 我先看一下现有代码结构
 
-$ ls -la && sed -n '1,80p' textkit.py (timeout 120s)
-.. (18 earlier lines, ctrl+o to expand)
-textkit.py: 62 lines
+│ $ ls -la && sed -n '1,80p' textkit.py (timeout 120s)
+│   .. (18 earlier lines, ctrl+o to expand)
+│   textkit.py: 62 lines
+└ 0.3s
+
+◇ Thinking · 4 lines (ctrl+o to expand)
+
+· Worked for 2m 10s · 3 commands
 
 ─── ✳  Reading the module... ─────────────────────────────── (1m 12s)
 █
@@ -87,10 +92,11 @@ E:\MyWork\textkit
 
 - 状态行左侧：输入 token、输出 token、缓存读取、上下文占用百分比、累计费用。
 - 状态行右侧：`(provider) model • thinking`。
+- 对话区不用底色区分块：tool / thinking 走左侧导轨（`│`，收口 `└`）加 2 列缩进，thinking 用 `◇`，轮末摘要用 `·`；块间按类型插 1 行空行（连续命令、流式追加不空）。tool 头用主题 `border` 蓝，折叠时截断 `…`，`ctrl+o` 展开后显示完整命令。
 - 工具调用默认折叠；`ctrl+o` 展开全部输出；失败的调用自动展开尾部。
-- 折叠块（tool / thinking）可用鼠标左键单击展开 / 收起；块内拖拽仍可划选复制，双击选词让位于折叠（严格对齐 pi 的 MouseRegion）。
+- 折叠块（tool / thinking）可用鼠标左键单击展开 / 收起；块内拖拽仍可划选复制，双击选词让位于折叠（严格对齐 pi 的 MouseRegion）；从行首开始的选区复制时会剥掉 `│`/`└`/`·`/`◇` 等块装饰。
 - 工作中把工作行嵌进输入区上边框（就是分隔线本身），不再额外占一行：`─── ✳  <活动>... ─── (12s)`；活动文案由 agent 事件决定（`Thinking` / `Writing` / `Running <命令>` / `Summarizing context`，默认 `Working`），星形单独转动，耗时按整秒刷新。对话区脱钩时右侧让给药丸并隐藏耗时：`─── ✳  <活动>... ─── ↓ Jump to latest message · ctrl+end`。
-- 一轮结束后折叠成一行 `Worked for 2m 10s · 3 commands`。
+- 一轮结束后折叠成一行 `· Worked for 2m 10s · 3 commands`。
 
 ### 4.1 键位（对齐 pi，按 `keybindings.json` 覆盖）
 

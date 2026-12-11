@@ -102,11 +102,38 @@ func (s *selection) text(lines []string) string {
 			parts = append(parts, "")
 			continue
 		}
-		parts = append(parts, strings.TrimRight(ansi.Strip(ansi.Cut(lines[line], from, to)), " \t"))
+		content := strings.TrimRight(ansi.Strip(ansi.Cut(lines[line], from, to)), " \t")
+		if from == 0 {
+			// A selection that starts at the line start drops the block chrome,
+			// so pasted text holds the content and not the rail (Standards.md §9.1).
+			content = stripBlockChrome(content)
+		}
+		parts = append(parts, content)
 	}
 	text := strings.Join(parts, "\n")
 	if strings.TrimSpace(text) == "" {
 		return ""
+	}
+	return text
+}
+
+// blockChrome lists the decorations render.go puts in front of a transcript
+// block: the tool rail, the closed rail, the note bullet, and the thinking
+// glyph. They are drawn for the eye, not for the clipboard.
+var blockChrome = []string{"│ ", "└ ", "· ", "◇ "}
+
+// stripBlockChrome removes one leading block decoration. Tool output carries a
+// second indent under its rail, which goes too.
+func stripBlockChrome(text string) string {
+	for _, prefix := range blockChrome {
+		if !strings.HasPrefix(text, prefix) {
+			continue
+		}
+		text = strings.TrimPrefix(text, prefix)
+		if prefix == "│ " {
+			text = strings.TrimPrefix(text, "  ")
+		}
+		return text
 	}
 	return text
 }

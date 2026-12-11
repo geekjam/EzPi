@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestSpinnerDeterministic(t *testing.T) {
@@ -115,6 +116,11 @@ func TestToolFolding(t *testing.T) {
 	if !strings.Contains(collapsed, "d") || !strings.Contains(collapsed, "e") {
 		t.Errorf("collapsed must keep the tail: %q", collapsed)
 	}
+	for _, line := range strings.Split(ansi.Strip(collapsed), "\n") {
+		if !strings.HasPrefix(line, "│ ") && !strings.HasPrefix(line, "└ ") {
+			t.Errorf("every tool line must sit on the rail: %q", line)
+		}
+	}
 	full := Tool(nil, call, 60, true, "ctrl+o")
 	for _, want := range []string{"a", "b", "c", "d", "e"} {
 		if !strings.Contains(full, want) {
@@ -138,6 +144,109 @@ func TestToolErrorExpandsTail(t *testing.T) {
 	}
 	if !strings.Contains(view, "exit 1") || !strings.Contains(view, "0.3s") {
 		t.Errorf("error status missing: %q", view)
+	}
+	if !strings.Contains(ansi.Strip(view), "└ exit 1 · 0.3s") {
+		t.Errorf("the status line must close the block on the rail: %q", view)
+	}
+}
+
+func TestToolRailAlignment(t *testing.T) {
+	long := ToolCall{
+		Command:  "go test ./... -run TestEntryAtLine -count=1",
+		Output:   "a\nb\nc\nd\ne",
+		Duration: 2500 * time.Millisecond,
+	}
+	tests := []struct {
+		name     string
+		call     ToolCall
+		expanded bool
+	}{
+		{name: "collapsed", call: long},
+		{name: "expanded", call: long, expanded: true},
+		{name: "failing", call: ToolCall{Command: "false", Output: "boom", IsError: true, ExitCode: 1}},
+		{name: "pending", call: ToolCall{Command: "sleep 1"}},
+		{name: "detached", call: ToolCall{Command: "serve", Detached: true, LogPath: "/tmp/serve.log"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, width := range []int{24, 40, 64} {
+				view := Tool(nil, tt.call, width, tt.expanded, "ctrl+o")
+				for _, line := range strings.Split(view, "\n") {
+					plain := ansi.Strip(line)
+					if !strings.HasPrefix(plain, "│ ") && !strings.HasPrefix(plain, "└ ") {
+						t.Errorf("width %d: line %q must sit on the rail", width, plain)
+					}
+					if got := lipgloss.Width(line); got > width {
+						t.Errorf("width %d: line %q is %d cells", width, plain, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestToolCommandTruncation(t *testing.T) {
+	call := ToolCall{Command: "rg --color=never -n TODO ./internal ./cmd --glob !*_test.go", Output: "x"}
+	collapsed := strings.Split(ansi.Strip(Tool(nil, call, 40, false, "ctrl+o")), "\n")[0]
+	if !strings.HasPrefix(collapsed, "│ $ ") || !strings.HasSuffix(collapsed, "…") {
+		t.Errorf("a collapsed header must truncate on one line: %q", collapsed)
+	}
+	expanded := ansi.Strip(Tool(nil, call, 40, true, "ctrl+o"))
+	if !strings.Contains(expanded, "--glob") {
+		t.Errorf("an expanded header must keep the whole command: %q", expanded)
+	}
+	if strings.Contains(expanded, "…") {
+		t.Errorf("an expanded header must not truncate: %q", expanded)
+	}
+}
+
+func TestThinkingGlyphs(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		expanded bool
+		hidden   bool
+		want     string
+	}{
+		{name: "collapsed counts lines", text: "one\ntwo\nthree", want: "◇ Thinking · 3 lines (ctrl+o to expand)"},
+		{name: "collapsed single line", text: "only", want: "◇ Thinking (ctrl+o to expand)"},
+		{name: "hidden", text: "only", hidden: true, want: "◇ Thinking"},
+		{name: "expanded", text: "alpha\nbeta", expanded: true, want: "◇ Thinking\n  alpha\n  beta"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ansi.Strip(Thinking(nil, tt.text, 60, tt.expanded, tt.hidden, "ctrl+o")); got != tt.want {
+				t.Errorf("Thinking() = %q; want %q", got, tt.want)
+			}
+		})
+	}
+	// Narrow terminals must still fit: the hint wraps under a 2-cell indent.
+	for _, width := range []int{20, 32} {
+		for _, expanded := range []bool{false, true} {
+			view := Thinking(nil, strings.Repeat("word ", 12), width, expanded, false, "ctrl+o")
+			for _, line := range strings.Split(view, "\n") {
+				if got := lipgloss.Width(line); got > width {
+					t.Errorf("width %d expanded=%v: line %q is %d cells", width, expanded, ansi.Strip(line), got)
+				}
+			}
+		}
+	}
+}
+
+func TestNotePrefix(t *testing.T) {
+	if got := ansi.Strip(Note(nil, "Worked for 4.1s · 1 command", 60)); got != "· Worked for 4.1s · 1 command" {
+		t.Errorf("Note() = %q", got)
+	}
+	const width = 20
+	wrapped := Note(nil, strings.Repeat("word ", 10), width)
+	for _, line := range strings.Split(wrapped, "\n") {
+		plain := ansi.Strip(line)
+		if !strings.HasPrefix(plain, "· ") {
+			t.Errorf("line %q must keep the bullet", plain)
+		}
+		if got := lipgloss.Width(line); got > width {
+			t.Errorf("line %q is %d cells; want <= %d", plain, got, width)
+		}
 	}
 }
 

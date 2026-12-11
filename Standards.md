@@ -329,6 +329,9 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 
 - 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
 - 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
+- 块辨识不靠底色：tool 与 thinking 用 `│ ` 导轨、收口 `└ `、正文缩进 2；thinking 头 `◇ Thinking`，note 前缀 `· `，rail 统一 `borderMuted`；tool 头用 `toolTitle`（主题取 `border` 蓝），折叠时按头宽截断 `…`，展开时按内宽折行、续行缩进 2；`dim` 必须比 `muted` 暗一档。
+- 块间距由 `transcript.go` 的 `gapMatrix` 决定：同类块（连续命令、流式追加）不空行，换类块前插 1 行；上一行已空则不重复插，末尾空行 trim。
+- 鼠标划选复制时，从行首开始的选区剥掉块装饰（`│ ` 及其后 2 空格缩进、`└ `、`· `、`◇ `）；行中开始的选区不变。
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
 - 工作行渲染在输入区上边框（分隔线）内，不再单独占一行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动，耗时按整秒刷新；脱钩时药丸占右端、隐藏耗时，窄终端放弃药丸并恢复耗时。
 - 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
@@ -344,6 +347,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 | 滚动跟随 | 跟随由位置推导（`follow == (scrollTop == maxScrollTop)`）；滚回底部自动续跟；脱钩时分隔线右对齐 `↓ Jump to latest message · ctrl+end`，可点击跳底；运行中 spinner 与药丸同行、spinner 省略耗时，窄到放不下时放弃药丸 |
 | 选区 | 消息区鼠标拖选在渲染层叠加反显（`x/ansi` 解码，不改写缓存行）；双击选词、三击选行；拖出视口边缘 50ms/行自动滚动；坐标用 cell 列，宽字符/emoji 按 grapheme 对齐；松手复制由 `fullscreenCopyOnSelect` 控制 |
 | 点击折叠 | 左键单击 tool / thinking 块切换折叠；`EntryAtLine` 在 `starts` 上二分定位（与列无关）；可折叠块内双击 / 三击让位于折叠，拖选仍可用；`hideThinkingBlock` 时 thinking 点击忽略；视图脱钩时锚点重设到被点 entry 的行（clamp 到块高） |
+| 块形状 | rail / 缩进 / 符号见 §9.1；render 层保证每行宽度 ≤ 传入宽度，`flatten` 的 `wrapLines` 不得再折（否则 rail 会断）；间距矩阵在 `flatten` 内一次算完，`starts` 仍按 entry 记录 |
 | 宽度 | 用 `uniseg`/`runewidth` 计算显示宽度，CJK 按 2 列 |
 | 阻塞 | `Update` 内不做长时间 IO：网络、子进程、外部编辑器、会话列表一律通过 `tea.Cmd`；补全的目录扫描有 200 项上限 |
 | 中断 | Esc 取消 `context.Context`；正在跑的命令被杀掉；已收到的文本保留 |

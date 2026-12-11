@@ -305,7 +305,6 @@ func New(opts Options) *App {
 	for _, line := range opts.Startup.Header() {
 		app.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
 	}
-	app.transcript.Add(&Entry{Kind: EntryHeader, Text: ""})
 	if opts.AskTrust {
 		list := picker.NewList("Trust this directory?")
 		list.Width = 72
@@ -1569,7 +1568,6 @@ func (a *App) applyReload(msg reloadedMsg) tea.Cmd {
 	for _, line := range a.startup.Header() {
 		a.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
 	}
-	a.transcript.Add(&Entry{Kind: EntryHeader, Text: ""})
 	for _, entry := range historyEntries(msg.history) {
 		a.transcript.Add(entry)
 	}
