@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### 变更
 
 - 上下文窗口与压缩阈值改为 256k 基准：未声明 `contextWindow` 的模型按 262144 估算，
@@ -42,5 +44,6 @@
 - Windows 剪贴板写入改为 UTF-16，修复中文粘贴乱码。
 - 加固 agent 循环，长会话下不再因单轮异常中断。
 
-[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/geekjam/EzPi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/geekjam/EzPi/releases/tag/v0.1.0
