@@ -139,7 +139,7 @@ func TestPrintStreams(t *testing.T) {
 	if out.String() != "final answer\n" {
 		t.Errorf("stdout = %q", out.String())
 	}
-	if !strings.Contains(errOut.String(), "$ echo hi") {
+	if !strings.Contains(errOut.String(), `⚙ echo {"command":"echo hi"}`) {
 		t.Errorf("stderr = %q", errOut.String())
 	}
 }

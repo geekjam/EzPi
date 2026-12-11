@@ -5,6 +5,7 @@ package headless
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -43,14 +44,14 @@ func Print(ctx context.Context, ag *agent.Agent, prompt string, out, errOut io.W
 			if event.Tool == nil {
 				return
 			}
-			fmt.Fprintf(errOut, "$ %s", commandOf(event.Tool))
-			if timeout, ok := event.Tool.Args["timeout_s"]; ok {
-				fmt.Fprintf(errOut, " (timeout %vs)", timeout)
-			}
-			fmt.Fprintln(errOut)
+			fmt.Fprintln(errOut, toolLine(event.Tool))
 		case agent.EventToolEnd:
 			if event.Tool != nil && event.Tool.IsError {
-				fmt.Fprintf(errOut, "  [command failed: exit %d]\n", event.Tool.ExitCode)
+				if event.Tool.ExitCode != 0 {
+					fmt.Fprintf(errOut, "  [command failed: exit %d]\n", event.Tool.ExitCode)
+				} else {
+					fmt.Fprintln(errOut, "  [tool failed]")
+				}
 			}
 		case agent.EventRetry:
 			// Partial text from the failed attempt is discarded, matching the
@@ -84,9 +85,38 @@ func Print(ctx context.Context, ag *agent.Agent, prompt string, out, errOut io.W
 	return nil
 }
 
+// toolLine renders one started tool for the -p process log: bash keeps the `$`
+// prompt, MCP tools use the same `⚙ name {args}` shape as the TUI
+// (Standards.md §9.1, §10).
+func toolLine(tool *agent.ToolEvent) string {
+	if tool.Name != "" && tool.Name != "bash" {
+		if args := compactArgs(tool.Args); args != "" {
+			return "⚙ " + tool.Name + " " + args
+		}
+		return "⚙ " + tool.Name
+	}
+	line := "$ " + commandOf(tool)
+	if timeout, ok := tool.Args["timeout_s"]; ok {
+		line += fmt.Sprintf(" (timeout %vs)", timeout)
+	}
+	return line
+}
+
 func commandOf(tool *agent.ToolEvent) string {
 	if command, ok := tool.Args["command"].(string); ok && command != "" {
 		return command
 	}
 	return tool.Name
+}
+
+// compactArgs renders non-bash tool arguments as compact JSON.
+func compactArgs(args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(args)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }

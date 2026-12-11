@@ -166,6 +166,7 @@ func TestToolRailAlignment(t *testing.T) {
 		{name: "failing", call: ToolCall{Command: "false", Output: "boom", IsError: true, ExitCode: 1}},
 		{name: "pending", call: ToolCall{Command: "sleep 1"}},
 		{name: "detached", call: ToolCall{Command: "serve", Detached: true, LogPath: "/tmp/serve.log"}},
+		{name: "mcp", call: ToolCall{Name: "zword_decompile", Args: `{"address":"0x401000","depth":2}`, Output: "ok"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -266,11 +267,64 @@ func TestFormatDuration(t *testing.T) {
 }
 
 func TestWorkedFor(t *testing.T) {
-	line := WorkedFor(nil, 2*time.Minute+10*time.Second, 3, "")
-	if line != "Worked for 2m 10s · 3 commands" {
-		t.Errorf("line = %q", line)
+	cases := []struct {
+		name      string
+		duration  time.Duration
+		commands  int
+		toolCalls int
+		want      string
+	}{
+		{"commands", 2*time.Minute + 10*time.Second, 3, 0, "Worked for 2m 10s · 3 commands"},
+		{"one command", time.Second, 1, 0, "Worked for 1.0s · 1 command"},
+		{"tool calls", time.Second, 0, 2, "Worked for 1.0s · 2 tool calls"},
+		{"one tool call", time.Second, 0, 1, "Worked for 1.0s · 1 tool call"},
+		{"mixed", time.Second, 1, 2, "Worked for 1.0s · 1 command · 2 tool calls"},
+		{"empty", 0, 0, 0, ""},
 	}
-	if line := WorkedFor(nil, time.Second, 1, ""); line != "Worked for 1.0s · 1 command" {
-		t.Errorf("singular = %q", line)
+	for _, test := range cases {
+		if got := WorkedFor(nil, test.duration, test.commands, test.toolCalls, ""); got != test.want {
+			t.Errorf("%s: got %q; want %q", test.name, got, test.want)
+		}
+	}
+}
+
+func TestToolMCPHeader(t *testing.T) {
+	call := ToolCall{
+		Name:     "fake_echo",
+		Args:     `{"text":"hi"}`,
+		Output:   "echo: hi",
+		Duration: 100 * time.Millisecond,
+	}
+	view := ansi.Strip(Tool(nil, call, 60, false, "ctrl+o"))
+	first := strings.Split(view, "\n")[0]
+	if !strings.HasPrefix(first, "│ ⚙ fake_echo ") {
+		t.Errorf("MCP header = %q", first)
+	}
+	if !strings.Contains(first, `{"text":"hi"}`) {
+		t.Errorf("MCP header lost the arguments: %q", first)
+	}
+	if strings.Contains(view, "$ ") {
+		t.Errorf("MCP header must not use the bash prompt: %q", view)
+	}
+	if !strings.Contains(view, "└ 0.1s") {
+		t.Errorf("MCP status line = %q", view)
+	}
+}
+
+func TestToolMCPErrorStatus(t *testing.T) {
+	view := ansi.Strip(Tool(nil, ToolCall{Name: "fake_fail", Output: "boom", IsError: true}, 60, false, "ctrl+o"))
+	if !strings.Contains(view, "└ error") {
+		t.Errorf("MCP failure should close with error: %q", view)
+	}
+	if strings.Contains(view, "exit 0") {
+		t.Errorf("MCP failure must not claim exit 0: %q", view)
+	}
+}
+
+func TestToolMCPEmptyArgs(t *testing.T) {
+	view := ansi.Strip(Tool(nil, ToolCall{Name: "fake_ping"}, 60, false, "ctrl+o"))
+	first := strings.Split(view, "\n")[0]
+	if first != "│ ⚙ fake_ping" {
+		t.Errorf("empty arguments should leave just the name: %q", first)
 	}
 }

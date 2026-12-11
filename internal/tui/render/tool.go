@@ -10,7 +10,11 @@ import (
 
 // ToolCall is the data the transcript keeps for one tool invocation.
 type ToolCall struct {
-	Command  string
+	// Name is the tool name; empty or "bash" renders the shell header.
+	Name    string
+	Command string
+	// Args is the compact JSON arguments of a non-bash tool.
+	Args     string
 	Timeout  string
 	Output   string
 	ExitCode int
@@ -20,34 +24,32 @@ type ToolCall struct {
 	Duration time.Duration
 }
 
-// Tool renders a bash tool call as a railed block: a `$ command` header, then
-// the output folded to its tail, then a closing `└` line with the status. The
-// rail and indent carry the nesting, so no background fill is needed; failed
-// calls stay expanded so the error is visible without pressing ctrl+o
-// (README.md §4, Standards.md §9.1).
+// Tool renders a tool call as a railed block: bash keeps the `$ command`
+// header, MCP tools use `⚙ name {args}` in the accent color, then the output
+// folds to its tail, then a closing `└` line with the status. The rail and
+// indent carry the nesting, so no background fill is needed; failed calls stay
+// expanded so the error is visible without pressing ctrl+o (README.md §4,
+// Standards.md §9.1).
 func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand string) string {
 	headWidth := max(width-2, 12)
 	bodyWidth := max(width-4, 8)
 
-	command := "$ " + call.Command
-	if call.Timeout != "" {
-		command += " (timeout " + call.Timeout + ")"
-	}
+	head, headRole := toolHead(call)
 	var out strings.Builder
 	if expanded {
 		// The expanded header keeps the whole command; continuation lines stay
 		// indented under the rail.
-		header := wrapText(command, headWidth)
+		header := wrapText(head, headWidth)
 		lines := make([]string, 0, len(header))
 		for i, line := range header {
 			if i > 0 {
 				line = blockIndent + line
 			}
-			lines = append(lines, rail(theme, fg(theme, "toolTitle", line)))
+			lines = append(lines, rail(theme, fg(theme, headRole, line)))
 		}
 		out.WriteString(strings.Join(lines, "\n"))
 	} else {
-		out.WriteString(rail(theme, fg(theme, "toolTitle", truncateWidth(command, headWidth))))
+		out.WriteString(rail(theme, fg(theme, headRole, truncateWidth(head, headWidth))))
 	}
 	if call.Detached {
 		line := "(detached)"
@@ -104,13 +106,34 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 
 func toolStatus(call ToolCall) string {
 	parts := make([]string, 0, 2)
-	if call.IsError || call.ExitCode != 0 {
+	switch {
+	case call.ExitCode != 0:
 		parts = append(parts, fmt.Sprintf("exit %d", call.ExitCode))
+	case call.IsError:
+		parts = append(parts, "error")
 	}
 	if call.Duration > 0 {
 		parts = append(parts, FormatDuration(call.Duration))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// toolHead returns the header text and the theme role it is drawn with.
+// bash keeps the `$` prompt; MCP tools use a gear plus compact arguments so
+// the two kinds of call never look alike (Standards.md §9.1).
+func toolHead(call ToolCall) (string, string) {
+	if call.Name != "" && call.Name != "bash" {
+		head := "⚙ " + call.Name
+		if call.Args != "" && call.Args != "{}" {
+			head += " " + call.Args
+		}
+		return head, "accent"
+	}
+	head := "$ " + call.Command
+	if call.Timeout != "" {
+		head += " (timeout " + call.Timeout + ")"
+	}
+	return head, "toolTitle"
 }
 
 func outputLines(output string, width int) []string {
@@ -134,22 +157,30 @@ func outputLines(output string, width int) []string {
 // WorkedFor renders the end-of-turn summary line:
 //
 //	Worked for 2m 10s · 3 commands
-func WorkedFor(theme Colors, duration time.Duration, commands int, keyExpand string) string {
-	if duration <= 0 && commands == 0 {
+//	Worked for 1.2s · 2 tool calls
+//	Worked for 4.0s · 1 command · 2 tool calls
+func WorkedFor(theme Colors, duration time.Duration, commands, toolCalls int, keyExpand string) string {
+	if duration <= 0 && commands == 0 && toolCalls == 0 {
 		return ""
 	}
 	text := "Worked for " + FormatDuration(duration)
 	if commands > 0 {
-		label := "commands"
-		if commands == 1 {
-			label = "command"
-		}
-		text += fmt.Sprintf(" · %d %s", commands, label)
+		text += " · " + countLabel(commands, "command")
+	}
+	if toolCalls > 0 {
+		text += " · " + countLabel(toolCalls, "tool call")
 	}
 	if hint := keyExpand; hint != "" {
 		text += " (" + hint + " for details)"
 	}
 	return fg(theme, "muted", text)
+}
+
+func countLabel(n int, singular string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, singular)
+	}
+	return fmt.Sprintf("%d %ss", n, singular)
 }
 
 // FormatDuration shortens durations the way pi prints them (0.3s, 12s, 2m 10s).

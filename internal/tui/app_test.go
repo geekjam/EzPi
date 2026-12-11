@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/cnjam/ezpi/internal/agent"
+	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/tui/render"
 )
 
@@ -580,5 +581,56 @@ func TestDragInFoldableStillCopies(t *testing.T) {
 	}
 	if host.copied == "" {
 		t.Error("a drag inside a foldable block must copy the selected text")
+	}
+}
+
+func TestApplyEventToolStartMCP(t *testing.T) {
+	app := newTestApp()
+	call := agent.ToolEvent{Name: "fake_echo", Args: map[string]any{"text": "hi", "n": 2}}
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: &call, Activity: agent.ActivityForTool(call)})
+	entry := app.transcript.Entry(app.transcript.Len() - 1)
+	if entry == nil || entry.Kind != EntryTool {
+		t.Fatalf("entry = %+v", entry)
+	}
+	if entry.Tool.Name != "fake_echo" {
+		t.Errorf("name = %q", entry.Tool.Name)
+	}
+	if entry.Tool.Args != `{"n":2,"text":"hi"}` {
+		t.Errorf("args = %q", entry.Tool.Args)
+	}
+	if entry.Tool.Command != "" {
+		t.Errorf("MCP tool must not carry a bash command: %q", entry.Tool.Command)
+	}
+	if got := app.spinner.Message(); got != "fake_echo" {
+		t.Errorf("activity = %q", got)
+	}
+}
+
+func TestHistoryEntriesMCPTool(t *testing.T) {
+	assistant := pi.NewAssistantMessage(pi.NewToolCallBlock("call_1", "fake_echo", map[string]any{"text": "hi"}))
+	result := pi.NewToolResultMessage("call_1", "fake_echo", "echo: hi", false)
+	entries := historyEntries([]pi.Message{assistant, result})
+	if len(entries) != 1 || entries[0].Kind != EntryTool {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if entries[0].Tool.Name != "fake_echo" || entries[0].Tool.Args != `{"text":"hi"}` {
+		t.Errorf("tool = %+v", entries[0].Tool)
+	}
+	if entries[0].Tool.Output != "echo: hi" {
+		t.Errorf("output = %q", entries[0].Tool.Output)
+	}
+}
+
+func TestToolCountsForSummary(t *testing.T) {
+	app := newTestApp()
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: &agent.ToolEvent{
+		Name: "bash", Args: map[string]any{"command": "ls"},
+	}})
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: &agent.ToolEvent{
+		Name: "fake_echo", Args: map[string]any{"text": "hi"},
+	}})
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: &agent.ToolEvent{Name: "fake_fail"}})
+	if app.bashCalls != 1 || app.toolCalls != 2 {
+		t.Errorf("counts = %d bash, %d tools; want 1, 2", app.bashCalls, app.toolCalls)
 	}
 }

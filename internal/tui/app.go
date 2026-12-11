@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -130,7 +131,8 @@ type App struct {
 	running bool
 
 	runStart      time.Time
-	commandCount  int
+	bashCalls     int
+	toolCalls     int
 	spinner       *render.Spinner
 	lastAssistant string
 
@@ -1157,7 +1159,8 @@ func (a *App) startRun(prompt string, addUser bool) tea.Cmd {
 	a.transcript.ScrollToBottom()
 	a.running = true
 	a.runStart = a.now()
-	a.commandCount = 0
+	a.bashCalls = 0
+	a.toolCalls = 0
 	a.spinner.SetMessage(agent.ActivityWorking)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
@@ -1205,8 +1208,8 @@ func (a *App) finishRun(err error) {
 	}
 	if !a.runStart.IsZero() {
 		duration := a.now().Sub(a.runStart)
-		if a.commandCount > 0 || duration > time.Second {
-			a.transcript.Add(&Entry{Kind: EntryNote, Text: render.WorkedFor(a.theme, duration, a.commandCount, "")})
+		if a.bashCalls > 0 || a.toolCalls > 0 || duration > time.Second {
+			a.transcript.Add(&Entry{Kind: EntryNote, Text: render.WorkedFor(a.theme, duration, a.bashCalls, a.toolCalls, "")})
 		}
 	}
 	a.refreshStatus()
@@ -1224,14 +1227,17 @@ func (a *App) applyEvent(event agent.Event) {
 		a.transcript.AppendText(EntryThinking, event.Delta)
 	case agent.EventToolStart:
 		call := render.ToolCall{}
+		name := ""
 		if event.Tool != nil {
-			call.Command = stringArg(event.Tool.Args, "command")
-			if timeout := numberArg(event.Tool.Args, "timeout_s"); timeout > 0 {
-				call.Timeout = fmt.Sprintf("%ds", int(timeout))
-			}
+			name = event.Tool.Name
+			call = toolCallFromEvent(event.Tool)
 		}
 		a.transcript.Add(&Entry{Kind: EntryTool, Tool: call})
-		a.commandCount++
+		if name == "" || name == "bash" {
+			a.bashCalls++
+		} else {
+			a.toolCalls++
+		}
 	case agent.EventToolEnd:
 		if event.Tool == nil {
 			break
@@ -1240,18 +1246,13 @@ func (a *App) applyEvent(event agent.Event) {
 		if index < 0 {
 			break
 		}
-		call := render.ToolCall{
-			Command:  stringArg(event.Tool.Args, "command"),
-			Output:   event.Tool.Result,
-			ExitCode: event.Tool.ExitCode,
-			IsError:  event.Tool.IsError,
-			Detached: event.Tool.Detached,
-			LogPath:  event.Tool.LogPath,
-			Duration: event.Tool.Duration,
-		}
-		if timeout := numberArg(event.Tool.Args, "timeout_s"); timeout > 0 {
-			call.Timeout = fmt.Sprintf("%ds", int(timeout))
-		}
+		call := toolCallFromEvent(event.Tool)
+		call.Output = event.Tool.Result
+		call.ExitCode = event.Tool.ExitCode
+		call.IsError = event.Tool.IsError
+		call.Detached = event.Tool.Detached
+		call.LogPath = event.Tool.LogPath
+		call.Duration = event.Tool.Duration
 		a.transcript.UpdateTool(index, call)
 	case agent.EventUsage:
 		a.refreshStatus()
@@ -1305,6 +1306,34 @@ func stringArg(args map[string]any, key string) string {
 		return value
 	}
 	return ""
+}
+
+// toolCallFromEvent maps a tool event onto the transcript's tool block. bash
+// keeps the command/timeout fields; MCP tools carry their compact JSON
+// arguments so the block header can name the tool and what it was asked to do.
+func toolCallFromEvent(tool *agent.ToolEvent) render.ToolCall {
+	call := render.ToolCall{Name: tool.Name}
+	if tool.Name == "" || tool.Name == "bash" {
+		call.Command = stringArg(tool.Args, "command")
+		if timeout := numberArg(tool.Args, "timeout_s"); timeout > 0 {
+			call.Timeout = fmt.Sprintf("%ds", int(timeout))
+		}
+		return call
+	}
+	call.Args = compactArgs(tool.Args)
+	return call
+}
+
+// compactArgs renders non-bash tool arguments as compact JSON.
+func compactArgs(args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(args)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 func numberArg(args map[string]any, key string) float64 {
@@ -1654,7 +1683,12 @@ func historyEntries(history []pi.Message) []*Entry {
 						entries = append(entries, &Entry{Kind: EntryThinking, Text: block.Thinking})
 					}
 				case pi.BlockToolCall:
-					call := render.ToolCall{Command: stringArg(block.Arguments, "command")}
+					call := render.ToolCall{Name: block.Name}
+					if block.Name == "" || block.Name == "bash" {
+						call.Command = stringArg(block.Arguments, "command")
+					} else {
+						call.Args = compactArgs(block.Arguments)
+					}
 					toolIndex[block.ID] = len(entries)
 					entries = append(entries, &Entry{Kind: EntryTool, Tool: call})
 				}
