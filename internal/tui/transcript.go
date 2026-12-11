@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/cnjam/ezpi/internal/tui/render"
 )
@@ -465,10 +466,87 @@ func (t *Transcript) renderEntry(index int, entry *Entry) []string {
 	case EntryHeader:
 		text = entry.Text
 	}
-	lines := wrapLines(text, width)
+	var lines []string
+	if entry.Kind == EntryHeader {
+		lines = wrapHeader(text, width)
+	} else {
+		lines = wrapLines(text, width)
+	}
 	entry.cacheKey = key
 	entry.cache = lines
 	return lines
+}
+
+// wrapHeader wraps startup header lines while keeping their leading
+// indentation on continuation lines, so a joined resource list stays aligned
+// under its [Section] label.
+func wrapHeader(text string, width int) []string {
+	text = strings.TrimRight(text, "\n")
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	if width <= 0 {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if lipgloss.Width(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
+		if lipgloss.Width(indent) >= width {
+			indent = ""
+		}
+		out = append(out, wrapWords(strings.TrimSpace(line), width-lipgloss.Width(indent), indent)...)
+	}
+	return out
+}
+
+// wrapWords greedily wraps text to width, prefixing every line with indent and
+// hard-breaking words that are wider than the available space.
+func wrapWords(text string, width int, indent string) []string {
+	if width < 1 {
+		width = 1
+	}
+	var (
+		out       []string
+		line      strings.Builder
+		lineWidth int
+	)
+	flush := func() {
+		if line.Len() > 0 {
+			out = append(out, indent+line.String())
+			line.Reset()
+			lineWidth = 0
+		}
+	}
+	for _, word := range strings.Fields(text) {
+		wordWidth := lipgloss.Width(word)
+		if wordWidth > width {
+			for _, r := range word {
+				rw := runewidth.RuneWidth(r)
+				if lineWidth > 0 && lineWidth+rw > width {
+					flush()
+				}
+				line.WriteRune(r)
+				lineWidth += rw
+			}
+			continue
+		}
+		if lineWidth > 0 && lineWidth+1+wordWidth > width {
+			flush()
+		}
+		if lineWidth > 0 {
+			line.WriteByte(' ')
+			lineWidth++
+		}
+		line.WriteString(word)
+		lineWidth += wordWidth
+	}
+	flush()
+	return out
 }
 
 func wrapLines(text string, width int) []string {

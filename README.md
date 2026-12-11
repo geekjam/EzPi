@@ -59,8 +59,7 @@ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o m
 Press ctrl+o to show full startup help and loaded resources.
 
 [Context]
-  ~/.pi/agent/AGENTS.md
-  AGENTS.md
+  AGENTS.md, ~/.pi/agent/AGENTS.md
 [Skills]
   ezdoc, ezplan, vision-tools
 [Prompts]
@@ -92,6 +91,7 @@ E:\MyWork\textkit
 
 - 状态行左侧：输入 token、输出 token、缓存读取、上下文占用百分比、累计费用。
 - 状态行右侧：`(provider) model • thinking`。
+- 资源清单每节两行：`[Name]` 标签行 + 2 空格缩进的逗号分隔值行；超宽时按终端宽度折行，续行保持 2 空格悬挂缩进。
 - 对话区不用底色区分块：tool / thinking 走左侧导轨（`│`，收口 `└`）加 2 列缩进，thinking 用 `◇`，轮末摘要用 `·`；块间按类型插 1 行空行（连续命令、流式追加不空）。tool 头用主题 `border` 蓝，折叠时截断 `…`，`ctrl+o` 展开后显示完整命令。
 - 工具调用默认折叠；`ctrl+o` 展开全部输出；失败的调用自动展开尾部。
 - 折叠块（tool / thinking）可用鼠标左键单击展开 / 收起；块内拖拽仍可划选复制，双击选词让位于折叠（严格对齐 pi 的 MouseRegion）；从行首开始的选区复制时会剥掉 `│`/`└`/`·`/`◇` 等块装饰。

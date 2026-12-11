@@ -329,6 +329,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 
 - 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
 - 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
+- 资源清单每节横向排列：`[Name]` 标签行 + 2 空格缩进的 `, ` 分隔值行；超宽时按宽度折行，续行保持 2 空格悬挂缩进（`transcript.wrapHeader`）。
 - 块辨识不靠底色：tool 与 thinking 用 `│ ` 导轨、收口 `└ `、正文缩进 2；thinking 头 `◇ Thinking`，note 前缀 `· `，rail 统一 `borderMuted`；tool 头用 `toolTitle`（主题取 `border` 蓝），折叠时按头宽截断 `…`，展开时按内宽折行、续行缩进 2；`dim` 必须比 `muted` 暗一档。
 - 块间距由 `transcript.go` 的 `gapMatrix` 决定：同类块（连续命令、流式追加）不空行，换类块前插 1 行；上一行已空则不重复插，末尾空行 trim。
 - 鼠标划选复制时，从行首开始的选区剥掉块装饰（`│ ` 及其后 2 空格缩进、`└ `、`· `、`◇ `）；行中开始的选区不变。

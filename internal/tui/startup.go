@@ -56,6 +56,8 @@ func (o StartupOptions) Header() []string {
 	return lines
 }
 
+// section renders a resource list as a label line plus one indented line of
+// comma-separated values, so long lists stay horizontal instead of stacking.
 func section(name string, values []string, prefix string) []string {
 	values = compact(values)
 	if len(values) == 0 {
@@ -63,11 +65,10 @@ func section(name string, values []string, prefix string) []string {
 	}
 	sorted := append([]string(nil), values...)
 	sort.Strings(sorted)
-	lines := []string{"[" + name + "]"}
-	for _, value := range sorted {
-		lines = append(lines, "  "+prefix+value)
+	for i, value := range sorted {
+		sorted[i] = prefix + value
 	}
-	return lines
+	return []string{"[" + name + "]", "  " + strings.Join(sorted, ", ")}
 }
 
 func compact(values []string) []string {
