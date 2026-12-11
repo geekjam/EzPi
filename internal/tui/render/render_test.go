@@ -9,24 +9,73 @@ import (
 )
 
 func TestSpinnerDeterministic(t *testing.T) {
-	spinner := NewSpinner([]string{"Pondering", "Noodling"})
-	if spinner.Word() != "Pondering" || spinner.Frame() != "✳" {
-		t.Fatalf("initial = %q %q", spinner.Word(), spinner.Frame())
+	spinner := NewSpinner("")
+	if spinner.Message() != DefaultActivity || spinner.Frame() != "✳" {
+		t.Fatalf("initial = %q %q", spinner.Message(), spinner.Frame())
 	}
+	spinner.SetMessage("Thinking")
 	spinner.Advance()
-	if spinner.Word() != "Noodling" || spinner.Frame() != "✢" {
-		t.Fatalf("after one tick = %q %q", spinner.Word(), spinner.Frame())
+	if spinner.Message() != "Thinking" || spinner.Frame() != "✢" {
+		t.Fatalf("after one tick = %q %q", spinner.Message(), spinner.Frame())
 	}
-	spinner.Advance()
-	if spinner.Word() != "Pondering" || spinner.Frame() != "✶" {
-		t.Fatalf("words and frames must wrap, got %q %q", spinner.Word(), spinner.Frame())
+	spinner.SetMessage("")
+	if spinner.Message() != DefaultActivity {
+		t.Fatalf("an empty message must fall back to the default, got %q", spinner.Message())
 	}
-	line := spinner.Line(nil, 40, 1500*time.Millisecond)
-	if !strings.Contains(line, "Pondering...") || !strings.Contains(line, "(1.5s)") {
+	for range len(workingFrames) {
+		spinner.Advance()
+	}
+	if spinner.Frame() != "✢" {
+		t.Fatalf("frames must wrap, got %q", spinner.Frame())
+	}
+
+	spinner = NewSpinner("Running go test ./...")
+	line := spinner.Line(nil, 60, 1500*time.Millisecond)
+	if !strings.Contains(line, "Running go test ./...") || !strings.Contains(line, "(1s)") {
 		t.Errorf("line = %q", line)
 	}
-	if width := lipgloss.Width(line); width != 40 {
-		t.Errorf("line width = %d; want 40: %q", width, line)
+	if strings.Contains(line, "1.5s") {
+		t.Errorf("the working line must use whole seconds: %q", line)
+	}
+	if !strings.Contains(line, "✳  Running") {
+		t.Errorf("the star must be followed by two spaces: %q", line)
+	}
+	if width := lipgloss.Width(line); width != 60 {
+		t.Errorf("line width = %d; want 60: %q", width, line)
+	}
+	narrow := spinner.Line(nil, 30, 1500*time.Millisecond)
+	if !strings.Contains(narrow, "Running go test") || strings.Contains(narrow, "─") {
+		t.Errorf("a narrow terminal must drop the dashes: %q", narrow)
+	}
+}
+
+func TestTruncateActivity(t *testing.T) {
+	if got := TruncateActivity("Running ls"); got != "Running ls" {
+		t.Errorf("short message = %q", got)
+	}
+	got := TruncateActivity(strings.Repeat("x", 60))
+	if lipgloss.Width(got) != maxActivityWidth {
+		t.Errorf("width = %d; want %d: %q", lipgloss.Width(got), maxActivityWidth, got)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Errorf("truncated message must end with an ellipsis: %q", got)
+	}
+}
+
+func TestFormatElapsed(t *testing.T) {
+	tests := map[time.Duration]string{
+		0:                                     "0s",
+		9 * time.Second:                       "9s",
+		59*time.Second + 900*time.Millisecond: "59s",
+		65 * time.Second:                      "1m 05s",
+		2 * time.Minute:                       "2m",
+		3*time.Hour + 2*time.Minute:           "3h 02m",
+		time.Hour:                             "1h",
+	}
+	for duration, want := range tests {
+		if got := FormatElapsed(duration); got != want {
+			t.Errorf("FormatElapsed(%v) = %q; want %q", duration, got, want)
+		}
 	}
 }
 

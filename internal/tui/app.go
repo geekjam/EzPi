@@ -218,9 +218,8 @@ type pathDoneMsg struct{ err error }
 type copyDoneMsg struct{ err error }
 
 const (
-	statusLines     = 2 // cwd + metrics
-	maxCompletions  = 5
-	spinnerInterval = 120 * time.Millisecond
+	statusLines    = 2 // cwd + metrics
+	maxCompletions = 5
 )
 
 // New builds the interactive model.
@@ -246,7 +245,7 @@ func New(opts Options) *App {
 		now:        now,
 		transcript: NewTranscript(theme),
 		editor:     NewEditor(),
-		spinner:    render.NewSpinner(nil),
+		spinner:    render.NewSpinner(agent.ActivityWorking),
 		showStatus: true,
 	}
 	app.transcript.SetKeyExpand(keys.Key(keymap.ActionToolsExpand))
@@ -1031,6 +1030,7 @@ func (a *App) startRun(prompt string, addUser bool) tea.Cmd {
 	a.running = true
 	a.runStart = a.now()
 	a.commandCount = 0
+	a.spinner.SetMessage(agent.ActivityWorking)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	events := make(chan runMsg, 1024)
@@ -1063,7 +1063,7 @@ func waitForRunMsg(events chan runMsg) tea.Cmd {
 }
 
 func tickSpinner() tea.Cmd {
-	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
+	return tea.Tick(render.FrameInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
 }
 
 func (a *App) finishRun(err error) {
@@ -1086,6 +1086,9 @@ func (a *App) finishRun(err error) {
 }
 
 func (a *App) applyEvent(event agent.Event) {
+	if event.Activity != "" {
+		a.spinner.SetMessage(event.Activity)
+	}
 	switch event.Type {
 	case agent.EventText:
 		a.transcript.AppendText(EntryAssistant, event.Delta)

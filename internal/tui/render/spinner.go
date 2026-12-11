@@ -4,87 +4,114 @@ import (
 	"strings"
 	"time"
 
-	bubblespinner "charm.land/bubbles/v2/spinner"
 	"charm.land/lipgloss/v2"
 )
 
-// DefaultGerunds is the built-in spinner word list, in the spirit of pi's
-// working line ("─── ✳ Pondering... ───").
-var DefaultGerunds = []string{
-	"Pondering", "Noodling", "Percolating", "Mulling", "Cogitating",
-	"Ruminating", "Simmering", "Brewing", "Tinkering", "Puttering",
-	"Riffing", "Scheming", "Hatching", "Conjuring", "Spelunking",
-	"Divining", "Sussing", "Untangling", "Wrangling", "Finagling",
-	"Massaging", "Sculpting", "Whittling", "Forging", "Drafting",
-	"Sketching", "Composing", "Curating", "Aligning", "Calibrating",
-	"Tuning", "Polishing", "Honing", "Sharpening", "Refining",
-}
+// FrameInterval is how fast the working line's star animates. It is the only
+// cadence source for that line: the TUI ticks at this rate, while the message
+// changes only when the run reports a new activity (Standards.md §9.2).
+const FrameInterval = 125 * time.Millisecond
 
-// workingFrames animates the star on the working line. It is a bubbles
-// spinner so the cadence matches the rest of the Charm stack.
-var workingFrames = bubblespinner.Spinner{
-	Frames: []string{"✳", "✢", "✶", "✻", "✽"},
-	FPS:    time.Second / 8,
-}
+// DefaultActivity is the phrase the working line shows until the run reports
+// one. The TUI passes agent.ActivityWorking; this value is the fallback for
+// callers that do not.
+const DefaultActivity = "Working"
 
-// Spinner rotates a gerund and formats the working line. The word list is
-// injectable so tests get a deterministic sequence (Standards.md §9.2).
+// maxActivityWidth bounds the activity phrase so a long command cannot push the
+// dashes and the elapsed time around; longer phrases are cut with "…".
+const maxActivityWidth = 44
+
+// workingFrames animates the star on the working line. Only the frame moves on
+// a timer, in the spirit of pi's loader.
+var workingFrames = []string{"✳", "✢", "✶", "✻", "✽"}
+
+// Spinner formats the working line and animates its star. The activity phrase
+// is set from agent events, so the text stays put while the star turns
+// ("─── ✳  Running go test ./... ─────── (12s)").
 type Spinner struct {
-	words []string
-	index int
-	icon  bubblespinner.Spinner
+	defaultMessage string
+	message        string
+	frame          int
 }
 
-// NewSpinner returns a spinner over the given words. An empty list selects
-// DefaultGerunds.
-func NewSpinner(words []string) *Spinner {
-	if len(words) == 0 {
-		words = DefaultGerunds
+// NewSpinner returns a spinner whose phrase starts as defaultMessage. An empty
+// default selects DefaultActivity.
+func NewSpinner(defaultMessage string) *Spinner {
+	if defaultMessage == "" {
+		defaultMessage = DefaultActivity
 	}
-	return &Spinner{words: append([]string(nil), words...), icon: workingFrames}
+	return &Spinner{defaultMessage: defaultMessage, message: defaultMessage}
 }
 
-// Advance moves to the next gerund.
+// SetMessage replaces the activity phrase. An empty message falls back to the
+// default; repeating the current phrase is a no-op.
+func (s *Spinner) SetMessage(message string) {
+	if message == "" {
+		message = s.defaultMessage
+	}
+	if message == s.message {
+		return
+	}
+	s.message = message
+}
+
+// Message returns the current activity phrase.
+func (s *Spinner) Message() string {
+	if s.message == "" {
+		return s.defaultMessage
+	}
+	return s.message
+}
+
+// Advance moves to the next star frame. The phrase is untouched.
 func (s *Spinner) Advance() {
-	s.index++
-}
-
-// Word returns the current gerund.
-func (s *Spinner) Word() string {
-	if len(s.words) == 0 {
-		return "Working"
-	}
-	return s.words[s.index%len(s.words)]
+	s.frame++
 }
 
 // Frame returns the current star frame.
 func (s *Spinner) Frame() string {
-	if len(s.icon.Frames) == 0 {
+	if len(workingFrames) == 0 {
 		return "✳"
 	}
-	return s.icon.Frames[s.index%len(s.icon.Frames)]
+	return workingFrames[s.frame%len(workingFrames)]
 }
 
 // Line formats one full-width working line:
 //
-//	─── ✳ Pondering... ─────────────── (1.2s)
+//	─── ✳  Running go test ./... ──────────────── (12s)
+//
+// The star is followed by two spaces so the frame does not crowd the phrase.
 func (s *Spinner) Line(theme Colors, width int, elapsed time.Duration) string {
 	if width < 30 {
 		width = 30
 	}
-	label := "─ " + s.Frame() + " " + s.Word() + "... "
+	message := s.Message() + "..."
+	if lipgloss.Width(message) > maxActivityWidth {
+		// Truncate the phrase with its ellipsis so a cut command does not end
+		// in both "…" and "...".
+		message = TruncateActivity(message)
+	}
+	label := "─── " + s.Frame() + "  " + message + " "
 	suffix := " "
 	if elapsed > 0 {
-		suffix = " (" + FormatDuration(elapsed) + ") "
+		suffix = " (" + FormatElapsed(elapsed) + ") "
 	}
 	remaining := width - lipgloss.Width(label) - lipgloss.Width(suffix)
 	if remaining < 3 {
-		return fg(theme, "borderMuted", s.Frame()+" "+s.Word()+"...")
+		return fg(theme, "borderMuted", s.Frame()+"  "+message)
 	}
 	return fg(theme, "borderMuted", label+strings.Repeat("─", remaining)+suffix)
 }
 
-// TurnSummary is the collapsed end-of-turn line ("Worked for 2m 10s · 3 commands").
-func (s *Spinner) TurnSummary(theme Colors, duration time.Duration, commands int) string {
-	return WorkedFor(theme, duration, commands, "")
+// TruncateActivity cuts an activity phrase to maxActivityWidth columns, adding
+// "…" when it does not fit.
+func TruncateActivity(message string) string {
+	if lipgloss.Width(message) <= maxActivityWidth {
+		return message
+	}
+	runes := []rune(message)
+	for len(runes) > 0 && lipgloss.Width(string(runes))+1 > maxActivityWidth {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes) + "…"
 }

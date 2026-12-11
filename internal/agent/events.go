@@ -95,10 +95,15 @@ type ResultEvent struct {
 
 // Event is one agent event. Only the fields relevant to Type are set.
 type Event struct {
-	Type        EventType
-	Session     *SessionInfo
-	Turn        int
-	Delta       string
+	Type    EventType
+	Session *SessionInfo
+	Turn    int
+	Delta   string
+	// Activity is a short phrase describing what the run is doing
+	// ("Thinking", "Running go test ./..."). The TUI shows it on the working
+	// line; an empty value means "keep the current phrase". Headless output
+	// ignores it. See activity.go.
+	Activity    string
 	Tool        *ToolEvent
 	Retry       *RetryEvent
 	Usage       *pi.Usage

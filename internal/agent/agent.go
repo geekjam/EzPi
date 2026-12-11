@@ -199,7 +199,7 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			return a.finish("error", summary, err)
 		}
 		a.turn++
-		a.emit(Event{Type: EventModelCall, Turn: a.turn})
+		a.emit(Event{Type: EventModelCall, Turn: a.turn, Activity: ActivityThinking})
 		assistant, retries, duration, err := a.runTurn(ctx)
 		a.recordJournal(&assistant, retries, duration, err)
 		if err != nil {

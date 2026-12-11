@@ -74,6 +74,7 @@ ezpi/
 │   │   ├── retry.go              # 退避、Retry-After、中断流重试
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
 │   │   ├── events.go             # 对外事件（TUI 与 --json 共用）
+│   │   ├── activity.go           # 工作行文案（活动短语、bash 命令单行化）
 │   │   └── queue.go              # steering / follow-up 消息队列
 │   ├── context/                  # 模型可编辑上下文
 │   │   ├── context.go            # context.json 读写、校验、规范化、备份
@@ -116,7 +117,7 @@ ezpi/
 │   │   │   ├── markdown.go       # glamour 渲染与代码块配色
 │   │   │   ├── tool.go           # $ 命令行、折叠提示、失败展开
 │   │   │   ├── thinking.go       # thinking 折叠块
-│   │   │   └── spinner.go        # ✳ 转圈词与耗时
+│   │   │   └── spinner.go        # ✳ 工作行：活动文案 + 星形动画 + 耗时
 │   │   └── picker/
 │   │       ├── picker.go         # 通用可过滤列表（边框面板、选中态）
 │   │       ├── model.go          # 模型选择器（含 thinking level）

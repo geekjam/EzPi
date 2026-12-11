@@ -235,21 +235,21 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 	estimated := meter.CountMessages(messages)
 	a.emit(Event{Type: EventCompactionStart, Compaction: &CompactionEvent{
 		Reason: reason, EstimatedTokens: estimated,
-	}})
+	}, Activity: ActivityCompacting})
 	start := a.now()
 	result, err := a.compactor.Compact(ctx, messages)
 	duration := a.now().Sub(start)
 	if err != nil {
 		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
 			Reason: reason, EstimatedTokens: estimated, Error: err.Error(),
-		}})
+		}, Activity: ActivityWorking})
 		a.recordCompactionJournal(nil, duration, err)
 		return err
 	}
 	if err := a.ctx.Replace(&ctxstore.Context{Version: ctxstore.Version, Messages: result.Messages}); err != nil {
 		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
 			Reason: reason, TokensBefore: result.TokensBefore, TokensAfter: result.TokensAfter, Error: err.Error(),
-		}})
+		}, Activity: ActivityWorking})
 		a.recordCompactionJournal(&result.Usage, duration, err)
 		return err
 	}
@@ -277,7 +277,7 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		Summary:      result.Summary,
 		Archive:      result.ArchivePath,
 		Usage:        &result.Usage,
-	}})
+	}, Activity: ActivityWorking})
 	return nil
 }
 

@@ -48,9 +48,8 @@ func (a *Agent) streamWithRetry(ctx context.Context, request provider.Request) (
 			return pi.Message{}, attempt, err
 		}
 		wait := policy.delay(attempt, retryAfter)
-		a.emit(Event{Type: EventRetry, Turn: a.turn, Retry: &RetryEvent{
-			Reason: reason, Status: status, WaitS: wait.Seconds(), Attempt: attempt + 1,
-		}})
+		retry := RetryEvent{Reason: reason, Status: status, WaitS: wait.Seconds(), Attempt: attempt + 1}
+		a.emit(Event{Type: EventRetry, Turn: a.turn, Retry: &retry, Activity: activityForRetry(retry)})
 		if err := sleepContext(ctx, wait); err != nil {
 			return pi.Message{}, attempt, err
 		}
@@ -82,7 +81,7 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEv
 				blocks = append(blocks, pi.NewTextBlock(event.Text))
 			}
 			if emitEvents {
-				a.emit(Event{Type: EventText, Turn: a.turn, Delta: event.Text})
+				a.emit(Event{Type: EventText, Turn: a.turn, Delta: event.Text, Activity: ActivityWriting})
 			}
 		case provider.EventThinking:
 			if event.Text != "" {
@@ -92,7 +91,7 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEv
 					blocks = append(blocks, pi.NewThinkingBlock(event.Text, ""))
 				}
 				if emitEvents {
-					a.emit(Event{Type: EventReasoning, Turn: a.turn, Delta: event.Text})
+					a.emit(Event{Type: EventReasoning, Turn: a.turn, Delta: event.Text, Activity: ActivityThinking})
 				}
 			}
 			if event.Signature != "" || event.ItemID != "" {
@@ -149,9 +148,8 @@ func (a *Agent) streamOnce(ctx context.Context, request provider.Request, emitEv
 }
 
 func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
-	a.emit(Event{Type: EventToolStart, Turn: a.turn, Tool: &ToolEvent{
-		Name: call.Name, Args: call.Arguments,
-	}})
+	started := ToolEvent{Name: call.Name, Args: call.Arguments}
+	a.emit(Event{Type: EventToolStart, Turn: a.turn, Tool: &started, Activity: ActivityForTool(started)})
 	start := a.now()
 	result, err := a.options.Tools.Call(ctx, call.Name, call.Arguments)
 	if err != nil {
@@ -168,7 +166,7 @@ func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
 		Name: call.Name, Args: call.Arguments, Result: result.Text,
 		ExitCode: result.ExitCode, IsError: result.IsError,
 		Detached: result.Detached, LogPath: result.LogPath, Duration: duration,
-	}})
+	}, Activity: ActivityWorking})
 	message := pi.NewToolResultMessage(call.ID, call.Name, result.Text, result.IsError)
 	message.Timestamp = a.now().UnixMilli()
 	return message

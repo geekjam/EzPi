@@ -330,6 +330,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 - 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
 - 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
+- 工作行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动，耗时按整秒刷新。
 - 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
 - `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
 
@@ -363,6 +364,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 - `--json`：stdout 每行一个事件对象；`schema` 固定为 `1`；首个事件 `session`，最后一个 `result`。
 - 事件字段只增不改；删除或改变含义必须升 `schema`。
 - 事件结构定义在 `internal/agent/events.go`，TUI 用同一份结构，禁止复制粘贴一份。
+- `Event.Activity` 只是 TUI 工作行的文案，不属于 `--json` 的 schema 字段（无头输出不写它）。
 - 无头模式不 import `internal/tui`（CI 用 `go list -deps` 检查）。
 
 ## 11. 日志与脱敏

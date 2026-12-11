@@ -78,7 +78,7 @@ $ ls -la && sed -n '1,80p' textkit.py (timeout 120s)
 .. (18 earlier lines, ctrl+o to expand)
 textkit.py: 62 lines
 
-─── ✳ Reading the module ─────────────────────────────────────────────
+─── ✳  Reading the module... ─────────────────────────────── (1m 12s)
 █
 
 E:\MyWork\textkit
@@ -88,7 +88,7 @@ E:\MyWork\textkit
 - 状态行左侧：输入 token、输出 token、缓存读取、上下文占用百分比、累计费用。
 - 状态行右侧：`(provider) model • thinking`。
 - 工具调用默认折叠；`ctrl+o` 展开全部输出；失败的调用自动展开尾部。
-- 工作中显示一行 `─── ✳ <动名词>... ───`（转圈词来自内置词表）。
+- 工作中显示一行 `─── ✳  <活动>... ─── (12s)`：活动文案由 agent 事件决定（`Thinking` / `Writing` / `Running <命令>` / `Summarizing context`，默认 `Working`），星形单独转动，耗时按整秒刷新。
 - 一轮结束后折叠成一行 `Worked for 2m 10s · 3 commands`。
 
 ### 4.1 键位（对齐 pi，按 `keybindings.json` 覆盖）

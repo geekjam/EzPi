@@ -141,3 +141,29 @@ func FormatDuration(d time.Duration) string {
 	}
 	return fmt.Sprintf("%dm %ds", minutes, seconds)
 }
+
+// FormatElapsed renders the working line's elapsed time in whole seconds, so
+// the text changes once a second instead of ten times (FormatDuration keeps one
+// decimal for tool durations).
+func FormatElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	minutes := int(d / time.Minute)
+	seconds := int((d % time.Minute) / time.Second)
+	if minutes < 60 {
+		if seconds == 0 {
+			return fmt.Sprintf("%dm", minutes)
+		}
+		return fmt.Sprintf("%dm %02ds", minutes, seconds)
+	}
+	hours := minutes / 60
+	minutes %= 60
+	if minutes == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh %02dm", hours, minutes)
+}
