@@ -213,16 +213,16 @@ func TestHasProjectResources(t *testing.T) {
 	if HasProjectResources(dir) {
 		t.Fatal("empty directory must not require trust")
 	}
-	if err := os.MkdirAll(filepath.Join(dir, ".pi"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".ezpi"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if HasProjectResources(dir) {
-		t.Fatal("a bare .pi directory must not require trust")
+		t.Fatal("a bare .ezpi directory must not require trust")
 	}
-	if err := os.MkdirAll(filepath.Join(dir, ".pi", "skills"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".ezpi", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".pi", "skills", "README.md"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".ezpi", "skills", "README.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if !HasProjectResources(dir) {

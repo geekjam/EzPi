@@ -89,8 +89,8 @@ Go 侧实现一个字符级扫描器，并覆盖这些用例：
 
 | 目标 | 顺序（先命中者生效） |
 |---|---|
-| agent 目录 | `--agent-dir` → `EZPI_AGENT_DIR` → `PI_CODING_AGENT_DIR` → `~/.pi/agent` |
-| session 目录 | `--session-dir` → `PI_CODING_AGENT_SESSION_DIR` → `settings.sessionDir`（相对路径按 cwd 解析） → `<agent-dir>/sessions` |
+| agent 目录 | `--agent-dir` → `EZPI_AGENT_DIR` → `PI_CODING_AGENT_DIR` → `~/.ezpi` |
+| session 目录 | `--session-dir` → `EZPI_SESSION_DIR` → `PI_CODING_AGENT_SESSION_DIR` → `settings.sessionDir`（相对路径按 cwd 解析） → `<agent-dir>/sessions` |
 | shell | `settings.shellPath` → Windows: `%ProgramFiles%\Git\bin\bash.exe`、`%ProgramFiles(x86)%\Git\bin\bash.exe`、`PATH` 上的 `bash.exe` → 其他平台：`PATH` 上的 `bash` |
 
 ### 3.3 写回规则
@@ -186,9 +186,9 @@ ezpi 写入的条目类型：
 
 | 资源 | 位置 | 规则 |
 |---|---|---|
-| 技能 | `<agent>/skills/**/SKILL.md`；受信任项目 `<repo>/.pi/skills/**` | 含 `SKILL.md` 的目录即技能根，不再下钻；`name`（缺省用目录名）与 `description` 来自 front-matter，缺描述跳过并警告；名称按 Agent Skills 规范校验（不合规仅警告，仍加载）；重名保留先发现者；`disable-model-invocation: true` 不进入 system 提示词，但仍可用 `/skill:名`。正文不预载。 |
-| 模板 | `<agent>/prompts/*.md`；受信任项目 `<repo>/.pi/prompts/*.md` | 只读一层；文件名即命令名；`description` 缺省取正文第一非空行（截 60 字符）；支持 `$1`、`$@`、`$ARGUMENTS`、`${1:-默认}`、`${@:-默认}`、`${@:N}`、`${@:N:L}`；参数按 shell 引号规则切分（引号只在参数开头生效，未闭合引号按字面保留）；替换结果不再递归展开。 |
-| 主题 | `<agent>/themes/*.json`；受信任项目 `<repo>/.pi/themes/*.json` | 顶层只允许 `$schema`、`name`、`appearance`、`vars`、`colors`、`export`；`name` 必填、不含 `/`、不得为 `system`；颜色只接受 `#rgb`/`#rrggbb`、`okhsl()`、`oklch()`、0–255 索引、`vars` 引用、空串（终端默认）；非法主题回退 dark 并警告。 |
+| 技能 | `<agent>/skills/**/SKILL.md`；受信任项目 `<repo>/.ezpi/skills/**` | 含 `SKILL.md` 的目录即技能根，不再下钻；`name`（缺省用目录名）与 `description` 来自 front-matter，缺描述跳过并警告；名称按 Agent Skills 规范校验（不合规仅警告，仍加载）；重名保留先发现者；`disable-model-invocation: true` 不进入 system 提示词，但仍可用 `/skill:名`。正文不预载。 |
+| 模板 | `<agent>/prompts/*.md`；受信任项目 `<repo>/.ezpi/prompts/*.md` | 只读一层；文件名即命令名；`description` 缺省取正文第一非空行（截 60 字符）；支持 `$1`、`$@`、`$ARGUMENTS`、`${1:-默认}`、`${@:-默认}`、`${@:N}`、`${@:N:L}`；参数按 shell 引号规则切分（引号只在参数开头生效，未闭合引号按字面保留）；替换结果不再递归展开。 |
+| 主题 | `<agent>/themes/*.json`；受信任项目 `<repo>/.ezpi/themes/*.json` | 顶层只允许 `$schema`、`name`、`appearance`、`vars`、`colors`、`export`；`name` 必填、不含 `/`、不得为 `system`；颜色只接受 `#rgb`/`#rrggbb`、`okhsl()`、`oklch()`、0–255 索引、`vars` 引用、空串（终端默认）；非法主题回退 dark 并警告。 |
 | front-matter | 技能与模板 | YAML 子集：`key: value`、引号字符串、布尔、`>`/`>-` 与 `|` 块标量；忽略嵌套映射与列表。 |
 
 发现顺序：用户级先于项目级；同名保留先发现者并产生警告。项目级资源仅在 `trust.json` 判定为受信任时读取；项目根取 Git 仓库根（不在仓库内时取 cwd）。
@@ -259,12 +259,12 @@ type Stream interface {
 | 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …` |
 | 退出码 | 非零时结果标记 `isError: true`，并在输出尾部追加 `[exit code N]` |
 | 超时 | 杀进程组（Unix `Setpgid`；Windows Job Object / `taskkill /T`），结果标注 `[timeout after Ns]` |
-| detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<agent-dir>/ezpi/sessions/<id>/outputs/` |
+| detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<session-dir>/--<cwd>--/<session-id>/outputs/` |
 | 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
 | hooks | v1 只解析 `ezpi.json` 的 `hooks` 字段，不执行；后续版本再接入 `pre_bash`/`post_bash`/`post_turn`/`on_session_start` |
 
-MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.pi/mcp.json` 不读取（README §13）。
+MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.ezpi/mcp.json` 不读取（README §13）。
 
 ## 7. 上下文（`internal/context`）
 
@@ -399,14 +399,14 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 |---|---|
 | 单元测试 | 表驱动；覆盖 JSONC、会话读写、消息投影、usage 映射、路径命名、提示词模板替换 |
 | golden | `testdata/` 下的会话、配置、主题；用 `-update` flag 更新 |
-| provider | 用 `internal/provider/fake` 与本地 SSE fixture；**绝不**调用真实 API、绝不读 `~/.pi/agent` 的真实密钥 |
+| provider | 用 `internal/provider/fake` 与本地 SSE fixture；**绝不**调用真实 API、绝不读 `~/.ezpi` 或 `~/.pi/agent` 的真实密钥 |
 | TUI | 纯函数单测：状态行格式、折叠状态机、命令解析、编辑器粘贴/光标、主题与色彩解析；v1 不做渲染快照（用户决定），交互验收手工做 |
 | 端到端 | 假 provider + 真 bash 工具 + 临时目录；断言会话 JSONL 形状与 `--json` 事件序列 |
 | 兼容 | `testdata/sessions/` 里放与 pi v3 真实形状一致的样本（手工构造）；ezpi 读写往返由 golden 覆盖，与真实 pi CLI 的互操作尚未自动化 |
 | 竞态 | 本地 `make race`（`go test -race ./...`） |
 | 覆盖率 | `internal/provider`、`internal/pi`、`internal/context` >= 80% |
 
-测试里禁止：真实网络、真实密钥、真实 `~/.pi/agent`、依赖系统时间的断言。
+测试里禁止：真实网络、真实密钥、真实 `~/.ezpi`、依赖系统时间的断言。
 
 ## 13. 安全
 
@@ -442,7 +442,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - [ ] `settings.json` 支持的键或默认值
 - [ ] `models.json` 的解析字段与 `compat` 子集
 - [ ] `auth.json` 的密钥形式与优先级
-- [ ] 会话目录/文件命名、条目类型、消息字段
+- [ ] 会话目录/文件命名、状态目录布局、条目类型、消息字段
 - [ ] 会话 resume / fork / clone 语义
 - [ ] 技能、模板、主题的发现路径与格式
 - [ ] 键位 action id 与默认绑定

@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/cnjam/ezpi/internal/config"
+	"github.com/cnjam/ezpi/internal/pi"
 )
 
 // doctorFixture builds an agent directory with every file doctor inspects.
@@ -45,6 +47,11 @@ func doctorFixture(t *testing.T) string {
 
 func normalizeDoctorOutput(output, root string) string {
 	output = strings.ReplaceAll(output, root, "$TMP")
+	if cwd, err := os.Getwd(); err == nil {
+		output = strings.ReplaceAll(output, cwd, "$CWD")
+		// Session directory names encode cwd by replacing separators with '-'.
+		output = strings.ReplaceAll(output, pi.SessionDirName(cwd), "--$CWD--")
+	}
 	return filepath.ToSlash(output)
 }
 
@@ -83,6 +90,30 @@ func TestDoctorUnsupportedAPI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "unsupported api") {
 		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestDoctorHintsLegacyPiAgentDir(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".ezpi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(home, ".pi", "agent")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "settings.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runCommand(t, []string{"doctor"}, nil)
+	output := filepath.ToSlash(out.String())
+	if !strings.Contains(output, "ezpi init --from-pi") || !strings.Contains(output, ".pi/agent") {
+		t.Fatalf("output = %q", output)
 	}
 }
 

@@ -38,7 +38,7 @@ func writeProject(t *testing.T, withTrust bool, agentDir string) string {
 	if err := os.MkdirAll(filepath.Join(project, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	skillDir := filepath.Join(project, ".pi", "skills", "project-helper")
+	skillDir := filepath.Join(project, ".ezpi", "skills", "project-helper")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -46,11 +46,11 @@ func writeProject(t *testing.T, withTrust bool, agentDir string) string {
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(project, ".pi", "prompts"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(project, ".ezpi", "prompts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	prompt := "---\ndescription: Project review\n---\nReview ${1:-everything}.\n"
-	if err := os.WriteFile(filepath.Join(project, ".pi", "prompts", "review.md"), []byte(prompt), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(project, ".ezpi", "prompts", "review.md"), []byte(prompt), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("PROJECT RULE 42\n"), 0o644); err != nil {
@@ -128,7 +128,7 @@ func TestE2EResourcesTrustAndSkills(t *testing.T) {
 		t.Fatalf("skills = %v (stderr %s)", scopes, stderr)
 	}
 
-	templates, warnings := pi.DiscoverPrompts([]pi.PromptDir{{Dir: filepath.Join(project, ".pi", "prompts"), Scope: "project"}})
+	templates, warnings := pi.DiscoverPrompts([]pi.PromptDir{{Dir: filepath.Join(project, ".ezpi", "prompts"), Scope: "project"}})
 	if len(warnings) != 0 || len(templates) != 1 {
 		t.Fatalf("templates = %+v warnings = %v", templates, warnings)
 	}

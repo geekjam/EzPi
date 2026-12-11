@@ -17,7 +17,7 @@
     },
   },
   "retry": { "enabled": true, "maxRetries": 5, "baseDelayMs": 500, "maxAgentDelayMs": 30000 },
-  "sessionDir": "~/.pi/sessions-custom",
+  "sessionDir": "~/.ezpi/sessions-custom",
   "shellPath": "/bin/bash",
   "httpIdleTimeoutMs": 120000,
   "quietStartup": true,

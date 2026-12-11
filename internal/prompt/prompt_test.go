@@ -21,7 +21,7 @@ func writeFile(t *testing.T, path, content string) {
 func TestBuildPreambleAndEnvironment(t *testing.T) {
 	agentDir := t.TempDir()
 	cwd := t.TempDir()
-	contextPath := filepath.Join(agentDir, "ezpi", "sessions", "s1", "context.json")
+	contextPath := filepath.Join(agentDir, "sessions", "--E--MyWork-foo--", "s1", "context.json")
 
 	sections, err := Build(Options{
 		AgentDir:    agentDir,

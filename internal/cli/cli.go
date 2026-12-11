@@ -30,10 +30,11 @@ var (
 	ErrConfig = errors.New("invalid configuration")
 )
 
-const usageText = `ezpi — a minimal coding agent that shares pi's configuration
+const usageText = `ezpi — a minimal coding agent with its own configuration root
 
 Usage:
   ezpi [flags] [message]                interactive session (TUI)
+  ezpi init [--from-pi]                 create ~/.ezpi (or copy a pi agent directory)
   ezpi models [--provider P]            list models from models.json
   ezpi auth list|set|remove             manage API keys in auth.json
   ezpi sessions list|rm|export|import   manage sessions
@@ -44,7 +45,7 @@ Usage:
   ezpi help                              print this help
 
 Global flags:
-  --agent-dir DIR     pi agent directory (default ~/.pi/agent)
+  --agent-dir DIR     ezpi agent directory (default ~/.ezpi)
   --session-dir DIR   session storage directory
   --version           print the version and exit
   -h, --help          print this help and exit
@@ -81,6 +82,8 @@ func Run(ctx context.Context, args []string, streams Streams) error {
 	switch command {
 	case "run":
 		return cmdRun(ctx, g, commandArgs, streams)
+	case "init":
+		return cmdInit(g, commandArgs, streams)
 	case "models":
 		return cmdModels(g, commandArgs, streams)
 	case "auth":

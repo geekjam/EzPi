@@ -17,7 +17,7 @@ ezpi/
 ├── FileTree.md                   # 本文件
 ├── Standards.md                  # 编码与兼容规范
 ├── Makefile                      # build / test / race / vet / fmt / lint
-├── .task/archive/                # 已完成任务的拆分记录（001–014）
+├── .task/archive/                # 已完成任务的拆分记录（001–015）
 ├── cmd/
 │   └── ezpi/
 │       └── main.go               # 唯一 main：解析 os.Args，交给 internal/cli
@@ -25,6 +25,7 @@ ezpi/
 │   ├── cli/                      # 参数解析、子命令路由、退出码
 │   │   ├── cli.go                # 顶层路由与 --help
 │   │   ├── flags.go              # -c/--resume/--fork/-p/--json/--model/--thinking/--agent-dir ...
+│   │   ├── init.go               # ezpi init：建目录，或从 pi agent 目录复制配置
 │   │   ├── run.go                # 交互与无头的入口（选择 TUI 或 headless）
 │   │   ├── models.go             # ezpi models
 │   │   ├── auth.go               # ezpi auth list|set|remove
@@ -43,6 +44,7 @@ ezpi/
 │   ├── config/                   # pi 配置的读取/写回（含 JSONC）
 │   │   ├── jsonc.go              # 与 pi 的 stripJsonComments 行为完全一致的解析前处理
 │   │   ├── paths.go              # agent dir、session dir、会话目录/文件名规则
+│   │   ├── state.go              # 每会话状态目录：context.json、journal、outputs
 │   │   ├── settings.go           # settings.json 子集 + 未知键保留写回
 │   │   ├── models.go             # models.json（providers/models/modelOverrides/compat 子集）
 │   │   ├── auth.go               # auth.json（api_key；$ENV 与 !命令 取值；0600）
@@ -164,6 +166,7 @@ ezpi/
     ├── e2e_sessions_test.go
     ├── e2e_context_test.go
     ├── e2e_mcp_test.go
+    ├── e2e_home_dir_test.go    # 默认 ~/.ezpi、会话/状态布局、init --from-pi
     └── e2e_resources_test.go   # 信任开关、技能清单、模板展开、MCP 调用
 ```
 
@@ -187,9 +190,9 @@ cmd/ezpi
 
 ## 3. 运行时文件（用户机器上）
 
-ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）。
+ezpi 的配置根是自己的 agent 目录（`EZPI_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `--agent-dir`，默认 `~/.ezpi`）。**不读写 `~/.pi/agent`**；从 pi 搬家用一次 `ezpi init --from-pi`（只复制配置，不复制会话）。下面的路径都相对于 `<agent-dir>`。
 
-### 3.1 读取与写回的 pi 文件
+### 3.1 读取与写回的文件
 
 | 路径 | 读 | 写 | 说明 |
 |---|---|---|---|
@@ -204,24 +207,24 @@ ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下
 | `skills/**/SKILL.md` | ✅ | ❌ | 用户级技能 |
 | `prompts/*.md` | ✅ | ❌ | 提示词模板 |
 | `themes/*.json` | ✅ | ❌ | 主题 |
-| `sessions/--<path>--/*.jsonl` | ✅ | ✅ | pi v3 会话（格式对齐；尚未用真实 pi CLI 做自动化互操作验证） |
+| `sessions/--<path>--/<时间戳>_<id>.jsonl` | ✅ | ✅ | pi v3 会话（格式对齐；尚未用真实 pi CLI 做自动化互操作验证） |
 | `extensions/`、`packages`（settings 中） | 探测 | ❌ | 仅警告 |
 
-### 3.2 ezpi 自己新增的文件（`<agent-dir>/ezpi.json` 与 `ezpi/` 子目录；pi 会忽略）
+### 3.2 ezpi 自己新增的文件（`ezpi.json` 与会话状态目录）
 
 ```text
 <agent-dir>/
 ├── ezpi.json                    可选，ezpi 自己的设置（bash 超时、限额、meter；hooks 已解析但 v1 不执行）
-└── ezpi/
-    ├── sessions/
-    │   └── <session-id>/
-    │       ├── context.json     模型可编辑的上下文（权威版本）
-    │       ├── context.bak.json 上一份通过校验的版本
-    │       ├── journal.jsonl    模型调用日志（token/费用/耗时/重试/压缩）
-    │       └── outputs/         detached 命令日志、压缩归档
+└── sessions/--<path>--/
+    ├── <时间戳>_<session-id>.jsonl   会话 JSONL（权威记录）
+    └── <session-id>/                运行期辅助数据，与 JSONL 并排
+        ├── context.json             模型可编辑的上下文（权威版本）
+        ├── context.bak.json         上一份通过校验的版本
+        ├── journal.jsonl            模型调用日志（token/费用/耗时/重试/压缩）
+        └── outputs/                 detached 命令日志、压缩归档
 ```
 
-会话的**权威记录**始终是 pi 的 JSONL；`ezpi/sessions/<id>/` 只是运行期辅助数据，删除它不影响会话能 resume（上下文会从 JSONL 重建）。
+会话的**权威记录**始终是 JSONL；`<session-id>/` 只是运行期辅助数据，删除它不影响会话能 resume（上下文会从 JSONL 重建）。`ezpi sessions rm` 与 TUI 删除会话时两半一起进 `.trash/`。
 
 ## 4. 命名约定
 
@@ -233,10 +236,11 @@ ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下
 | 条目 id | 8 位十六进制 | `a0b1c2d3` |
 | Go 包 | 小写单词，不用下划线 | `provider`, `headless` |
 | Go 文件 | 小写下划线 | `contextfiles.go` |
-| 环境变量 | `PI_*`（兼容 pi）或 `EZPI_*`（仅 ezpi 新增） | `PI_CODING_AGENT_DIR`, `EZPI_AGENT_DIR` |
+| 环境变量 | `EZPI_*`（主）或 `PI_*`（pi 侧别名） | `EZPI_AGENT_DIR`, `EZPI_SESSION_DIR`, `PI_CODING_AGENT_DIR` |
 
 ## 5. 明确不存在的路径
 
-- 没有 `~/.ezpi/`：配置只有一个家（pi 的 agent 目录）。
+- 没有对 `~/.pi/agent` 的默认读写：配置只有一个家（`~/.ezpi`），pi 目录只在 `ezpi init --from-pi` 时作为复制源。
+- 没有 `<agent-dir>/ezpi/` 子目录：会话状态直接放在 `sessions/--<path>--/<session-id>/` 下。
 - 没有 `internal/web`、`internal/rpc`、`internal/desktop`：v1 非目标。
 - 没有 `internal/extension`：不执行 TypeScript。

@@ -22,7 +22,7 @@ type globalFlags struct {
 
 // register adds the shared flags to a command flag set.
 func (g *globalFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&g.AgentDir, "agent-dir", g.AgentDir, "pi agent directory")
+	fs.StringVar(&g.AgentDir, "agent-dir", g.AgentDir, "ezpi agent directory (default ~/.ezpi)")
 	fs.StringVar(&g.SessionDir, "session-dir", g.SessionDir, "session storage directory")
 }
 

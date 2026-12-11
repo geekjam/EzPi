@@ -8,7 +8,7 @@ import (
 func TestStartupHeaderListsResourcesHorizontally(t *testing.T) {
 	opts := StartupOptions{
 		Version:      "1.2.3",
-		ContextFiles: []string{"~/.pi/agent/AGENTS.md", "AGENTS.md"},
+		ContextFiles: []string{"~/.ezpi/AGENTS.md", "AGENTS.md"},
 		Skills:       []string{"vision-tools", "ezdoc", "ezplan"},
 		Prompts:      []string{"review", "ezask"},
 		Themes:       []string{"dark"},
@@ -20,7 +20,7 @@ func TestStartupHeaderListsResourcesHorizontally(t *testing.T) {
 		"Press ctrl+o to show full startup help and loaded resources.",
 		"",
 		"[Context]",
-		"  AGENTS.md, ~/.pi/agent/AGENTS.md",
+		"  AGENTS.md, ~/.ezpi/AGENTS.md",
 		"[Skills]",
 		"  ezdoc, ezplan, vision-tools",
 		"[Prompts]",

@@ -40,7 +40,7 @@ func TestAgentDir(t *testing.T) {
 		},
 		{
 			name: "default",
-			want: filepath.Join(home, ".pi", "agent"),
+			want: filepath.Join(home, ".ezpi"),
 		},
 		{
 			name:     "tilde",
@@ -84,8 +84,9 @@ func TestAgentDirNoHome(t *testing.T) {
 func TestSessionDir(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	cwd := filepath.Join(t.TempDir(), "project")
-	agentDir := filepath.Join(home, ".pi", "agent")
+	agentDir := filepath.Join(home, ".ezpi")
 	envSessions := filepath.Join(t.TempDir(), "env-sessions")
+	ezpiSessions := filepath.Join(t.TempDir(), "ezpi-env-sessions")
 	settingsSessions := filepath.Join(t.TempDir(), "settings-sessions")
 
 	tests := []struct {
@@ -98,13 +99,25 @@ func TestSessionDir(t *testing.T) {
 		{
 			name:     "flag wins",
 			explicit: filepath.Join(t.TempDir(), "sessions-flag"),
+			env:      map[string]string{"EZPI_SESSION_DIR": ezpiSessions, "PI_CODING_AGENT_SESSION_DIR": envSessions},
+			settings: settingsSessions,
+		},
+		{
+			name:     "ezpi env wins over pi env",
+			env:      map[string]string{"EZPI_SESSION_DIR": ezpiSessions, "PI_CODING_AGENT_SESSION_DIR": envSessions},
+			want:     ezpiSessions,
+			settings: settingsSessions,
+		},
+		{
+			name:     "pi env alias",
 			env:      map[string]string{"PI_CODING_AGENT_SESSION_DIR": envSessions},
+			want:     envSessions,
 			settings: settingsSessions,
 		},
 		{
 			name:     "env wins over settings",
-			env:      map[string]string{"PI_CODING_AGENT_SESSION_DIR": envSessions},
-			want:     envSessions,
+			env:      map[string]string{"EZPI_SESSION_DIR": ezpiSessions},
+			want:     ezpiSessions,
 			settings: settingsSessions,
 		},
 		{

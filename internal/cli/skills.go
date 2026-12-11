@@ -14,7 +14,7 @@ func printSkillsUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage: ezpi skills [--json]
 
 List the skills ezpi would load: user skills from <agent-dir>/skills and, when
-the working directory is trusted, project skills from <repo>/.pi/skills.
+the working directory is trusted, project skills from <repo>/.ezpi/skills.
 Skill instructions are not loaded; only names, descriptions, and paths.
 
 Flags:

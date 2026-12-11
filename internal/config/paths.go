@@ -18,8 +18,11 @@ type AgentDirOptions struct {
 	Cwd      string              // working directory for relative paths
 }
 
-// AgentDir resolves the pi agent directory:
-// --agent-dir -> EZPI_AGENT_DIR -> PI_CODING_AGENT_DIR -> ~/.pi/agent.
+// AgentDir resolves the ezpi agent directory:
+// --agent-dir -> EZPI_AGENT_DIR -> PI_CODING_AGENT_DIR -> ~/.ezpi.
+//
+// ezpi keeps its own configuration root (RT-1): a pi agent directory is only
+// used when the user points at it explicitly.
 func AgentDir(o AgentDirOptions) (string, error) {
 	env := o.Env
 	if env == nil {
@@ -33,7 +36,7 @@ func AgentDir(o AgentDirOptions) (string, error) {
 	case env("PI_CODING_AGENT_DIR") != "":
 		return expandPath(env("PI_CODING_AGENT_DIR"), o.Home, o.Cwd)
 	case o.Home != "":
-		return filepath.Join(o.Home, ".pi", "agent"), nil
+		return filepath.Join(o.Home, ".ezpi"), nil
 	default:
 		return "", errors.New("cannot determine the agent directory: home directory is unknown")
 	}
@@ -50,8 +53,9 @@ type SessionDirOptions struct {
 }
 
 // SessionDir resolves the session storage directory:
-// --session-dir -> PI_CODING_AGENT_SESSION_DIR -> settings.sessionDir
-// (relative paths resolve against cwd) -> <agent-dir>/sessions.
+// --session-dir -> EZPI_SESSION_DIR -> PI_CODING_AGENT_SESSION_DIR ->
+// settings.sessionDir (relative paths resolve against cwd) ->
+// <agent-dir>/sessions.
 func SessionDir(o SessionDirOptions) (string, error) {
 	env := o.Env
 	if env == nil {
@@ -60,6 +64,8 @@ func SessionDir(o SessionDirOptions) (string, error) {
 	switch {
 	case o.Explicit != "":
 		return expandPath(o.Explicit, o.Home, o.Cwd)
+	case env("EZPI_SESSION_DIR") != "":
+		return expandPath(env("EZPI_SESSION_DIR"), o.Home, o.Cwd)
 	case env("PI_CODING_AGENT_SESSION_DIR") != "":
 		return expandPath(env("PI_CODING_AGENT_SESSION_DIR"), o.Home, o.Cwd)
 	case o.SettingsDir != "":
@@ -72,7 +78,8 @@ func SessionDir(o SessionDirOptions) (string, error) {
 }
 
 // SessionDirForCwd returns the per-project session directory inside a session
-// root, using pi's --path-- naming rule.
+// root, using the --path-- naming rule. Session JSONL files and the per-session
+// state directories (StateDir) live side by side in that directory.
 func SessionDirForCwd(sessionDir, cwd string) string {
 	return filepath.Join(sessionDir, pi.SessionDirName(cwd))
 }

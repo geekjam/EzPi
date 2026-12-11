@@ -17,7 +17,7 @@ func TestSkillLinesSkipDisabledAndRelativize(t *testing.T) {
 		Skills: []pi.Skill{
 			{Name: "user-skill", Path: filepath.Join(agentDir, "skills", "user-skill", "SKILL.md"), Description: "user"},
 			{Name: "hidden-skill", Path: filepath.Join(agentDir, "skills", "hidden", "SKILL.md"), DisableModelInvocation: true},
-			{Name: "project-skill", Scope: "project", Path: filepath.Join(projectRoot, ".pi", "skills", "proj", "SKILL.md"), Description: "project"},
+			{Name: "project-skill", Scope: "project", Path: filepath.Join(projectRoot, ".ezpi", "skills", "proj", "SKILL.md"), Description: "project"},
 		},
 	}
 	lines := resources.SkillLines()
@@ -27,7 +27,7 @@ func TestSkillLinesSkipDisabledAndRelativize(t *testing.T) {
 	if lines[0].Name != "user-skill" || lines[0].Path != "skills/user-skill/SKILL.md" {
 		t.Errorf("user line = %+v", lines[0])
 	}
-	if lines[1].Name != "project-skill" || !strings.HasPrefix(lines[1].Path, ".pi/skills/proj") {
+	if lines[1].Name != "project-skill" || !strings.HasPrefix(lines[1].Path, ".ezpi/skills/proj") {
 		t.Errorf("project line = %+v", lines[1])
 	}
 }

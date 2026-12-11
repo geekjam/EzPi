@@ -185,18 +185,35 @@ func TestE2ESessionsContinueResumeFork(t *testing.T) {
 		t.Errorf("original session changed: %d entries", len(entries))
 	}
 
-	// The file tree groups sessions by cwd, exactly one directory for this
-	// working directory with two sessions in it.
+	// The file tree groups sessions by cwd: exactly one directory for this
+	// working directory, holding two session files plus one state directory
+	// per session.
 	sessionRootDir := filepath.Join(sessionDir, pi.SessionDirName(cwd))
 	files, err := os.ReadDir(sessionRootDir)
 	if err != nil {
 		t.Fatalf("session dir: %v", err)
 	}
-	var names []string
+	var names, stateDirs []string
 	for _, file := range files {
-		names = append(names, file.Name())
+		if file.IsDir() {
+			stateDirs = append(stateDirs, file.Name())
+			continue
+		}
+		if strings.HasSuffix(file.Name(), ".jsonl") {
+			names = append(names, file.Name())
+		}
 	}
 	if len(names) != 2 {
 		t.Errorf("session files = %v, want 2", names)
+	}
+	for _, name := range stateDirs {
+		for _, want := range []string{"context.json", "journal.jsonl"} {
+			if _, err := os.Stat(filepath.Join(sessionRootDir, name, want)); err != nil {
+				t.Errorf("state file missing in %s: %v", name, err)
+			}
+		}
+	}
+	if len(stateDirs) != 2 {
+		t.Errorf("state dirs = %v, want 2", stateDirs)
 	}
 }

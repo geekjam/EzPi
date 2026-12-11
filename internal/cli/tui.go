@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/config"
@@ -409,23 +408,15 @@ func normalizePath(path string) string {
 	return strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 }
 
-// DeleteSession implements tui.Host: the file moves to the trash directory,
-// matching `ezpi sessions rm`.
+// DeleteSession implements tui.Host: the session file and its state directory
+// move to the trash directory, matching `ezpi sessions rm`.
 func (h *tuiHost) DeleteSession(id string) error {
 	path, err := findSessionRef(h.sessionRoot, id)
 	if err != nil {
 		return err
 	}
-	trashDir := filepath.Join(h.sessionRoot, ".trash", filepath.Base(filepath.Dir(path)))
-	if err := os.MkdirAll(trashDir, 0o755); err != nil {
-		return err
-	}
-	target := filepath.Join(trashDir, filepath.Base(path))
-	if _, err := os.Stat(target); err == nil {
-		base := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		target = filepath.Join(trashDir, base+"-"+time.Now().UTC().Format("20060102T150405")+".jsonl")
-	}
-	return os.Rename(path, target)
+	_, err = trashSession(h.sessionRoot, path)
+	return err
 }
 
 // RenameSession implements tui.Host.

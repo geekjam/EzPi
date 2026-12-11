@@ -60,7 +60,7 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 			rep.line("agent dir", agentDir+" (not a directory)", "error")
 		}
 	} else if errors.Is(statErr, os.ErrNotExist) {
-		rep.line("agent dir", agentDir+" (missing; create it or pass --agent-dir)", "error")
+		rep.line("agent dir", agentDir+" (missing; run ezpi init or pass --agent-dir)", "error")
 	} else {
 		rep.line("agent dir", statErr.Error(), "error")
 	}
@@ -79,6 +79,11 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 	if settingsErr == nil && settings != nil {
 		if unknown := nonBashTools(settings.DefaultTools); len(unknown) > 0 {
 			rep.line("defaultTools", "only bash and MCP tools are available: "+strings.Join(unknown, ", "), "warn")
+		}
+	}
+	if !fileExists(settingsPath) {
+		if legacy := legacyPiAgentDir(agentDir); legacy != "" {
+			rep.line("pi agent dir", legacy+" (legacy; run ezpi init --from-pi to copy the configuration)", "warn")
 		}
 	}
 
@@ -134,6 +139,12 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 		rep.line("session dir", fmt.Sprintf("%s (%v)", sessionDir, writeErr), "error")
 	} else {
 		rep.line("session dir", sessionDir+" (writable)", "ok")
+		stateDir := config.SessionDirForCwd(sessionDir, cwdOrEmpty())
+		if writeErr := probeWritable(stateDir); writeErr != nil {
+			rep.line("state dir", fmt.Sprintf("%s (%v)", stateDir, writeErr), "error")
+		} else {
+			rep.line("state dir", stateDir+" (writable, context.json and journal.jsonl)", "ok")
+		}
 	}
 
 	if settingsErr == nil && settings != nil {
@@ -266,6 +277,45 @@ func detectShell(settings *config.Settings) (path, source string) {
 }
 
 // probeWritable verifies that dir can be created and written to.
+func cwdOrEmpty() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return cwd
+}
+
+// legacyPiAgentDir returns ~/.pi/agent when agentDir is the default ~/.ezpi
+// directory and the legacy pi directory still has a settings.json. It points
+// migrating users at `ezpi init --from-pi` without ever reading pi's files.
+func legacyPiAgentDir(agentDir string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	defaultDir := filepath.Join(home, ".ezpi")
+	if !samePath(agentDir, defaultDir) {
+		return ""
+	}
+	legacy := filepath.Join(home, ".pi", "agent")
+	if !fileExists(filepath.Join(legacy, "settings.json")) {
+		return ""
+	}
+	return legacy
+}
+
+func samePath(a, b string) bool {
+	a, aErr := filepath.Abs(a)
+	b, bErr := filepath.Abs(b)
+	if aErr != nil || bErr != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 func probeWritable(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

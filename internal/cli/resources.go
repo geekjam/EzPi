@@ -54,7 +54,7 @@ func loadResources(agentDir, cwd string, settings *config.Settings) (*resourceSe
 	promptDirs := []pi.PromptDir{{Dir: filepath.Join(agentDir, "prompts"), Scope: "user"}}
 	themeDirs := []pi.ThemeDir{{Dir: filepath.Join(agentDir, "themes"), Scope: "user"}}
 	if trusted {
-		projectConfig := filepath.Join(root, ".pi")
+		projectConfig := filepath.Join(root, ".ezpi")
 		skillDirs = append(skillDirs, pi.SkillDir{Dir: filepath.Join(projectConfig, "skills"), Scope: "project"})
 		promptDirs = append(promptDirs, pi.PromptDir{Dir: filepath.Join(projectConfig, "prompts"), Scope: "project"})
 		themeDirs = append(themeDirs, pi.ThemeDir{Dir: filepath.Join(projectConfig, "themes"), Scope: "project"})
@@ -90,7 +90,7 @@ func (r *resourceSet) ThemeNames() []string {
 func (r *resourceSet) ThemeDirs() []string {
 	dirs := []string{filepath.Join(r.AgentDir, "themes")}
 	if r.Trusted {
-		dirs = append(dirs, filepath.Join(r.ProjectRoot, ".pi", "themes"))
+		dirs = append(dirs, filepath.Join(r.ProjectRoot, ".ezpi", "themes"))
 	}
 	return dirs
 }

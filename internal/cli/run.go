@@ -317,10 +317,10 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
-	contextPath := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "context.json")
-	contextBackupPath := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "context.bak.json")
-	outputsDir := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "outputs")
-	journal, err := log.OpenJournal(filepath.Join(agentDir, "ezpi", "sessions", sessionID, "journal.jsonl"))
+	contextPath := config.ContextPath(sessionRoot, cwd, sessionID)
+	contextBackupPath := config.ContextBackupPath(sessionRoot, cwd, sessionID)
+	outputsDir := config.OutputsDir(sessionRoot, cwd, sessionID)
+	journal, err := log.OpenJournal(config.JournalPath(sessionRoot, cwd, sessionID))
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}

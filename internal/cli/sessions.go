@@ -153,9 +153,23 @@ func cmdSessionsRm(g globalFlags, args []string, streams Streams) error {
 	if err != nil {
 		return err
 	}
+	target, err := trashSession(root, path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConfig, err)
+	}
+	fmt.Fprintf(streams.Out, "moved %s -> %s\n", path, target)
+	return nil
+}
+
+// trashSession moves one session file (and its state directory, when present)
+// into <root>/.trash/<--path-->/ (README.md §6.1). The session JSONL and its
+// state directory are always trashed together: a resumed session without its
+// context.json simply starts from the JSONL again, but leaving stale state
+// behind would keep the deleted session's history on disk.
+func trashSession(root, path string) (string, error) {
 	trashDir := filepath.Join(root, ".trash", filepath.Base(filepath.Dir(path)))
 	if err := os.MkdirAll(trashDir, 0o755); err != nil {
-		return fmt.Errorf("%w: %v", ErrConfig, err)
+		return "", err
 	}
 	target := filepath.Join(trashDir, filepath.Base(path))
 	if _, err := os.Stat(target); err == nil {
@@ -163,10 +177,20 @@ func cmdSessionsRm(g globalFlags, args []string, streams Streams) error {
 		target = filepath.Join(trashDir, base+"-"+time.Now().UTC().Format("20060102T150405")+".jsonl")
 	}
 	if err := os.Rename(path, target); err != nil {
-		return fmt.Errorf("%w: %v", ErrConfig, err)
+		return "", err
 	}
-	fmt.Fprintf(streams.Out, "moved %s -> %s\n", path, target)
-	return nil
+	stateDir := strings.TrimSuffix(path, ".jsonl")
+	if info, err := os.Stat(stateDir); err != nil || !info.IsDir() {
+		return target, nil
+	}
+	stateTarget := filepath.Join(trashDir, filepath.Base(stateDir))
+	if _, err := os.Stat(stateTarget); err == nil {
+		stateTarget += "-" + time.Now().UTC().Format("20060102T150405")
+	}
+	if err := os.Rename(stateDir, stateTarget); err != nil {
+		return target, err
+	}
+	return target, nil
 }
 
 func cmdSessionsExport(g globalFlags, args []string, streams Streams) error {

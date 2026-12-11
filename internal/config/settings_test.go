@@ -75,7 +75,7 @@ func TestLoadSettingsJSONC(t *testing.T) {
 	if !s.Retry.Enabled || s.Retry.MaxRetries != 5 || s.Retry.BaseDelayMs != 500 {
 		t.Errorf("retry = %+v", s.Retry)
 	}
-	if s.SessionDir != "~/.pi/sessions-custom" || s.ShellPath != "/bin/bash" {
+	if s.SessionDir != "~/.ezpi/sessions-custom" || s.ShellPath != "/bin/bash" {
 		t.Errorf("paths = %q %q", s.SessionDir, s.ShellPath)
 	}
 	if s.OutputPad != 0 || s.EditorPaddingX != 1 || s.AutocompleteMaxVisible != 8 {

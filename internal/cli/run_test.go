@@ -196,6 +196,14 @@ func TestRunHeadlessJSON(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(sessionPath)); err != nil {
 		t.Errorf("session directory missing: %v", err)
 	}
+	// The editable context and journal live in <session-id>/ next to the JSONL.
+	sessionID, _ := first["id"].(string)
+	stateDir := filepath.Join(filepath.Dir(sessionPath), sessionID)
+	for _, name := range []string{"context.json", "journal.jsonl"} {
+		if _, err := os.Stat(filepath.Join(stateDir, name)); err != nil {
+			t.Errorf("state file missing: %v", err)
+		}
+	}
 }
 
 func TestRunUnknownModel(t *testing.T) {
