@@ -31,6 +31,25 @@ func TestStatusLine(t *testing.T) {
 	}
 }
 
+func TestFormatStatusNotice(t *testing.T) {
+	status := Status{
+		Usage:  pi.Usage{Input: 100, Output: 20},
+		Model:  "claude-sonnet-5",
+		Notice: "copied 12 chars",
+	}
+	line := FormatStatus(status, 80, testTheme(t))
+	plain := stripANSI(line)
+	if !strings.Contains(plain, "copied 12 chars") {
+		t.Errorf("notice missing: %q", plain)
+	}
+	if strings.Contains(plain, "claude-sonnet-5") {
+		t.Errorf("notice must replace the model label: %q", plain)
+	}
+	if w := visibleWidth(line); w != 80 {
+		t.Errorf("line is %d cells, want 80", w)
+	}
+}
+
 func TestStatusLineUnknownCost(t *testing.T) {
 	line := FormatStatus(Status{Usage: pi.Usage{Input: 5, Output: 1}}, 80, testTheme(t))
 	if !strings.Contains(stripANSI(line), "—") {

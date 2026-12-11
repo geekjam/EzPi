@@ -1,9 +1,13 @@
 package tui
 
 import (
+	"context"
 	"regexp"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/tui/picker"
 )
 
 var ansiPattern = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
@@ -11,3 +15,41 @@ var ansiPattern = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 func stripANSI(s string) string { return ansiPattern.ReplaceAllString(s, "") }
 
 func visibleWidth(s string) int { return lipgloss.Width(s) }
+
+// stubHost is a Host with a clipboard recorder. Only CopyText is meaningful;
+// the remaining methods satisfy the interface for event-handling tests.
+type stubHost struct {
+	copied  string
+	copyErr error
+}
+
+func (h *stubHost) CopyText(text string) error {
+	h.copied = text
+	return h.copyErr
+}
+
+func (h *stubHost) Meta() Meta                          { return Meta{} }
+func (h *stubHost) Runner() Runner                      { return nil }
+func (h *stubHost) Models() []picker.ModelEntry         { return nil }
+func (h *stubHost) SaveSetting(key, value string) error { return nil }
+func (h *stubHost) Sessions() ([]picker.SessionItem, error) {
+	return nil, nil
+}
+func (h *stubHost) DeleteSession(id string) error                 { return nil }
+func (h *stubHost) RenameSession(id, name string) error           { return nil }
+func (h *stubHost) Export(path string) (string, error)            { return path, nil }
+func (h *stubHost) EditText(text string) (string, error)          { return text, nil }
+func (h *stubHost) OpenPath(path string) error                    { return nil }
+func (h *stubHost) Compact(ctx context.Context) error             { return nil }
+func (h *stubHost) Trust(trusted bool) error                      { return nil }
+func (h *stubHost) Resources() (Resources, error)                 { return Resources{}, nil }
+func (h *stubHost) SkillInstructions(name string) (string, error) { return "", nil }
+func (h *stubHost) MCPTools(ctx context.Context, name string) ([]string, error) {
+	return nil, nil
+}
+func (h *stubHost) RunShell(ctx context.Context, command string) (string, int, error) {
+	return "", 0, nil
+}
+func (h *stubHost) Reload(opts ReloadOptions) (Runner, []pi.Message, Meta, error) {
+	return nil, nil, Meta{}, nil
+}

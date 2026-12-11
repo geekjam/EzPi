@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -127,8 +129,247 @@ func TestViewShowsJumpHintOnSeparatorRow(t *testing.T) {
 	if app.transcript.Follow() {
 		t.Fatal("precondition: the transcript must be scrolled up")
 	}
+	app.sel = selection{anchor: selPoint{line: 0}, focus: selPoint{line: 0, start: 5, end: 6}}
 	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: app.hintX + app.hintW/2, Y: app.hintRow})
 	if !app.transcript.Follow() {
 		t.Fatal("clicking the rendered hint must jump to the tail")
+	}
+	if app.sel.active() {
+		t.Error("clicking the hint must drop the selection")
+	}
+}
+
+// newSelectionApp builds an App with a real viewport: width/height set through
+// resize (like WindowSizeMsg) and one note per line so screen rows map to
+// known absolute lines.
+func newSelectionApp(t *testing.T, texts ...string) (*App, *stubHost) {
+	t.Helper()
+	host := &stubHost{}
+	app := New(Options{Host: host, Meta: Meta{CopyOnSelect: true}, Theme: testTheme(t)})
+	app.resize(40, 12)
+	app.transcript = NewTranscript(app.theme) // drop the startup header
+	for _, text := range texts {
+		app.transcript.Add(&Entry{Kind: EntryNote, Text: text})
+	}
+	app.View()
+	return app, host
+}
+
+func selectionLines(n int) []string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line-%02d", i)
+	}
+	return lines
+}
+
+func TestMouseDragSelectsAndCopies(t *testing.T) {
+	app, host := newSelectionApp(t, selectionLines(10)...)
+	if _, first := app.transcript.VisibleLines(); first != 2 {
+		t.Fatalf("precondition: first visible line = %d, want 2", first)
+	}
+	cached := app.transcript.Entry(2).cache[0]
+
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 6, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 6, Y: 0})
+	if cmd == nil {
+		t.Fatal("releasing a drag must copy the selection")
+	}
+	msg, ok := cmd().(selectionCopyMsg)
+	if !ok {
+		t.Fatalf("copy command returned %T", msg)
+	}
+	if host.copied != "line-02" {
+		t.Errorf("copied = %q; want %q", host.copied, "line-02")
+	}
+	app.Update(msg)
+	if app.status.Notice != "copied 7 chars" {
+		t.Errorf("notice = %q", app.status.Notice)
+	}
+	if !app.sel.active() {
+		t.Error("selection must stay highlighted after copying")
+	}
+	if view := app.View().Content; !strings.Contains(view, selectionReverseOn) {
+		t.Error("rendered view must contain the selection highlight")
+	}
+	if app.transcript.Entry(2).cache[0] != cached {
+		t.Error("selection must not mutate the cached transcript line")
+	}
+}
+
+func TestMouseDoubleClickSelectsWord(t *testing.T) {
+	app, host := newSelectionApp(t, "hello world")
+	clock := time.Unix(1700000000, 0)
+	app.now = func() time.Time { return clock }
+
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	if cmd == nil {
+		t.Fatal("double-click must copy the word")
+	}
+	if msg, ok := cmd().(selectionCopyMsg); !ok {
+		t.Fatalf("copy command returned %T", msg)
+	}
+	if host.copied != "hello" {
+		t.Errorf("double-click copied = %q; want %q", host.copied, "hello")
+	}
+}
+
+func TestMouseTripleClickSelectsLine(t *testing.T) {
+	app, host := newSelectionApp(t, "hello world")
+	clock := time.Unix(1700000000, 0)
+	app.now = func() time.Time { return clock }
+
+	for i := 0; i < 2; i++ {
+		app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+		app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	}
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 0})
+	if cmd == nil {
+		t.Fatal("triple-click must copy the line")
+	}
+	if msg, ok := cmd().(selectionCopyMsg); !ok {
+		t.Fatalf("copy command returned %T", msg)
+	}
+	if host.copied != "hello world" {
+		t.Errorf("triple-click copied = %q; want the whole line", host.copied)
+	}
+}
+
+func TestMouseSelectionDisabledInOverlay(t *testing.T) {
+	app, host := newSelectionApp(t, "hello world")
+	app.overlay = overlayHotkeys
+
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	if cmd != nil || host.copied != "" {
+		t.Errorf("overlay must block selection: copied=%q cmd=%v", host.copied, cmd)
+	}
+	if app.sel.active() {
+		t.Error("overlay must not start a selection")
+	}
+}
+
+func TestMouseSelectionEdgeAutoScroll(t *testing.T) {
+	app, _ := newSelectionApp(t, selectionLines(20)...)
+	app.transcript.ScrollLines(-4)
+	start := app.transcript.startLine()
+
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	_, cmd := app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 0, Y: 8})
+	if cmd == nil {
+		t.Fatal("dragging past the bottom edge must arm auto-scroll")
+	}
+	if app.sel.autoScroll != 1 {
+		t.Fatalf("autoScroll = %d; want 1", app.sel.autoScroll)
+	}
+
+	_, tick := app.Update(selectionScrollTickMsg{gen: app.selScrollGen})
+	if app.transcript.startLine() != start+1 {
+		t.Errorf("start line = %d; want %d", app.transcript.startLine(), start+1)
+	}
+	visible, first := app.transcript.VisibleLines()
+	wantFocus := first + len(visible) - 1
+	if app.sel.focus.line != wantFocus {
+		t.Errorf("focus line = %d; want %d", app.sel.focus.line, wantFocus)
+	}
+	if tick == nil {
+		t.Error("a still-dragging edge selection must keep ticking")
+	}
+}
+
+func TestSelectionCopyOnSelectDisabled(t *testing.T) {
+	app, host := newSelectionApp(t, "reply text")
+	app.copyOnSelect = false
+
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	_, cmd := app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	if cmd != nil || host.copied != "" {
+		t.Errorf("copy-on-select off must not copy on release: %q %v", host.copied, cmd)
+	}
+	if !app.sel.active() {
+		t.Fatal("selection must survive when copy-on-select is off")
+	}
+
+	_, cmd = app.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if cmd == nil {
+		t.Fatal("ctrl+x must copy the active selection")
+	}
+	if _, ok := cmd().(selectionCopyMsg); !ok {
+		t.Fatalf("ctrl+x returned %T", cmd())
+	}
+	app.Update(cmd())
+	if host.copied != "reply" {
+		t.Errorf("ctrl+x copied = %q; want %q", host.copied, "reply")
+	}
+
+	app.sel = selection{}
+	app.lastAssistant = "last reply"
+	_, cmd = app.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if cmd == nil {
+		t.Fatal("ctrl+x without a selection must copy the last reply")
+	}
+	if _, ok := cmd().(copyDoneMsg); !ok {
+		t.Fatalf("ctrl+x fallback returned %T", cmd())
+	}
+	app.Update(cmd())
+	if host.copied != "last reply" {
+		t.Errorf("fallback copied = %q", host.copied)
+	}
+}
+
+func TestSelectionEscClears(t *testing.T) {
+	app, _ := newSelectionApp(t, "hello world")
+	app.copyOnSelect = false
+	app.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	app.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	app.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 5, Y: 0})
+	if !app.sel.active() {
+		t.Fatal("precondition: drag must select text")
+	}
+	app.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if app.sel.active() {
+		t.Error("esc must clear the selection")
+	}
+}
+
+func TestSelectionCopyNotice(t *testing.T) {
+	app, _ := newSelectionApp(t)
+	_, cmd := app.Update(selectionCopyMsg{chars: 12})
+	if app.status.Notice != "copied 12 chars" {
+		t.Errorf("notice = %q", app.status.Notice)
+	}
+	if cmd == nil {
+		t.Fatal("a copy notice must schedule its expiry")
+	}
+	app.Update(copyNoticeClearMsg{gen: app.copyNoticeGen - 1})
+	if app.status.Notice == "" {
+		t.Error("a stale notice tick must not clear the new notice")
+	}
+	app.Update(copyNoticeClearMsg{gen: app.copyNoticeGen})
+	if app.status.Notice != "" {
+		t.Errorf("notice = %q; want cleared", app.status.Notice)
+	}
+}
+
+func TestSelectionCopyError(t *testing.T) {
+	app, _ := newSelectionApp(t)
+	before := app.transcript.Len()
+	_, cmd := app.Update(selectionCopyMsg{err: errors.New("boom")})
+	if cmd != nil {
+		t.Error("a failed copy must not schedule a notice")
+	}
+	if app.transcript.Len() != before+1 {
+		t.Fatalf("transcript entries = %d; want %d", app.transcript.Len(), before+1)
+	}
+	entry := app.transcript.Entry(app.transcript.Len() - 1)
+	if entry == nil || !strings.Contains(entry.Text, "copy failed") {
+		t.Errorf("missing failure note: %+v", entry)
 	}
 }

@@ -101,13 +101,14 @@ ezpi/
 │   │   ├── contextfiles.go       # AGENTS.md / CLAUDE.md / AGENTS.override.md 发现链
 │   │   └── skills.go             # 技能清单行
 │   ├── tui/                      # Bubble Tea 界面
-│   │   ├── app.go                # 顶层 model：事件循环、输入路由、agent 事件接线
+│   │   ├── app.go                # 顶层 model：事件循环、输入路由、鼠标选区、agent 事件接线
 │   │   ├── theme.go              # 主题解析、内置主题、缺失回退
 │   │   ├── color.go              # pi 色彩管线（OKHSL/OKLCH/hex/256 色）
 │   │   ├── themes/               # 内置 dark.json / light.json（pi 同源）
 │   │   ├── transcript.go         # 消息列表、折叠状态机、滚动锚点与跟随状态
+│   │   ├── selection.go          # 消息区鼠标划选：坐标、取词/取行、反显高亮
 │   │   ├── editor.go             # 多行编辑器、CJK、粘贴折叠、历史、undo
-│   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型）与 cwd 行
+│   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型、瞬时提示）与 cwd 行
 │   │   ├── completion.go         # / 命令、@ 文件补全（遵守 .gitignore）
 │   │   ├── commands.go           # 内置斜杠命令与参数解析
 │   │   ├── startup.go            # 启动头与 [Context]/[Skills]/[Prompts]/[Compat]

@@ -238,6 +238,7 @@ func (h *tuiHost) metaFor(ag *agent.Agent) tui.Meta {
 		AgentDir:          h.agentDir,
 		ThemeName:         h.settings.Theme,
 		HideThinking:      h.settings.HideThinkingBlock,
+		CopyOnSelect:      h.settings.FullscreenCopyOnSelect,
 		Meter:             h.ezpi.Meter,
 		CompactionEnabled: h.settings.Compaction.Enabled,
 		StatusLine:        true,

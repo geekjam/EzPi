@@ -22,6 +22,9 @@ type Status struct {
 	Model         string
 	Thinking      string
 	Cwd           string
+
+	// Notice replaces the model label with a transient message (copy feedback).
+	Notice string
 }
 
 // FormatCwd renders the working directory hint above the status line.
@@ -76,6 +79,9 @@ func statusLeft(status Status) string {
 }
 
 func statusRight(status Status) string {
+	if status.Notice != "" {
+		return status.Notice
+	}
 	model := status.Model
 	if model == "" && status.Provider == "" {
 		return ""

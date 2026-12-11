@@ -107,9 +107,10 @@ E:\MyWork\textkit
 | `Ctrl+T` | 折叠 / 展开 thinking |
 | `Ctrl+P` / `Alt+P` | 下一个 / 上一个模型 |
 | `Ctrl+G` | 用 `$VISUAL` / `$EDITOR` 写消息 |
-| `Ctrl+X` | 复制最近一条 assistant 回复 |
+| `Ctrl+X` | 复制最近一条 assistant 回复（`fullscreenCopyOnSelect=false` 且存在选区时复制选区） |
 | `Alt+Enter` | 把消息排队为 follow-up |
 | `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
+| 鼠标拖拽（消息区） | 划选文本并反显高亮，松手自动复制；双击选词、三击选行；拖出视口边缘自动滚动 |
 | `Ctrl+Home` / `Ctrl+End` | 跳到对话顶部 / 底部（到底恢复自动跟随） |
 | `Ctrl+R` | 搜索输入历史 |
 | `?` / `/hotkeys` | 快捷键列表 |
@@ -245,6 +246,7 @@ ezpi version
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
 | `enabledModels` / `--model` 模式 | 模型循环与选择器的范围 |
 | `hideThinkingBlock` | 隐藏 thinking 块 |
+| `fullscreenCopyOnSelect` | 消息区拖选后松手自动复制（默认 `true`，与 pi 同义）；`false` 时改用 `Ctrl+X` 复制选区 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
 | `compaction` | `enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides`（与 pi 同义） |
 | `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs`、`retry.provider.*` |

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/keymap"
@@ -51,6 +53,7 @@ type Meta struct {
 	Meter             bool
 	CompactionEnabled bool
 	StatusLine        bool
+	CopyOnSelect      bool
 
 	Trusted     bool
 	ProjectRoot string
@@ -149,6 +152,13 @@ type App struct {
 	showStatus bool
 	quit       bool
 
+	// Mouse text selection. View writes the render state; Update reads it.
+	sel             selection
+	copyOnSelect    bool
+	copyNoticeGen   int
+	selScrollGen    int
+	selScrollActive bool
+
 	// jumpHint is the hit box of the "jump to latest" pill. View writes it
 	// while composing the separator row; Update reads it for mouse clicks.
 	hintRow   int
@@ -224,9 +234,26 @@ type mcpToolsMsg struct {
 type pathDoneMsg struct{ err error }
 type copyDoneMsg struct{ err error }
 
+// selectionCopyMsg reports the clipboard result of a mouse selection.
+type selectionCopyMsg struct {
+	chars int
+	err   error
+}
+
+// copyNoticeClearMsg expires a transient status-line notice.
+type copyNoticeClearMsg struct{ gen int }
+
+// selectionScrollTickMsg drives edge auto-scroll while dragging a selection.
+type selectionScrollTickMsg struct{ gen int }
+
 const (
 	statusLines    = 2 // cwd + metrics
 	maxCompletions = 5
+
+	// doubleClickWindow mirrors pi's double-click interval.
+	doubleClickWindow       = 500 * time.Millisecond
+	selectionScrollInterval = 50 * time.Millisecond
+	copyNoticeDuration      = 1500 * time.Millisecond
 )
 
 // New builds the interactive model.
@@ -244,16 +271,17 @@ func New(opts Options) *App {
 		keys = keymap.New(keymap.Defaults(""), nil)
 	}
 	app := &App{
-		host:       opts.Host,
-		meta:       opts.Meta,
-		theme:      theme,
-		keys:       keys,
-		startup:    opts.Startup,
-		now:        now,
-		transcript: NewTranscript(theme),
-		editor:     NewEditor(),
-		spinner:    render.NewSpinner(agent.ActivityWorking),
-		showStatus: true,
+		host:         opts.Host,
+		meta:         opts.Meta,
+		theme:        theme,
+		keys:         keys,
+		startup:      opts.Startup,
+		now:          now,
+		transcript:   NewTranscript(theme),
+		editor:       NewEditor(),
+		spinner:      render.NewSpinner(agent.ActivityWorking),
+		showStatus:   true,
+		copyOnSelect: opts.Meta.CopyOnSelect,
 	}
 	app.transcript.SetKeyExpand(keys.Key(keymap.ActionToolsExpand))
 	app.transcript.SetHideThinking(opts.Meta.HideThinking)
@@ -329,9 +357,18 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case tea.MouseClickMsg:
-		if m := msg.Mouse(); a.hintShown && m.Button == tea.MouseLeft &&
-			m.Y == a.hintRow && m.X >= a.hintX && m.X < a.hintX+a.hintW {
-			a.transcript.ScrollToBottom()
+		return a, a.mouseClickSelection(msg.Mouse())
+	case tea.MouseMotionMsg:
+		return a, a.mouseMotionSelection(msg.Mouse())
+	case tea.MouseReleaseMsg:
+		return a, a.mouseReleaseSelection(msg.Mouse())
+	case selectionScrollTickMsg:
+		return a, a.applySelectionScrollTick(msg)
+	case selectionCopyMsg:
+		return a, a.applySelectionCopy(msg)
+	case copyNoticeClearMsg:
+		if msg.gen == a.copyNoticeGen {
+			a.status.Notice = ""
 		}
 		return a, nil
 	case agentEventMsg:
@@ -472,11 +509,12 @@ func (a *App) View() tea.View {
 
 	var lines []string
 	if a.overlay != overlayNone {
+		a.sel.clear()
 		lines = a.overlayLines(width, transcriptHeight)
 	} else {
-		lines = strings.Split(a.transcript.View(), "\n")
-		if len(lines) == 1 && lines[0] == "" {
-			lines = nil
+		visible, first := a.transcript.VisibleLines()
+		for i, line := range visible {
+			lines = append(lines, a.highlightLine(line, first+i))
 		}
 		// Pin the editor and status line to the bottom of the screen.
 		for len(lines) < transcriptHeight {
@@ -629,6 +667,11 @@ func (a *App) hotkeysView() string {
 
 func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	actions := a.keys.ActionsFor(msg)
+	// Esc drops a mouse selection first but keeps its normal meaning (cancel
+	// the run, close a picker); the key is never swallowed.
+	if containsAction(actions, keymap.ActionSelectCancel) || containsAction(actions, keymap.ActionInterrupt) {
+		a.sel.clear()
+	}
 	if a.overlay != overlayNone {
 		return a.handleOverlay(actions, msg)
 	}
@@ -818,6 +861,13 @@ func (a *App) dispatch(action keymap.Action, msg tea.KeyPressMsg) (tea.Cmd, bool
 	case keymap.ActionThinkingCycle:
 		return a.cycleThinking(1), true
 	case keymap.ActionMessageCopy:
+		// pi copies the active selection only when copy-on-select is off;
+		// otherwise ctrl+x stays bound to the last assistant reply.
+		if !a.copyOnSelect {
+			if text := a.selectedText(); text != "" {
+				return a.copySelectionCmd(text), true
+			}
+		}
 		return a.copyLast(), true
 	case keymap.ActionMessageFollow:
 		text := strings.TrimSpace(a.editor.ExpandedText())
@@ -1480,6 +1530,8 @@ func (a *App) applyReload(msg reloadedMsg) tea.Cmd {
 	}
 	a.runner = msg.runner
 	a.meta = msg.meta
+	a.copyOnSelect = msg.meta.CopyOnSelect
+	a.sel = selection{}
 	a.status = Status{Cwd: a.meta.Cwd, Provider: a.meta.Provider, Model: a.meta.Model, Thinking: a.meta.Thinking, ContextWindow: a.contextWindow()}
 	a.transcript = NewTranscript(a.theme)
 	a.transcript.SetKeyExpand(a.keys.Key(keymap.ActionToolsExpand))
@@ -1587,6 +1639,250 @@ func historyEntries(history []pi.Message) []*Entry {
 		}
 	}
 	return entries
+}
+
+// currentTime tolerates Apps built directly in tests, which leave now nil.
+func (a *App) currentTime() time.Time {
+	if a.now == nil {
+		return time.Now()
+	}
+	return a.now()
+}
+
+// mouseClickSelection starts a new transcript selection. A click on the
+// jump-to-latest pill wins over starting a selection, matching pi where the
+// scroll-to-end indicator is a component that consumes the press.
+func (a *App) mouseClickSelection(m tea.Mouse) tea.Cmd {
+	if a.hintShown && m.Button == tea.MouseLeft &&
+		m.Y == a.hintRow && m.X >= a.hintX && m.X < a.hintX+a.hintW {
+		a.sel.clear()
+		a.transcript.ScrollToBottom()
+		return nil
+	}
+	if m.Button != tea.MouseLeft || a.overlay != overlayNone || a.width <= 0 {
+		return nil
+	}
+	visible, first := a.transcript.VisibleLines()
+	if m.Y < 0 || m.Y >= len(visible) {
+		a.sel.clear()
+		return nil
+	}
+	a.stopSelectionScroll()
+
+	line := visible[m.Y]
+	col := clamp(m.X, 0, a.width-1)
+	from, to := cellRange(line, col)
+	point := selPoint{line: first + m.Y, start: from, end: to}
+
+	wordFrom, wordTo, wordOK := wordRange(line, col)
+	now := a.currentTime()
+	count := 1
+	if wordOK && a.sel.lastClick.line == point.line &&
+		now.Sub(a.sel.lastClickAt) <= doubleClickWindow &&
+		a.sel.lastWordFrom == wordFrom && a.sel.lastWordTo == wordTo {
+		count = a.sel.clickCount%3 + 1
+	}
+	a.sel.clickCount = count
+	a.sel.lastClickAt = now
+	a.sel.lastClick = point
+	a.sel.lastWordFrom, a.sel.lastWordTo = wordFrom, wordTo
+	a.sel.press = true
+	a.sel.dragged = false
+	a.sel.autoScroll = 0
+
+	switch {
+	case count == 2 && wordOK:
+		a.sel.anchor = selPoint{line: point.line, start: wordFrom, end: wordFrom}
+		a.sel.focus = selPoint{line: point.line, start: wordTo, end: wordTo}
+	case count == 3:
+		width := ansi.StringWidth(line)
+		a.sel.anchor = selPoint{line: point.line}
+		a.sel.focus = selPoint{line: point.line, start: width, end: width}
+	default:
+		a.sel.anchor = point
+		a.sel.focus = point
+	}
+	return nil
+}
+
+// mouseMotionSelection moves the focus while the left button is held and
+// keeps edge auto-scroll armed when the pointer leaves the transcript.
+func (a *App) mouseMotionSelection(m tea.Mouse) tea.Cmd {
+	if !a.sel.press || m.Button != tea.MouseLeft || a.width <= 0 {
+		return nil
+	}
+	visible, first := a.transcript.VisibleLines()
+	if len(visible) == 0 {
+		return nil
+	}
+	a.sel.dragged = true
+	a.sel.lastClickAt = time.Time{}
+
+	dir := 0
+	row := m.Y
+	if row < 0 {
+		dir = -1
+		row = 0
+	} else if row >= len(visible) {
+		dir = 1
+		row = len(visible) - 1
+	}
+	line := visible[row]
+	from, to := cellRange(line, clamp(m.X, 0, a.width-1))
+	a.sel.focus = selPoint{line: first + row, start: from, end: to}
+	return a.updateSelectionAutoScroll(dir)
+}
+
+// mouseReleaseSelection finalizes a drag: the highlight stays and the text is
+// copied unless fullscreenCopyOnSelect is off. A plain click only clears.
+func (a *App) mouseReleaseSelection(m tea.Mouse) tea.Cmd {
+	if !a.sel.press {
+		return nil
+	}
+	a.sel.press = false
+	a.stopSelectionScroll()
+
+	if a.sel.dragged && a.width > 0 {
+		if visible, first := a.transcript.VisibleLines(); len(visible) > 0 {
+			row := clamp(m.Y, 0, len(visible)-1)
+			line := visible[row]
+			from, to := cellRange(line, clamp(m.X, 0, a.width-1))
+			a.sel.focus = selPoint{line: first + row, start: from, end: to}
+		}
+	}
+	if a.sel.clickCount <= 1 && !a.sel.dragged {
+		a.sel.clear()
+		return nil
+	}
+	text := a.sel.text(a.transcript.Lines())
+	if text == "" {
+		a.sel.clear()
+		return nil
+	}
+	if !a.copyOnSelect {
+		return nil
+	}
+	return a.copySelectionCmd(text)
+}
+
+// updateSelectionAutoScroll starts or re-arms the 50ms edge scroll chain.
+func (a *App) updateSelectionAutoScroll(dir int) tea.Cmd {
+	if dir == 0 {
+		a.stopSelectionScroll()
+		return nil
+	}
+	if a.selScrollActive && dir == a.sel.autoScroll {
+		return nil
+	}
+	a.sel.autoScroll = dir
+	a.selScrollGen++
+	a.selScrollActive = true
+	return a.selectionScrollTick(a.selScrollGen)
+}
+
+// stopSelectionScroll invalidates a pending tick and clears the direction.
+func (a *App) stopSelectionScroll() {
+	if !a.selScrollActive && a.sel.autoScroll == 0 {
+		return
+	}
+	a.sel.autoScroll = 0
+	a.selScrollActive = false
+	a.selScrollGen++
+}
+
+func (a *App) selectionScrollTick(gen int) tea.Cmd {
+	return tea.Tick(selectionScrollInterval, func(time.Time) tea.Msg {
+		return selectionScrollTickMsg{gen: gen}
+	})
+}
+
+// applySelectionScrollTick scrolls one line and extends the focus to the line
+// that entered the viewport, stopping when the transcript hits an edge.
+func (a *App) applySelectionScrollTick(msg selectionScrollTickMsg) tea.Cmd {
+	if msg.gen != a.selScrollGen || !a.sel.press || a.sel.autoScroll == 0 {
+		return nil
+	}
+	before := a.transcript.startLine()
+	a.transcript.ScrollLines(a.sel.autoScroll)
+	if a.transcript.startLine() == before {
+		a.stopSelectionScroll()
+		return nil
+	}
+	visible, first := a.transcript.VisibleLines()
+	if len(visible) == 0 {
+		a.stopSelectionScroll()
+		return nil
+	}
+	row := len(visible) - 1
+	if a.sel.autoScroll < 0 {
+		row = 0
+	}
+	line := visible[row]
+	from, to := cellRange(line, clamp(a.sel.focus.start, 0, ansi.StringWidth(line)))
+	a.sel.focus = selPoint{line: first + row, start: from, end: to}
+	a.sel.dragged = true
+	return a.selectionScrollTick(msg.gen)
+}
+
+// copySelectionCmd writes the selected text through the host clipboard.
+func (a *App) copySelectionCmd(text string) tea.Cmd {
+	host := a.host
+	if host == nil {
+		return nil
+	}
+	chars := utf8.RuneCountInString(text)
+	return func() tea.Msg {
+		return selectionCopyMsg{chars: chars, err: host.CopyText(text)}
+	}
+}
+
+// applySelectionCopy shows the transient status-line feedback for a copy.
+func (a *App) applySelectionCopy(msg selectionCopyMsg) tea.Cmd {
+	if msg.err != nil {
+		a.note("copy failed: " + msg.err.Error())
+		return nil
+	}
+	a.copyNoticeGen++
+	a.status.Notice = fmt.Sprintf("copied %d chars", msg.chars)
+	gen := a.copyNoticeGen
+	return tea.Tick(copyNoticeDuration, func(time.Time) tea.Msg {
+		return copyNoticeClearMsg{gen: gen}
+	})
+}
+
+// selectedText returns the current selection as plain text.
+func (a *App) selectedText() string {
+	return a.sel.text(a.transcript.Lines())
+}
+
+// highlightLine wraps the selected cell range of one rendered transcript
+// line in reverse video. The cached line is never modified.
+func (a *App) highlightLine(line string, abs int) string {
+	from, to, ok := a.selectedSpan(line, abs)
+	if !ok {
+		return line
+	}
+	return highlightSelection(line, from, to)
+}
+
+// selectedSpan returns the selected half-open cell range of an absolute line.
+func (a *App) selectedSpan(line string, abs int) (from, to int, ok bool) {
+	start, end, ok := a.sel.ordered()
+	if !ok || abs < start.line || abs > end.line {
+		return 0, 0, false
+	}
+	width := ansi.StringWidth(line)
+	from, to = 0, width
+	if abs == start.line {
+		from = clamp(start.start, 0, width)
+	}
+	if abs == end.line {
+		to = clamp(end.end, 0, width)
+	}
+	if to <= from {
+		return 0, 0, false
+	}
+	return from, to, true
 }
 
 // Run starts the interactive program.

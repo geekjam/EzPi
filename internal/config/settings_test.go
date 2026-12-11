@@ -37,6 +37,9 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if s.HTTPIdleTimeoutMs != 300000 {
 		t.Errorf("httpIdleTimeoutMs = %d", s.HTTPIdleTimeoutMs)
 	}
+	if !s.FullscreenCopyOnSelect {
+		t.Error("fullscreenCopyOnSelect should default to true")
+	}
 	if len(s.raw) != 0 {
 		t.Errorf("raw = %#v, want empty", s.raw)
 	}
@@ -183,6 +186,36 @@ func TestSaveSettingsNestedKey(t *testing.T) {
 	}
 	if _, ok := reloaded.raw["theme"]; ok {
 		t.Error("Save invented a theme key that was never set")
+	}
+}
+
+func TestFullscreenCopyOnSelect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	data := `{"fullscreenCopyOnSelect": false, "futureKey": true}`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.FullscreenCopyOnSelect {
+		t.Error("explicit false must win over the default")
+	}
+
+	s.Set("theme", "dark")
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.FullscreenCopyOnSelect {
+		t.Error("fullscreenCopyOnSelect lost on save")
+	}
+	if _, ok := reloaded.raw["futureKey"]; !ok {
+		t.Error("unknown key was dropped on save")
 	}
 }
 

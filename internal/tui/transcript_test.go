@@ -166,6 +166,36 @@ func TestTranscriptEmpty(t *testing.T) {
 	tr.ScrollToBottom()
 }
 
+func TestTranscriptVisibleLines(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 4)
+	for i := 0; i < 10; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: fmt.Sprintf("entry %d", i)})
+	}
+	visible, first := tr.VisibleLines()
+	if len(visible) != 4 {
+		t.Fatalf("visible lines = %d, want 4", len(visible))
+	}
+	if first != 6 {
+		t.Errorf("first = %d, want 6 (tail)", first)
+	}
+	if got := strings.Split(tr.View(), "\n"); len(got) != len(visible) {
+		t.Errorf("View has %d lines, VisibleLines has %d", len(got), len(visible))
+	}
+
+	tr.ScrollLines(-3)
+	visible, first = tr.VisibleLines()
+	if first != 3 || len(visible) != 4 {
+		t.Errorf("after scroll: first=%d len=%d; want 3/4", first, len(visible))
+	}
+	if got := strings.Split(tr.View(), "\n"); len(got) != len(visible) {
+		t.Errorf("scrolled View has %d lines, VisibleLines has %d", len(got), len(visible))
+	}
+	if !strings.Contains(stripANSI(strings.Join(visible, "\n")), "entry 3") {
+		t.Errorf("first visible line missing:\n%s", strings.Join(visible, "\n"))
+	}
+}
+
 func TestTranscriptReArmsFollowAtBottom(t *testing.T) {
 	tr := NewTranscript(testTheme(t))
 	tr.SetSize(40, 4)

@@ -25,6 +25,7 @@ type Settings struct {
 	ModelThinkingLevels    map[string]string
 	EnabledModels          []string
 	HideThinkingBlock      bool
+	FullscreenCopyOnSelect bool
 	Theme                  string
 	Compaction             Compaction
 	Retry                  Retry
@@ -142,6 +143,10 @@ func (s *Settings) decode() {
 	s.ModelThinkingLevels = asStringMap(s.raw["modelThinkingLevels"])
 	s.EnabledModels = asStringSlice(s.raw["enabledModels"])
 	s.HideThinkingBlock = asBool(s.raw["hideThinkingBlock"])
+	s.FullscreenCopyOnSelect = true
+	if v := asBoolPtr(s.raw["fullscreenCopyOnSelect"]); v != nil {
+		s.FullscreenCopyOnSelect = *v
+	}
 	s.Theme = defaultTheme
 	if v := asString(s.raw["theme"]); v != "" {
 		s.Theme = v

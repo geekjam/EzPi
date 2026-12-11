@@ -274,18 +274,36 @@ func (t *Transcript) TotalLines() int {
 	return len(t.lines)
 }
 
-// View renders the visible slice of the transcript.
-func (t *Transcript) View() string {
+// Lines returns every rendered line of the transcript. Callers must not
+// mutate the slice or its strings; rendered blocks are cached.
+func (t *Transcript) Lines() []string {
+	t.flatten()
+	return t.lines
+}
+
+// VisibleLines returns the rendered lines currently inside the viewport and
+// the absolute line number of the first one, so callers can map a screen row
+// to a line (mouse selection).
+func (t *Transcript) VisibleLines() ([]string, int) {
 	t.flatten()
 	if len(t.lines) == 0 {
-		return ""
+		return nil, 0
 	}
 	start := t.startLine()
 	end := start + t.height
 	if end > len(t.lines) {
 		end = len(t.lines)
 	}
-	return strings.Join(t.lines[start:end], "\n")
+	return t.lines[start:end], start
+}
+
+// View renders the visible slice of the transcript.
+func (t *Transcript) View() string {
+	lines, _ := t.VisibleLines()
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (t *Transcript) startLine() int {
