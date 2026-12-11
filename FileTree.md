@@ -1,6 +1,6 @@
 # FileTree —— 目录结构与职责
 
-本文档描述 ezpi 仓库的**目标结构**（尚未实现，供 `/ezplan` 拆解任务）。原则：
+本文档描述 ezpi 的实际仓库结构（v1 已落地）与运行时文件布局。原则：
 
 1. 可执行入口只有 `cmd/ezpi`；其余全部在 `internal/`，不对外暴露 API。
 2. `internal/pi` 只负责 **pi 的格式兼容**（会话、消息、技能、模板、主题），不负责"从哪读"；路径与文件读取在 `internal/config`。
@@ -10,14 +10,14 @@
 
 ```text
 ezpi/
-├── go.mod                        # module github.com/cnjam/ezpi（初始化时可按实际仓库改）
+├── go.mod                        # module github.com/cnjam/ezpi
 ├── go.sum
 ├── LICENSE                       # MIT
 ├── README.md                     # 项目说明（入口文档）
 ├── FileTree.md                   # 本文件
 ├── Standards.md                  # 编码与兼容规范
-├── Makefile                      # build / test / lint / release 快捷入口
-├── .github/workflows/ci.yml      # gofmt、go vet、staticcheck、go test（Linux/macOS/Windows 三平台）
+├── Makefile                      # build / test / race / vet / fmt / lint
+├── .task/archive/                # 已完成任务的拆分记录（001–014）
 ├── cmd/
 │   └── ezpi/
 │       └── main.go               # 唯一 main：解析 os.Args，交给 internal/cli
@@ -28,13 +28,13 @@ ezpi/
 │   │   ├── run.go                # 交互与无头的入口（选择 TUI 或 headless）
 │   │   ├── models.go             # ezpi models
 │   │   ├── auth.go               # ezpi auth list|set|remove
+│   │   ├── clipboard.go          # 剪贴板编码：NUL 结尾的 UTF-16（CF_UNICODETEXT）
+│   │   ├── clipboard_windows.go  # Win32 原生剪贴板（避开 clip.exe 的代码页乱码）
+│   │   ├── clipboard_other.go    # macOS pbcopy / Linux wl-copy、xclip
 │   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
 │   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
 │   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任
-│   │   ├── clipboard.go          # 剪贴板编码：NUL 结尾的 UTF-16（CF_UNICODETEXT）
-│   │   ├── clipboard_windows.go  # Win32 原生剪贴板（避开 clip.exe 的代码页乱码）
-│   │   ├── clipboard_other.go    # macOS pbcopy / Linux wl-copy、xclip
 │   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]）
 │   │   ├── skills.go             # ezpi skills [--json]
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
@@ -65,7 +65,9 @@ ezpi/
 │   ├── provider/                 # 模型协议适配
 │   │   ├── provider.go           # Provider 接口、Registry、统一的错误类型
 │   │   ├── types.go              # Request / Stream / Event / ToolSpec
-│   │   ├── anthropic/            # anthropic-messages（SSE，含 thinking 与 cache 字段）
+│   │   ├── anthropic/            # anthropic-messages
+│   │   │   ├── client.go         # SSE、thinking、cache_control、参数截断容错
+│   │   │   └── usage.go          # anthropic usage 字段映射
 │   │   ├── openai/
 │   │   │   ├── responses.go      # openai-responses（含 reasoning、store/stream 约束）
 │   │   │   ├── completions.go    # openai-completions（含 reasoning_effort 等兼容开关）
@@ -81,7 +83,8 @@ ezpi/
 │   │   ├── activity.go           # 工作行文案（活动短语、bash 命令单行化）
 │   │   └── queue.go              # steering / follow-up 消息队列
 │   ├── context/                  # 模型可编辑上下文
-│   │   ├── context.go            # context.json 读写、校验、规范化、备份
+│   │   ├── context.go            # context.json 读写、规范化、备份
+│   │   ├── validate.go           # 角色/工具配对/图片裁剪校验
 │   │   ├── watch.go              # mtime+size+hash 变更检测
 │   │   ├── edit.go               # 变更应用、before/after token 统计、事件
 │   │   ├── compact.go            # 自动压缩与最后兜底压缩
@@ -119,6 +122,7 @@ ezpi/
 │   │   ├── startup.go            # 启动头与 [Context]/[Skills]/[Prompts]/[Compat]
 │   │   ├── resources.go          # 可重载资源包（Meta/启动头/键位/主题）
 │   │   ├── render/
+│   │   │   ├── render.go         # 渲染层公共入口与主题接口
 │   │   │   ├── message.go        # 用户/assistant 消息渲染
 │   │   │   ├── markdown.go       # glamour 渲染与代码块配色
 │   │   │   ├── tool.go           # rail 块：$ 命令行（截断/展开）、折叠提示、失败展开
@@ -159,6 +163,7 @@ ezpi/
     ├── e2e_headless_test.go
     ├── e2e_sessions_test.go
     ├── e2e_context_test.go
+    ├── e2e_mcp_test.go
     └── e2e_resources_test.go   # 信任开关、技能清单、模板展开、MCP 调用
 ```
 
@@ -199,14 +204,14 @@ ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下
 | `skills/**/SKILL.md` | ✅ | ❌ | 用户级技能 |
 | `prompts/*.md` | ✅ | ❌ | 提示词模板 |
 | `themes/*.json` | ✅ | ❌ | 主题 |
-| `sessions/--<path>--/*.jsonl` | ✅ | ✅ | pi v3 会话；ezpi 写的会话 pi 可 resume |
+| `sessions/--<path>--/*.jsonl` | ✅ | ✅ | pi v3 会话（格式对齐；尚未用真实 pi CLI 做自动化互操作验证） |
 | `extensions/`、`packages`（settings 中） | 探测 | ❌ | 仅警告 |
 
 ### 3.2 ezpi 自己新增的文件（`<agent-dir>/ezpi.json` 与 `ezpi/` 子目录；pi 会忽略）
 
 ```text
 <agent-dir>/
-├── ezpi.json                    可选，ezpi 自己的设置（bash 超时、限额、hooks、meter）
+├── ezpi.json                    可选，ezpi 自己的设置（bash 超时、限额、meter；hooks 已解析但 v1 不执行）
 └── ezpi/
     ├── sessions/
     │   └── <session-id>/
@@ -214,8 +219,6 @@ ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下
     │       ├── context.bak.json 上一份通过校验的版本
     │       ├── journal.jsonl    模型调用日志（token/费用/耗时/重试/压缩）
     │       └── outputs/         detached 命令日志、压缩归档
-    └── cache/
-        └── pricing.json         可选的价格表缓存（离线用）
 ```
 
 会话的**权威记录**始终是 pi 的 JSONL；`ezpi/sessions/<id>/` 只是运行期辅助数据，删除它不影响会话能 resume（上下文会从 JSONL 重建）。

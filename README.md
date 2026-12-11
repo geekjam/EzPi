@@ -7,7 +7,7 @@
 - 语言 / 运行时：Go（单一静态二进制，无运行时依赖）
 - 界面：终端全屏 TUI（Bubble Tea）+ 无头 `-p` / `--json`
 - 配置：直接读写 `~/.pi/agent`（`PI_CODING_AGENT_DIR` 可改）
-- 状态：**实现中**。M0 骨架（配置层、`ezpi models/auth/doctor/version`）与 M1 无头运行时（三个 provider、agent 循环、bash 工具、`-p`/`--json`）已完成；M2 会话进行中。任务拆分与进度见 `.task/`。
+- 状态：**v1 主体已完成**。M0–M5 全部完成：配置层与无头运行时、pi v3 会话与 resume、模型自管上下文与仪表盘、终端 TUI、pi 资源与 MCP；001–014 任务已归档。M6 可选打磨（`/undo` 快照、图片输入、`/tree`、RPC）尚未开始。任务拆分与进度见 `.task/archive/`。
 
 ---
 
@@ -116,10 +116,10 @@ E:\MyWork\textkit
 | `Ctrl+L` | 打开模型选择器 |
 | `Shift+Tab` | 循环 thinking level |
 | `Ctrl+T` | 折叠 / 展开 thinking |
-| `Ctrl+P` / `Alt+P` | 下一个 / 上一个模型 |
+| `Ctrl+P` / `Shift+Ctrl+P` | 下一个 / 上一个模型（Windows/WSL 上后退键为 `Alt+P`） |
 | `Ctrl+G` | 用 `$VISUAL` / `$EDITOR` 写消息 |
 | `Ctrl+X` | 复制最近一条 assistant 回复（`fullscreenCopyOnSelect=false` 且存在选区时复制选区） |
-| `Alt+Enter` | 把消息排队为 follow-up |
+| `Alt+Enter` | 把消息排队为 follow-up（Windows/WSL 上还有 `Ctrl+Q`） |
 | `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
 | 鼠标拖拽（消息区） | 划选文本并反显高亮，松手自动复制；双击选词、三击选行；拖出视口边缘自动滚动 |
 | 鼠标单击（折叠块） | 展开 / 收起该 tool 或 thinking 块；`hideThinkingBlock=true` 时 thinking 忽略点击 |
@@ -133,13 +133,13 @@ E:\MyWork\textkit
 |---|---|
 | `/model [provider/model]` | 选择模型（写回 `settings.json` 的 `defaultProvider` / `defaultModel`） |
 | `/thinking [level]` | 设置思考等级（写回 `defaultThinkingLevel`） |
-| `/settings` | 常用设置（主题、thinking、压缩、状态行） |
+| `/settings` | 常用设置（主题、thinking、压缩、状态行、meter） |
 | `/new` | 新会话 |
 | `/resume` | 恢复会话（列出 pi 的 sessions 目录） |
 | `/name [name]` | 会话命名（写 `session_info` 条目） |
-| `/fork` / `/clone` | 从当前点分叉 / 复制会话 |
+| `/fork` / `/clone` | 把当前分支复制成新会话（`parentSession` 指向原会话；v1 两者行为相同） |
 | `/session` | 当前会话信息与统计 |
-| `/compact [instructions]` | 手动压缩上下文 |
+| `/compact` | 手动压缩上下文（v1 忽略附加指令，会提示暂不支持） |
 | `/context` | 用 `$EDITOR` 打开模型可编辑的 `context.json` |
 | `/copy` | 复制最近回复（Markdown） |
 | `/export [path]` | 导出会话（Markdown / HTML） |
@@ -169,9 +169,9 @@ E:\MyWork\textkit
 | `skills/` | 技能 | 读取（用户级 + 受信任项目的 `.pi/skills/`） |
 | `prompts/` | 提示词模板 | 读取（用户级 + 受信任项目的 `.pi/prompts/`，支持 `$1`、`$@`、`${1:-default}` 等替换） |
 | `themes/` | 主题 | 读取（`name` / `vars` / `colors` 子集；支持十六进制、256 色索引、变量引用；`oklch` / `okhsl` 尽力解析，失败回退内置主题并警告） |
-| `sessions/` | 会话 | **读写同一目录、同一 pi v3 JSONL 格式**：ezpi 的会话 pi 可以 `--resume`，pi 的会话 ezpi 也可以 |
+| `sessions/` | 会话 | **读写同一目录、同一 pi v3 JSONL 格式**：格式与 pi 对齐，可互相 `--resume`（尚未用真实 pi CLI 做自动化互操作验证） |
 | `extensions/`、`packages` | pi 扩展/包 | 不执行；启动时在 `[Compat]` 区列出并警告 |
-| `models-store.json` | 模型目录缓存 | 读取（若存在）；ezpi 不主动刷新 |
+| `models-store.json` | 模型目录缓存 | v1 未读取；模型与价格只来自 `models.json` 和内置价格表 |
 
 MCP 工具默认启用：启动时并行连接 `mcp.json` 中 `enabled != false` 的服务器，工具名统一为 `<server>_<tool>`（非法字符替换为 `_`，总长 64，重名追加 `-2`）。连接失败的服务器只产生启动警告，不影响其余工具；结果按 `tool_output_max_chars` 截断。`ezpi mcp` 与 `/mcp` 仍用于管理与检查。项目 `.pi/mcp.json` 不读取（§13）。
 
@@ -181,8 +181,8 @@ MCP 工具默认启用：启动时并行连接 `mcp.json` 中 `enabled != false`
 |---|---|
 | `PI_CODING_AGENT_DIR` | 覆盖 agent 目录；`EZPI_AGENT_DIR` 作为别名，优先级更高 |
 | `PI_CODING_AGENT_SESSION_DIR` / `--session-dir` | 覆盖会话目录 |
-| `PI_OFFLINE` | 关闭任何非模型网络活动（ezpi 本身没有更新检查，兼容保留） |
-| `PI_TUI_ESC_TIMEOUT` | 单独 Esc 的等待毫秒数 |
+| `PI_OFFLINE` | v1 未读取：ezpi 没有更新检查；唯一非模型网络活动是启动时连接 MCP，目前不受该变量控制 |
+| `PI_TUI_ESC_TIMEOUT` | v1 未支持（Esc 由 TUI 框架直接处理） |
 | `VISUAL` / `EDITOR` | 外部编辑器 |
 | `HTTP_PROXY` / `HTTPS_PROXY` | 出站代理 |
 | `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` … | 供应商密钥；解析顺序（与 pi 一致）：`auth.json` 的凭据 → `models.json` 的 `apiKey` → 供应商默认环境变量 |
@@ -227,9 +227,9 @@ ezpi doctor                   离线自检（配置、密钥、shell、会话目
 ezpi version
 ```
 
-常用 flags：`-c/--continue`、`--resume [ID]`、`--fork`、`-p/--print`、`--json`、`--model`、`--provider`、`--thinking`、`--session-dir`、`--agent-dir`、`--use-theme`。
+常用 flags：`-c/--continue`、`--resume [ID]`、`--fork`、`-p/--print`、`--json`、`--model`、`--provider`、`--thinking`、`--session-dir`、`--agent-dir`、`--use-theme`。`--model` 只做精确匹配（`model` 或 `provider/model`），不支持通配模式。
 
-`--resume` 不带 ID 时恢复当前目录最近的会话；`--fork` 把选中的会话复制成新会话，新文件头部的 `parentSession` 指向原文件。TUI 选择器（`/resume`）在 005 实现。`sessions rm` 把 JSONL 移到 `<session-dir>/.trash/<--cwd-->/`，`sessions list` 忽略回收站。
+`--resume` 不带 ID 时恢复当前目录最近的会话；`--fork` 把选中的会话复制成新会话，新文件头部的 `parentSession` 指向原文件；TUI 里用 `/resume` 打开会话选择器。`sessions rm` 把 JSONL 移到 `<session-dir>/.trash/<--cwd-->/`，`sessions list` 忽略回收站。
 
 ### 6.2 `--json` 事件（schema 1）
 
@@ -259,17 +259,17 @@ ezpi version
 | `defaultProvider` / `defaultModel` | 启动默认模型；`/model` 写回 |
 | `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；`/thinking` 写回 |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
-| `enabledModels` / `--model` 模式 | 模型循环与选择器的范围 |
+| `enabledModels` | 已解析但 v1 未生效：模型循环与选择器列出 `models.json` 中全部受支持模型 |
 | `hideThinkingBlock` | 隐藏 thinking 块 |
 | `fullscreenCopyOnSelect` | 消息区拖选后松手自动复制（默认 `true`，与 pi 同义）；`false` 时改用 `Ctrl+X` 复制选区 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
 | `compaction` | `enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides`（与 pi 同义） |
-| `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs`、`retry.provider.*` |
+| `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs`（`retry.provider.*` 暂未支持） |
 | `sessionDir` | 会话存储目录 |
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
 | `httpProxy`、`httpIdleTimeoutMs` | 网络 |
-| `quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible` | 外观 |
-| `defaultTools` | 读取并提示：内置工具只有 `bash`，MCP 工具来自 `mcp.json`；出现别的工具名时警告并以 `bash` 运行 |
+| `quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible` | 已解析但 v1 未生效（外观使用内置固定值） |
+| `defaultTools` | `ezpi doctor` 会列出非 bash 的条目并警告；实际工具集始终是 `bash` + `mcp.json` 中的 MCP 工具 |
 
 未列出的键：读取时忽略，写回时原样保留。
 
@@ -299,7 +299,7 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`，pi 会忽�
 | `meter` | `true` | 是否追加每轮仪表盘行 |
 | `pricing_per_token` | `null` | 覆盖内置价格表：`{"input":..,"output":..,"cache_read":..,"cache_write":..}`（每 token 美元） |
 | `shell_environment_policy` | 继承全部 | `inherit`（`all`/`core`/`none`）、`exclude`、`include_only`、`set`、`ignore_default_excludes` |
-| `hooks` | 无 | `pre_bash`（非零退出可拦截命令）、`post_bash`、`post_turn`、`on_session_start` |
+| `hooks` | 无 | 已解析并保留，v1 不执行（`pre_bash` / `post_bash` / `post_turn` / `on_session_start` 均不会运行） |
 
 ## 8. 模型看到什么
 
@@ -345,7 +345,7 @@ MCP 工具的入参 schema 直接来自服务器的 `tools/list`；结果按 `to
 - `context.json` 是 provider 中立的消息列表：`{"version": 1, "messages": [...]}`，消息形状与 pi 一致（`role: user|assistant|toolResult`，内容块 `text|thinking|toolCall|image`）。
 - 每轮请求前检查 `mtime + size + hash`：变了就重新读取、校验、规范化后发送。**模型改过的版本就是下一轮发送的版本。**
 - 校验失败：保留上一份可用版本，并向 `context.json` 追加一条 `[ezpi] context.json failed to parse: …` 的 user 说明（同时写入会话的 `custom_message` 条目），让模型自己修正。
-- TUI 在对话中画一条横线：`─── context edited: 42.1k → 28.7k tokens ───`；正在执行写了 `context.json` 的命令时显示"模型正在编辑上下文"。
+- TUI 在对话中追加一行提示：`context edited: 42.1k → 28.7k tokens`（校验失败时显示 `context edit rejected: …`）。
 - 会话的持久记录仍是 pi v3 JSONL（真实发生过的全部内容）；`context.json` 只是"下一轮要发什么"。用 pi resume 这个会话时，pi 会从完整历史重建上下文——这是有意的取舍，写在 §12。
 - 请求边界兜底：每次请求前（以及用会话播种 `context.json` 时）配对工具调用与结果——缺失的结果补一条错误文本 `No result provided`，孤儿结果与 `stopReason` 为 `aborted`/`error` 的 assistant 消息被剔除。`context.Validate` 不因此硬拒整份文件。
 - 被取消的回合把已流出的 partial 以 `stopReason: aborted` 写入会话 JSONL，供 TUI 与 resume 展示；它不进入 `context.json`，也不会出现在下一轮请求里。
@@ -367,7 +367,7 @@ MCP 工具的入参 schema 直接来自服务器的 `tools/list`；结果按 `to
 
 ## 11. 目录结构
 
-见 [FileTree.md](FileTree.md)（目标仓库树 + 运行时用户文件）。核心分层：
+见 [FileTree.md](FileTree.md)（实际仓库树 + 运行时用户文件）。核心分层：
 
 ```text
 cmd/ezpi        入口
@@ -425,11 +425,13 @@ go vet ./... && gofmt -l .     # 静态检查
 |---|---|---|
 | M0 骨架 ✅ | `cmd/ezpi`、配置层（JSONC / agent dir）、`ezpi doctor`、`ezpi models` | 能读本机 `settings.json` + `models.json` 并列出模型 |
 | M1 无头跑通 ✅ | 三个协议 provider、agent 循环、bash 工具、`-p` 与 `--json` | `ezpi -p "echo hi"` 端到端成功；JSONL 事件齐全 |
-| M2 会话 | pi v3 JSONL 读写、`-c`/`--resume`、`ezpi sessions` | ezpi 写的会话 pi 能 resume，pi 写的 ezpi 能 resume |
+| M2 会话 ✅ | pi v3 JSONL 读写、`-c`/`--resume`、`ezpi sessions` | ezpi 写的会话 pi 能 resume，pi 写的 ezpi 能 resume（格式由 golden/样本测试覆盖，尚未跑真实 pi CLI 做自动化互操作） |
 | M3 TUI ✅ | 布局、折叠、状态行、键位、模型/thinking 选择器、`/` 与 `@` 补全 | 日常使用可替代 pi 的终端界面 |
-| M4 上下文与仪表盘 | `context.json` 监听/校验/归档、仪表盘行、费用表、兜底压缩 | 模型删减上下文后下一轮真的变短；`--json` 有 `context_edit` |
+| M4 上下文与仪表盘 ✅ | `context.json` 监听/校验/归档、仪表盘行、费用表、兜底压缩 | 模型删减上下文后下一轮真的变短；`--json` 有 `context_edit` |
 | M5 资源 ✅ | skills、prompts、themes、`mcp.json` + `ezpi mcp`、MCP 工具注册、trust | 现有 pi 技能/模板/主题直接可用；MCP 工具模型可调用 |
-| M6 打磨（可选） | `/undo` 快照、图片输入、`/tree`、RPC | —— |
+| M6 打磨（可选，未开始） | `/undo` 快照、图片输入、`/tree`、RPC | —— |
+
+M5 之后另有 007–014 八个打磨任务（工作行活动、智能滚动、鼠标选择、折叠点击、块视觉、MCP 工具注册、长会话健壮性），均已归档，见 `.task/archive/`。
 
 ## 16. 文档
 

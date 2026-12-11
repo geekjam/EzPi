@@ -29,6 +29,8 @@
 `charm.land/*` 是 Charmbracelet v2 的正式模块路径（`github.com/charmbracelet/*/v2` 已归档）；
 v2 的 `go` 指令下限是 1.26，因此 `go.mod` 与 CI 同步升到 1.26。
 
+> CI 尚未落地：仓库里没有 `.github/workflows/`，上述“CI 强制”项目前靠本地 `make fmt / vet / race / lint` 与发布前手工跑。
+
 不引入：cobra/viper（用标准库 `flag` + 手写路由）、testify（用标准库 + golden 文件）、任何 SDK（HTTP/SSE 用标准库）。
 
 ### 1.2 语言约定
@@ -260,7 +262,7 @@ type Stream interface {
 | detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<agent-dir>/ezpi/sessions/<id>/outputs/` |
 | 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
-| hooks | `pre_bash` 非零退出 → 命令不执行，输出作为错误结果返回；`post_bash`、`post_turn` 不影响结果 |
+| hooks | v1 只解析 `ezpi.json` 的 `hooks` 字段，不执行；后续版本再接入 `pre_bash`/`post_bash`/`post_turn`/`on_session_start` |
 
 MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.pi/mcp.json` 不读取（README §13）。
 
@@ -400,8 +402,8 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 | provider | 用 `internal/provider/fake` 与本地 SSE fixture；**绝不**调用真实 API、绝不读 `~/.pi/agent` 的真实密钥 |
 | TUI | 纯函数单测：状态行格式、折叠状态机、命令解析、编辑器粘贴/光标、主题与色彩解析；v1 不做渲染快照（用户决定），交互验收手工做 |
 | 端到端 | 假 provider + 真 bash 工具 + 临时目录；断言会话 JSONL 形状与 `--json` 事件序列 |
-| 兼容 | `testdata/sessions/` 里放真实 pi 生成的会话样本；ezpi 读→写→pi 能读（CI 有 pi 时跑，没有则跳过并报告） |
-| 竞态 | CI 跑 `go test -race ./...` |
+| 兼容 | `testdata/sessions/` 里放与 pi v3 真实形状一致的样本（手工构造）；ezpi 读写往返由 golden 覆盖，与真实 pi CLI 的互操作尚未自动化 |
+| 竞态 | 本地 `make race`（`go test -race ./...`） |
 | 覆盖率 | `internal/provider`、`internal/pi`、`internal/context` >= 80% |
 
 测试里禁止：真实网络、真实密钥、真实 `~/.pi/agent`、依赖系统时间的断言。
