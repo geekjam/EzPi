@@ -44,7 +44,8 @@ type Settings struct {
 }
 
 // Compaction mirrors the pi compaction settings. Enabled defaults to false in
-// ezpi when settings.json does not say otherwise (README.md §4.3).
+// ezpi when settings.json does not say otherwise (README.md §4.3). The token
+// defaults assume a 256k window: 12.5% reserved, 15% kept verbatim.
 type Compaction struct {
 	Enabled          bool
 	ReserveTokens    int
@@ -66,12 +67,13 @@ type Retry struct {
 	MaxAgentDelayMs int
 }
 
-// Defaults used when settings.json omits a key.
+// Defaults used when settings.json omits a key. The compaction values are
+// sized for the 256k fallback window (README.md §4.2).
 const (
 	defaultThinkingLevel     = "medium"
 	defaultTheme             = "system"
-	defaultReserveTokens     = 16384
-	defaultKeepRecentTokens  = 20000
+	defaultReserveTokens     = 32768
+	defaultKeepRecentTokens  = 40000
 	defaultHTTPIdleTimeoutMs = 300000
 	defaultOutputPad         = 1
 	defaultAutocompleteMax   = 5

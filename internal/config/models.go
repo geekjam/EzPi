@@ -31,6 +31,13 @@ func supportedAPIList() string {
 	return strings.Join(SupportedAPIs, ", ")
 }
 
+// Defaults for models.json entries that omit a value. The 256k window pairs
+// with the compaction token defaults (README.md §4.2).
+const (
+	defaultContextWindow = 262144
+	defaultMaxTokens     = 16384
+)
+
 // Models is the parsed models.json. Only read: ezpi never writes this file.
 type Models struct {
 	path      string
@@ -335,10 +342,10 @@ func parseModel(provider string, value any) (*Model, []Issue) {
 		m.Input = []string{"text"}
 	}
 	if m.ContextWindow <= 0 {
-		m.ContextWindow = 128000
+		m.ContextWindow = defaultContextWindow
 	}
 	if m.MaxTokens <= 0 {
-		m.MaxTokens = 16384
+		m.MaxTokens = defaultMaxTokens
 	}
 	if costRaw := asMap(raw["cost"]); costRaw != nil {
 		m.Cost = parseCost(costRaw)

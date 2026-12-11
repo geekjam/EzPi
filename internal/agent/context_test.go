@@ -219,6 +219,32 @@ func TestRunAppendsMeterLine(t *testing.T) {
 	}
 }
 
+func TestRunAppendsMeterLineWithWindow(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	p := fake.New(fake.Step{
+		Text:  "hello",
+		Usage: &pi.Usage{Input: 100_000, Output: 34, TotalTokens: 100_034},
+	})
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.MeterEnabled = true
+		options.MeterPricing = pricingForTest()
+		options.ContextWindow = 262_144
+	})
+	if _, err := ag.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	messages := ag.History()
+	if len(messages) != 3 {
+		t.Fatalf("messages = %d", len(messages))
+	}
+	line := messages[2].TextContent()
+	want := "[turn 1 · ctx 100.0k/262k (38%, 162k left) · out 34 · $0.10 · elapsed 0s]"
+	if line != want {
+		t.Errorf("meter line = %q, want %q", line, want)
+	}
+}
+
 func TestRunMeterDisabledAppendsNothing(t *testing.T) {
 	dir := t.TempDir()
 	contextPath := filepath.Join(dir, "context.json")

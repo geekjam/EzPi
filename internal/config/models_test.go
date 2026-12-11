@@ -108,6 +108,26 @@ func TestLoadModelsMissingFile(t *testing.T) {
 	}
 }
 
+func TestLoadModelsDefaultsForMissingValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	data := `{"providers":{"p":{"api":"openai-completions","models":[{"id":"m"}]}}}`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := models.Providers["p"].Models[0]
+	if m.ContextWindow != 262144 {
+		t.Errorf("default contextWindow = %d, want 262144", m.ContextWindow)
+	}
+	if m.MaxTokens != 16384 {
+		t.Errorf("default maxTokens = %d, want 16384", m.MaxTokens)
+	}
+}
+
 func TestLoadModelsUnknownCompatWarning(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "models.json")

@@ -203,6 +203,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 - **密钥优先级**：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量（如 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY`）。
 - **写入密钥**：`ezpi auth set <provider>`；`ezpi auth list` 只显示掩码。
 - **费用**：`cost` 缺省时用内置价格表；都没有则显示 `—`，不瞎猜。
+- **窗口缺省**：未写 `contextWindow` 时按 262144 估算（同时作用于压缩阈值与仪表盘分母）；未写 `maxTokens` 时按 16384。
 
 字段全集、兼容端点与模型覆盖的完整说明以 pi 官方文档为准：
 
@@ -220,7 +221,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 | `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；`/thinking` 写回 |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
-| `compaction` | `enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides`（与 pi 同义） |
+| `compaction` | `enabled`、`reserveTokens`（默认 32768）、`keepRecentTokens`（默认 40000）、`modelOverrides`（与 pi 同义） |
 | `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs` |
 | `sessionDir` | 会话存储目录 |
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
@@ -230,7 +231,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
 
-> **与 pi 的唯一默认值差异**：没有显式写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（上下文归模型管）。显式写 `"compaction": {"enabled": true}` 即与 pi 一致。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
+> **与 pi 的唯一默认值差异**：没有显式写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（上下文归模型管）。显式写 `"compaction": {"enabled": true}` 即与 pi 一致。token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
 
 ### 4.4 ezpi.json（可选扩展）
 
@@ -421,10 +422,10 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 每轮结束（含工具结果落盘）后，框架往 `context.json` 尾部追加一行：
 
 ```text
-[turn 3 · ctx 42.1k (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
+`ctx` 是本次请求的输入 token 总数与模型窗口（窗口未知时省略 `/262k (…%)` 段，只显示 `ctx 42.1k`），括号里依次是已用百分比和剩余 token；模型据此判断是否要自己精简 `context.json`。费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
 
 ### 5.8 安全模型
 
@@ -479,6 +480,7 @@ cmd/ezpi
 - 校验失败时保留上一份可用版本，并把 `[ezpi] context.json failed to parse: …` 追加为一条 user 说明，让模型自己修正；TUI 显示 `context edit rejected`。
 - 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
 - 压缩只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时按 pi 语义滚动摘要。上下文顶到窗口或服务端报溢出时，兜底压缩一次并归档到 `outputs/compaction-*.json`。
+- 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即阈值 229376（87.5%）。每轮仪表盘行会报出 `ctx 42.1k/262k (16%, 220k left)`，模型自己决定何时精简。
 
 ### 6.5 与 FreeHand / pi 的取舍
 

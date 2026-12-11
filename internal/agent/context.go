@@ -356,7 +356,7 @@ func (a *Agent) appendMeterLine(turn int, usage *pi.Usage, elapsed time.Duration
 	}
 	a.ctxMeter.Record(turnUsage)
 	contextTokens := turnUsage.Input + turnUsage.CacheRead + turnUsage.CacheWrite
-	line := a.ctxMeter.Line(turn, contextTokens, turnUsage.CacheRead, elapsed)
+	line := a.ctxMeter.Line(turn, contextTokens, a.options.ContextWindow, turnUsage.CacheRead, elapsed)
 	message := pi.NewUserMessage(line)
 	message.Timestamp = a.now().UnixMilli()
 	if err := a.ctx.Append(message); err != nil {

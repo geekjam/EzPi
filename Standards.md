@@ -295,10 +295,11 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 固定格式（`meter: false` 时关闭）：
 
 ```text
-[turn 3 · ctx 42.1k (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-- `ctx` = 本次请求的输入 token 总数；`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
+- `ctx` = 本次请求的输入 token 总数；`/262k` = 模型窗口（未声明 `contextWindow` 时按 262144），括号里是该窗口下的已用百分比与剩余 token；窗口未知（≤ 0）时省略 `/…` 与百分比段，退回 `ctx 42.1k`。`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
+- window/left 用无小数 k/M 缩写（`262k`、`220k`、`1M`），left 下限 0；百分比四舍五入取整。模型据此决定是否精简 `context.json`（§7）。
 - `$` 计入压缩摘要调用；摘要 usage 也写入会话 `compaction` 条目的 `usage`，resume 时由 `seedMeter` 恢复。
 - 作为 user 消息的 text 块追加到 `context.json` 尾部；模型可以删。
 - 同时写入会话 JSONL（`custom_message`，`display:false`），保证 pi resume 后仍能看到历史开销。
@@ -306,6 +307,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ### 7.3 压缩
 
 - 默认关闭（`settings.json` 未写 `compaction` 时）。
+- 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间压缩。
 - 开启时：阈值 = 模型窗口 - `compaction.reserveTokens`；保留最近 `keepRecentTokens`。
 - 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。摘要调用的 usage 计入仪表盘、`max_cost_usd` 与会话 `compaction.usage`。

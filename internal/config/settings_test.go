@@ -28,7 +28,7 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if s.Compaction.Enabled {
 		t.Error("compaction should default to disabled in ezpi")
 	}
-	if s.Compaction.ReserveTokens != 16384 || s.Compaction.KeepRecentTokens != 20000 {
+	if s.Compaction.ReserveTokens != 32768 || s.Compaction.KeepRecentTokens != 40000 {
 		t.Errorf("compaction tokens = %+v", s.Compaction)
 	}
 	if !s.Retry.Enabled || s.Retry.MaxRetries != 3 || s.Retry.BaseDelayMs != 2000 {
