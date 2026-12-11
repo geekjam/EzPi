@@ -227,7 +227,7 @@ func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 		return nil
 	}
 	// With automatic compaction disabled, keep only one fallback compaction
-	// per run (README.md §9).
+	// per run (README.md §6.4).
 	if !a.options.Compaction.Enabled && a.compacted {
 		return nil
 	}

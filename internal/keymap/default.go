@@ -1,6 +1,6 @@
 // Package keymap resolves keystrokes to pi's action identifiers. The defaults
 // mirror pi's keybindings.json so that a shared agent directory behaves the
-// same in both tools (README.md §4.1, Standards.md §9.3).
+// same in both tools (README.md §5.2, Standards.md §9.3).
 package keymap
 
 // Action is a pi action identifier such as "tui.input.submit".

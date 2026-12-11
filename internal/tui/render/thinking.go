@@ -14,7 +14,7 @@ const thinkingGlyph = "◇ Thinking"
 
 // Thinking renders one reasoning block. Collapsed blocks show a single hint
 // line with the line count; hideThinkingBlock keeps the block folded even when
-// ctrl+o expands tool output (README.md §4.1).
+// ctrl+o expands tool output (README.md §5.2).
 func Thinking(theme Colors, text string, width int, expanded, hidden bool, keyExpand string) string {
 	text = strings.TrimRight(text, "\n")
 	if text == "" {

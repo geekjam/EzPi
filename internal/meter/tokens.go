@@ -1,5 +1,5 @@
 // Package meter tracks token usage, cost, and the per-turn dashboard line
-// (README.md §10, Standards.md §7.2).
+// (README.md §5.7, Standards.md §7.2).
 package meter
 
 import (

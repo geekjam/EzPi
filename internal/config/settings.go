@@ -14,7 +14,7 @@ import (
 )
 
 // Settings is the subset of pi's settings.json that ezpi understands
-// (README.md §7.1). Unknown keys stay in raw and are written back untouched.
+// (README.md §4.3). Unknown keys stay in raw and are written back untouched.
 type Settings struct {
 	path string
 	raw  map[string]any
@@ -44,7 +44,7 @@ type Settings struct {
 }
 
 // Compaction mirrors the pi compaction settings. Enabled defaults to false in
-// ezpi when settings.json does not say otherwise (README.md §5).
+// ezpi when settings.json does not say otherwise (README.md §4.3).
 type Compaction struct {
 	Enabled          bool
 	ReserveTokens    int

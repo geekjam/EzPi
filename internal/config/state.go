@@ -5,7 +5,7 @@ import (
 )
 
 // Per-session state lives next to the session JSONL file, inside the same
-// --<path>-- project directory (README.md §9). Keeping it there means one
+// --<path>-- project directory (README.md §5.6). Keeping it there means one
 // directory holds everything about a session and `sessions rm` can clean up
 // both halves.
 //

@@ -25,7 +25,7 @@ import (
 	"github.com/cnjam/ezpi/internal/version"
 )
 
-// runInteractive starts the alt-screen TUI (README.md §4). It shares --resume
+// runInteractive starts the alt-screen TUI (README.md §3.2). It shares --resume
 // and --fork with the headless path.
 func runInteractive(ctx context.Context, g globalFlags, flags runFlags, streams Streams) error {
 	if !streamsAreTerminal(streams) {

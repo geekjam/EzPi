@@ -23,7 +23,7 @@ Flags:
 `)
 }
 
-// cmdSkills lists discovered skills (README.md §4.2).
+// cmdSkills lists discovered skills (README.md §5.1).
 func cmdSkills(g globalFlags, args []string, streams Streams) error {
 	fs := flag.NewFlagSet("skills", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

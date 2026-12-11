@@ -44,7 +44,7 @@ Flags for call:
 `)
 }
 
-// cmdMCP implements ezpi mcp (README.md §5, §6.1).
+// cmdMCP implements ezpi mcp (README.md §4.5, §5.1).
 func cmdMCP(g globalFlags, args []string, streams Streams) error {
 	if len(args) == 0 {
 		printMCPUsage(streams.Err)

@@ -19,7 +19,7 @@ type CommandInfo struct {
 	Insert      string // defaults to "/"+Name
 }
 
-// builtinCommands is the v1 slash command set (README.md §4.2).
+// builtinCommands is the v1 slash command set (README.md §5.3).
 var builtinCommands = []CommandInfo{
 	{Name: "model", Description: "choose a model", ArgsHint: "[provider/model]"},
 	{Name: "thinking", Description: "set the thinking level", ArgsHint: "[level]"},

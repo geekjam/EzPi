@@ -84,7 +84,7 @@ func (t *Trust) Dirs() []string {
 }
 
 // projectResourcePaths are the files and directories that make a folder ask
-// for a trust decision (README.md §13, pi docs/security.md). A bare .ezpi
+// for a trust decision (README.md §5.8, pi docs/security.md). A bare .ezpi
 // directory does not count.
 var projectResourcePaths = []string{
 	".ezpi/settings.json",

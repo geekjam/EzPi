@@ -28,7 +28,7 @@ type ToolCall struct {
 // header, MCP tools use `⚙ name {args}` in the accent color, then the output
 // folds to its tail, then a closing `└` line with the status. The rail and
 // indent carry the nesting, so no background fill is needed; failed calls stay
-// expanded so the error is visible without pressing ctrl+o (README.md §4,
+// expanded so the error is visible without pressing ctrl+o (README.md §3.2,
 // Standards.md §9.1).
 func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand string) string {
 	headWidth := max(width-2, 12)

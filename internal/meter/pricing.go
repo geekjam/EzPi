@@ -3,7 +3,7 @@ package meter
 import "github.com/cnjam/ezpi/internal/pi"
 
 // Pricing resolves the per-million-token USD rates for a model. Resolution
-// order (README.md §7.2): models.json cost -> built-in table ->
+// order (README.md §4.4): models.json cost -> built-in table ->
 // pricing_per_token override.
 type Pricing struct {
 	// Model is the cost from models.json, per million tokens.

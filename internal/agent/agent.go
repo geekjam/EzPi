@@ -38,7 +38,7 @@ type Options struct {
 	// first error is returned.
 	Cleanup []func() error
 
-	// ContextPath enables model-managed context (README.md §9). When empty the
+	// ContextPath enables model-managed context (README.md §6.4). When empty the
 	// agent keeps history in memory as before.
 	ContextPath       string
 	ContextBackupPath string
@@ -114,7 +114,7 @@ func (a *Agent) History() []pi.Message {
 // DisplayHistory returns everything that happened in the session so far,
 // including aborted turns, meter lines, and context notes. The TUI uses it when
 // a session is loaded; History() stays the next-request projection
-// (README.md §9).
+// (README.md §6.4).
 func (a *Agent) DisplayHistory() []pi.Message {
 	if a.session != nil {
 		if messages, err := pi.BuildContext(a.session); err == nil {

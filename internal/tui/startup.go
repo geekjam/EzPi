@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// StartupOptions is the data behind the startup header (README.md §4).
+// StartupOptions is the data behind the startup header (README.md §3.2).
 type StartupOptions struct {
 	Version      string
 	Cwd          string
@@ -86,7 +86,7 @@ func compact(values []string) []string {
 }
 
 // CompatLine formats the [Compat] warning for extensions and packages, which
-// ezpi lists but never executes (README.md §5).
+// ezpi lists but never executes (README.md §4.5).
 func CompatLine(extensions []string, packages []string) []string {
 	var lines []string
 	if len(extensions) > 0 {

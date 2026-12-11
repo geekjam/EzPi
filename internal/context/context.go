@@ -1,5 +1,5 @@
 // Package context implements the model-editable context file
-// (README.md §9, Standards.md §7): context.json is the only source of request
+// (README.md §6.4, Standards.md §7): context.json is the only source of request
 // history, and the model may rewrite it with the bash tool at any time.
 package context
 

@@ -32,7 +32,7 @@ Flags:
   -h, --help            show this help
 `
 
-// cmdSessions is the session management command (README.md §6.1).
+// cmdSessions is the session management command (README.md §5.1).
 func cmdSessions(g globalFlags, args []string, streams Streams) error {
 	if len(args) == 0 {
 		fmt.Fprint(streams.Err, sessionsUsageText)
@@ -162,7 +162,7 @@ func cmdSessionsRm(g globalFlags, args []string, streams Streams) error {
 }
 
 // trashSession moves one session file (and its state directory, when present)
-// into <root>/.trash/<--path-->/ (README.md §6.1). The session JSONL and its
+// into <root>/.trash/<--path-->/ (README.md §5.1). The session JSONL and its
 // state directory are always trashed together: a resumed session without its
 // context.json simply starts from the JSONL again, but leaving stale state
 // behind would keep the deleted session's history on disk.

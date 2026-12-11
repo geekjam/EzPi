@@ -9,7 +9,7 @@ import (
 
 // Compat describes pi features that exist on disk but that ezpi does not
 // execute. The TUI lists them under [Compat] and ezpi doctor warns about them
-// (README.md §5).
+// (README.md §4.5).
 type Compat struct {
 	Extensions []string
 	Packages   []string

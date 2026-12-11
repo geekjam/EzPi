@@ -38,7 +38,7 @@ func addUsage(total, next pi.Usage) pi.Usage {
 	return total
 }
 
-// checkLimits enforces max_turns and max_cost_usd (README.md §7.2).
+// checkLimits enforces max_turns and max_cost_usd (README.md §4.4).
 func (a *Agent) checkLimits() error {
 	if err := a.checkTurnLimit(); err != nil {
 		return err

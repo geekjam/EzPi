@@ -20,7 +20,7 @@ type TemplateInfo struct {
 
 // MCPServerInfo is one configured MCP server for the startup header and
 // /mcp. Enabled servers also register their tools at agent startup
-// (README.md §5).
+// (README.md §4.5).
 type MCPServerInfo struct {
 	Name        string
 	Description string

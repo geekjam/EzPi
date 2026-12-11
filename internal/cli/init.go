@@ -28,7 +28,7 @@ Flags:
 
 // initCopyFiles are copied when --from-pi/--from is given. sessions/, ezpi/,
 // extensions/, npm/, bin/, models-store.json and *.bak* are deliberately left
-// behind (README.md §5).
+// behind (README.md §4.5).
 var initCopyFiles = []string{
 	"settings.json",
 	"models.json",
@@ -46,7 +46,7 @@ var initCopyFiles = []string{
 // initCopyDirs are copied recursively when --from-pi/--from is given.
 var initCopyDirs = []string{"skills", "prompts", "themes"}
 
-// cmdInit implements `ezpi init` (README.md §6.1).
+// cmdInit implements `ezpi init` (README.md §5.1).
 func cmdInit(g globalFlags, args []string, s Streams) error {
 	var (
 		fromPI bool

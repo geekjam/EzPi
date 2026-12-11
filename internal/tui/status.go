@@ -11,7 +11,7 @@ import (
 )
 
 // Status is the data behind the two bottom lines: the working directory and
-// the metrics/model line (README.md §4).
+// the metrics/model line (README.md §3.2).
 type Status struct {
 	Usage         pi.Usage
 	ContextTokens int

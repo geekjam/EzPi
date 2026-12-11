@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-// Defaults for ezpi.json (README.md §7.2).
+// Defaults for ezpi.json (README.md §4.4).
 const (
 	DefaultBashTimeoutS       = 120
 	DefaultToolOutputMaxChars = 65536

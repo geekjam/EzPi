@@ -345,7 +345,7 @@ func orDash(value string) string {
 
 // nonBashTools returns the defaultTools entries that are not bash. The
 // built-in tools are bash plus whatever mcp.json provides, so anything else is
-// worth a warning (README.md §7.1).
+// worth a warning (README.md §4.3).
 func nonBashTools(tools []string) []string {
 	var out []string
 	for _, tool := range tools {

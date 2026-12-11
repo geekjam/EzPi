@@ -14,7 +14,7 @@ type SettingsItem struct {
 }
 
 // Settings is the /settings menu: theme, thinking, compaction, status line,
-// and meter (README.md §4.2).
+// and meter (README.md §5.3).
 type Settings struct {
 	list  *List
 	items []*SettingsItem

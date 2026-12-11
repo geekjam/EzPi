@@ -1,62 +1,112 @@
+<div align="center">
+
 # ezpi
 
-> 借鉴 [Microsoft FreeHand](https://github.com/microsoft/FreeHand) 的**思路**（不是代码）重写的 coding agent：
-> **模型侧极简** —— 以 `bash` 为主，外加 `mcp.json` 中启用的 MCP 工具；一段约 200 词的运行时描述、由模型自己管理的上下文、每轮一个仪表盘；
-> **人机侧完整** —— pi agent 风格的终端 TUI，配置格式与 pi 同源（`settings.json` / `models.json` / `auth.json` / pi v3 会话），但放在自己的 `~/.ezpi` 下，装完即用。
+**模型侧极简，人机侧完整。**
 
-- 语言 / 运行时：Go（单一静态二进制，无运行时依赖）
-- 界面：终端全屏 TUI（Bubble Tea）+ 无头 `-p` / `--json`
-- 配置：读写 `~/.ezpi`（`EZPI_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `--agent-dir` 可改）；`ezpi init --from-pi` 从旧 pi 目录搬家
-- 状态：**v1 主体已完成**。M0–M5 全部完成：配置层与无头运行时、pi v3 会话与 resume、模型自管上下文与仪表盘、终端 TUI、pi 资源与 MCP；001–015 任务已归档。M6 可选打磨（`/undo` 快照、图片输入、`/tree`、RPC）尚未开始。任务拆分与进度见 `.task/archive/`。
+一个用 Go 写的终端 coding agent · 配置与会话格式与 [pi](https://github.com/earendil-works/pi) 同源
+
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Status](https://img.shields.io/badge/status-v1-blue)](#8-路线里程碑)
+
+[快速开始](#3-快速开始) · [配置](#4-配置) · [使用说明](#5-使用说明) · [架构](#6-项目架构) · [路线图](#8-路线里程碑)
+
+</div>
 
 ---
 
-## 1. 它是什么
+ezpi 是一个本地终端 coding agent：你给它一个任务，它自己读文件、改文件、跑命令、整理自己的上下文，直到完成。
 
-ezpi 是一个本地 coding agent。你给它一个任务，它自己决定怎么做：读文件、改文件、跑命令、整理自己的上下文，直到完成。
+它把复杂度收进两个不对称的面：**模型只拿到 `bash`（加上你启用的 MCP 工具）和一段约 200 词的运行时描述**；**你得到完整的 pi 风格 TUI、会话、技能、提示词模板、主题、MCP 与成本仪表盘**。单个静态二进制，装完即用。
 
-它刻意做成两部分不对称：
+> 思路借鉴 [Microsoft FreeHand](https://github.com/microsoft/FreeHand)（不是代码）：策略交给模型，框架只负责发送、执行工具、追加结果。少一点规则，多一点自主；少一点隐藏状态，多一点可观察。
+
+## 目录
+
+1. [项目介绍](#1-项目介绍)
+2. [安装](#2-安装)
+3. [快速开始](#3-快速开始)
+4. [配置](#4-配置)
+5. [使用说明](#5-使用说明)
+6. [项目架构](#6-项目架构)
+7. [开发说明](#7-开发说明)
+8. [路线里程碑](#8-路线里程碑)
+9. [文档索引](#9-文档索引)
+10. [许可](#10-许可)
+
+## 1. 项目介绍
+
+ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人机界面做到与 pi 同级。它适合喜欢在终端里工作、愿意把决定权交给模型、同时希望配置和会话能与 pi 复用的开发者。
+
+**为什么是 ezpi**
+
+- **单二进制**：Go 静态编译，无 Node/Python 运行时；`go install` 即得。
+- **模型侧极简**：内置工具只有 `bash`，模型用 shell 组合出读写、搜索、diff；需要时按 `mcp.json` 接入 MCP 工具。
+- **模型自管上下文**：`context.json` 是下一轮请求的唯一来源，模型自己决定留什么、删什么；自动压缩默认关闭。
+- **pi 同源**：`settings.json` / `models.json` / `auth.json` / `keybindings.json` / `mcp.json` 与 pi 格式一致，会话是 pi v3 JSONL，可互相 resume；旧配置可一键迁移。
+- **可观察**：每轮追加一行仪表盘（轮次、上下文、token、费用、耗时），状态行实时显示同样的数字。
+- **两种形态**：全屏 TUI；`-p` / `--json` 无头模式，适合脚本与自动化。
 
 | | 模型看到的一侧 | 你看到的一侧 |
 |---|---|---|
 | 工具 | `bash` + 启用的 MCP 工具 | pi 风格 TUI：消息、折叠的工具输出、thinking、输入框、状态行 |
-| 提示词 | 约 200 词的纯描述，没有规则、没有流程、没有 todo | 启动头、资源清单、斜杠命令、`@` 补全、`!` 本地 shell |
+| 提示词 | 约 200 词运行时描述，没有规则、流程、todo | 启动头、资源清单、斜杠命令、`@` 补全、`!` 本地 shell |
 | 上下文 | 一个模型可编辑的 `context.json` | 每轮折叠、可展开、可导出、可 resume |
-| 记忆策略 | 模型自己决定留什么、删什么；自动压缩默认关闭 | `/compact`、`/session`、上下文占用条 |
+| 记忆 | 模型自己决定留什么、删什么；自动压缩默认关闭 | `/compact`、`/session`、上下文占用条 |
 
-一句话：**把决定权留给模型，把界面做完整。**
+**它不是什么**
 
-## 2. 它不是什么（v1 非目标）
-
-- 不是 sandbox。命令以你的权限运行，没有审批弹窗。要跑不信任的代码，请用容器或虚拟机。
-- 不执行 pi 的 TypeScript 扩展和 pi packages（`extensions/`、`packages`）。能识别、会列出、给警告，但不加载。
-- 不做 OAuth 登录（ChatGPT / Copilot / Radius / Claude 订阅）。v1 只支持 API key（含 `$ENV` 与 `!命令` 两种取值方式）。
-- 不做 Web UI / 桌面端 / RPC / ACP（对应 pi 的 web、desktop、rpc；可以后续里程碑加）。
+- 不是 sandbox：命令以你的账户权限运行，没有审批弹窗。跑不信任的代码请用容器或虚拟机。
+- 不执行 pi 的 TypeScript 扩展和 packages；能识别、会列出、给警告，但不加载。
+- 不做 OAuth 登录、Web UI、RPC/ACP；v1 只支持 API key（含 `$ENV` 与 `!命令` 两种取值方式）。
 - 不实现 `google-generative-ai`、`bedrock-converse-stream`、`mistral-conversations` 等协议；`models.json` 里配了会给出清晰报错。
-- 不做图片输入、`/undo` 快照、`/tree` 树导航（见路线图）。
+- 不含图片输入、`/undo` 快照、`/tree` 树导航——见[路线图](#8-路线里程碑)。
 
-## 3. 设计原则（借鉴 FreeHand 的四条）
+> **当前状态**：v1 主体已完成（M0–M5、M7）。M6 可选打磨未开始。
 
-| 决策 | 常见 harness | FreeHand | ezpi |
-|---|---|---|---|
-| 怎么做事（策略） | 长系统提示里的规则、工作流、提醒 | 纯描述的运行时提示词 | 同 FreeHand：约 200 词，无规则、无 plan mode、无 todo 工具 |
-| 用什么工具（执行） | 十几个预设工具 | 只有一个 `bash` | 同 FreeHand：以 `bash` 为主，模型用 shell 组合出读写、搜索、diff；另可按 `mcp.json` 接入 MCP 工具 |
-| 命令跑多久（执行） | 固定超时和轮询 | 模型自己设超时，可以后台跑 | `timeout_s` 与 `detached` 由模型在调用里给 |
-| 什么留在上下文（记忆） | 到阈值自动压缩 | 模型运行时自己管理 | `context.json` 由模型直接编辑；自动压缩默认关闭，显式打开才启用 |
+## 2. 安装
 
-再加一条工程约束（FreeHand 的"仪表盘"）：
+**前置要求**：Go 1.26+（仅构建需要）；一个可用的 `bash`（Windows 上推荐 Git Bash，WSL 亦可）。支持 Windows / macOS / Linux。
 
-> 每轮结束，框架往上下文尾部追加**一行**仪表盘：轮次、上下文大小、token（含缓存命中）、累计费用、已用时间。
-> 模型看得见自己的开销，就像人看得见状态行一样。
+```bash
+# 方式一：从模块安装
+go install github.com/cnjam/ezpi/cmd/ezpi@latest
 
-## 4. 使用起来像 pi（人机侧）
+# 方式二：从源码构建
+git clone https://github.com/cnjam/ezpi
+cd ezpi
+make build        # 等价于 go build -trimpath -ldflags "-s -w …" -o ezpi ./cmd/ezpi
+```
 
-TUI 的布局、键位、斜杠命令、状态行都对齐 pi agent（本机安装的 pi 1.5.2 行为）。启动长这样：
+Windows 上 `make` 请在 Git Bash 或 WSL 中运行；也可以直接 `go build -o ezpi.exe ./cmd/ezpi`。
+
+装好后运行 `ezpi doctor` 做一次离线自检（配置、密钥、shell、会话目录、资源、MCP），初始化步骤见[快速开始](#3-快速开始)。
+
+## 3. 快速开始
+
+### 3.1 第一次运行
+
+```bash
+ezpi init                       # 1. 创建 ~/.ezpi
+# 2. 编辑 ~/.ezpi/models.json 配置模型（见 §4.2）
+ezpi auth set <provider>        # 3. 写入 API key（0600）
+ezpi models                     # 4. 确认模型
+ezpi -p "echo hi"               # 5. 先跑一个无头冒烟
+cd your/project && ezpi         # 6. 开始交互会话
+```
+
+从 pi 搬家可以跳过第 1–3 步：
+
+```bash
+ezpi init --from-pi                         # 复制 ~/.pi/agent 的配置，不复制会话
+```
+
+### 3.2 TUI 一瞥
 
 ```text
 ezpi v0.1.0
 escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
-Press ctrl+o to show full startup help and loaded resources.
 
 [Context]
   AGENTS.md, ~/.ezpi/AGENTS.md
@@ -64,10 +114,6 @@ Press ctrl+o to show full startup help and loaded resources.
   ezdoc, ezplan, vision-tools
 [Prompts]
   /ezask, /ezcommit
-[Themes]
-  dark
-[Compat]
-  packages: 1 个（npm:@juicesharp/rpiv-ask-user-question）未加载 —— ezpi 不执行 TypeScript 扩展
 
 给 textkit.py 加一个 word_count 函数，带测试
 
@@ -77,10 +123,6 @@ Press ctrl+o to show full startup help and loaded resources.
 │   .. (18 earlier lines, ctrl+o to expand)
 │   textkit.py: 62 lines
 └ 0.3s
-
-│ ⚙ zword_find_function {"name":"main"}
-│   found 3 matches
-└ 0.2s
 
 ◇ Thinking · 4 lines (ctrl+o to expand)
 
@@ -93,204 +135,106 @@ E:\MyWork\textkit
 ↑14k ↓206 R1.4k CH10.3% $0.076                                              (anthropic-proxy) claude-sonnet-5 • high
 ```
 
-- 状态行左侧：输入 token、输出 token、缓存读取、上下文占用百分比、累计费用。
-- 状态行右侧：`(provider) model • thinking`。
-- 资源清单每节两行：`[Name]` 标签行 + 2 空格缩进的逗号分隔值行；超宽时按终端宽度折行，续行保持 2 空格悬挂缩进。
-- 对话区不用底色区分块：tool / thinking 走左侧导轨（`│`，收口 `└`）加 2 列缩进，thinking 用 `◇`，轮末摘要用 `·`；块间按类型插 1 行空行（连续命令、流式追加不空）。tool 头按工具类型着色：bash 用 `$ ` + 主题 `border` 蓝；MCP 工具用 `⚙ ` + 工具名 + 紧凑 JSON 参数 + 主题 `accent` 紫。折叠时截断 `…`，`ctrl+o` 展开后显示完整命令 / 参数；无退出码的工具失败在收口行显示 `error`。
-- 工具调用默认折叠；`ctrl+o` 展开全部输出；失败的调用自动展开尾部。
-- 折叠块（tool / thinking）可用鼠标左键单击展开 / 收起；块内拖拽仍可划选复制，双击选词让位于折叠（严格对齐 pi 的 MouseRegion）；从行首开始的选区复制时会剥掉 `│`/`└`/`·`/`◇` 等块装饰。
-- 工作中把工作行嵌进输入区上边框（就是分隔线本身），不再额外占一行：`─── ✳  <活动>... ─── (12s)`；活动文案由 agent 事件决定（`Thinking` / `Writing` / `Running <命令>` / `Summarizing context`，默认 `Working`），星形单独转动，耗时按整秒刷新。对话区脱钩时右侧让给药丸并隐藏耗时：`─── ✳  <活动>... ─── ↓ Jump to latest message · ctrl+end`。
-- 一轮结束后折叠成一行：bash 计为 `N commands`，MCP 工具计为 `N tool calls`，混合时依次列出（例如 `· Worked for 2m 10s · 1 command · 2 tool calls`）。
+状态行左侧是输入 token、输出 token、缓存读取、上下文占用与累计费用，右侧是 `(provider) model • thinking`。工具输出默认折叠，`Ctrl+O` 展开；失败的调用自动展开尾部；一轮结束后折叠成一行摘要。详细外观与交互见[使用说明](#5-使用说明)。
 
-### 4.1 键位（对齐 pi，按 `keybindings.json` 覆盖）
-
-| 键 | 作用 |
-|---|---|
-| `Enter` | 发送 |
-| `Shift+Enter` / `Ctrl+J` | 换行 |
-| `Esc` | 中断本轮（模型调用与正在跑的命令） |
-| `Ctrl+C` | 清空输入；再按退出 |
-| `Ctrl+D` | 退出（输入为空时） |
-| `↑` / `↓` | 浏览输入历史 |
-| `Ctrl+O` | 折叠 / 展开工具输出、thinking |
-| `Ctrl+L` | 打开模型选择器 |
-| `Shift+Tab` | 循环 thinking level |
-| `Ctrl+T` | 折叠 / 展开 thinking |
-| `Ctrl+P` / `Shift+Ctrl+P` | 下一个 / 上一个模型（Windows/WSL 上后退键为 `Alt+P`） |
-| `Ctrl+G` | 用 `$VISUAL` / `$EDITOR` 写消息 |
-| `Ctrl+X` | 复制最近一条 assistant 回复（`fullscreenCopyOnSelect=false` 且存在选区时复制选区） |
-| `Alt+Enter` | 把消息排队为 follow-up（Windows/WSL 上还有 `Ctrl+Q`） |
-| `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
-| 鼠标拖拽（消息区） | 划选文本并反显高亮，松手自动复制；双击选词、三击选行；拖出视口边缘自动滚动 |
-| 鼠标单击（折叠块） | 展开 / 收起该 tool 或 thinking 块；`hideThinkingBlock=true` 时 thinking 忽略点击 |
-| `Ctrl+Home` / `Ctrl+End` | 跳到对话顶部 / 底部（到底恢复自动跟随） |
-| `Ctrl+R` | 搜索输入历史 |
-| `?` / `/hotkeys` | 快捷键列表 |
-
-### 4.2 斜杠命令（v1 子集）
-
-| 命令 | 说明 |
-|---|---|
-| `/model [provider/model]` | 选择模型（写回 `settings.json` 的 `defaultProvider` / `defaultModel`） |
-| `/thinking [level]` | 设置思考等级（写回 `defaultThinkingLevel`） |
-| `/settings` | 常用设置（主题、thinking、压缩、状态行、meter） |
-| `/new` | 新会话 |
-| `/resume` | 恢复会话（列出 pi 的 sessions 目录） |
-| `/name [name]` | 会话命名（写 `session_info` 条目） |
-| `/fork` / `/clone` | 把当前分支复制成新会话（`parentSession` 指向原会话；v1 两者行为相同） |
-| `/session` | 当前会话信息与统计 |
-| `/compact` | 手动压缩上下文（v1 忽略附加指令，会提示暂不支持） |
-| `/context` | 用 `$EDITOR` 打开模型可编辑的 `context.json` |
-| `/copy` | 复制最近回复（Markdown） |
-| `/export [path]` | 导出会话（Markdown / HTML） |
-| `/trust` | 保存当前目录的信任决定 |
-| `/skills` | 列出本会话加载的技能 |
-| `/mcp` | 列出 MCP 服务器；`/mcp <name>` 展开工具清单（启用的服务器在启动时已注册给模型） |
-| `/init` | 让模型为本仓库写一份 `AGENTS.md` |
-| `/reload` | 重新加载提示词模板、技能、主题、键位 |
-| `/quit` | 退出 |
-
-此外自动获得：`prompts/` 里的模板（`/ezask 42`）、技能（`/skill:名字`）、`@文件` 补全、`!命令` 本地执行并把输出分享给模型（`!!命令` 不分享）。
-
-## 5. 兼容 pi 的配置格式（自己的目录）
-
-**决策：配置放在自己的 `~/.ezpi`，格式与 pi 一致。** ezpi 不再读写 `~/.pi/agent`；想沿用旧配置就运行一次 `ezpi init --from-pi`（只复制配置，不复制会话）。
-
-目录优先级：`--agent-dir` → `EZPI_AGENT_DIR` → `PI_CODING_AGENT_DIR` → `~/.ezpi`。
-
-| pi 文件 | 用途 | ezpi 行为 |
-|---|---|---|
-| `settings.json` | 设置 | 读取子集（见 §7）；`/model`、`/thinking`、`/settings` 写回；**保留未知键**，写回时不写注释 |
-| `models.json` | 供应商与模型 | 读取（JSONC：允许 `//` 注释与尾随逗号，与 pi 的 `stripJsonComments` 完全一致）；ezpi 不改写 |
-| `auth.json` | 密钥（0600） | 读 `api_key` 类型（`key` 支持字面量、`$ENV`、`!命令`）；`ezpi auth` 写回；`oauth` 类型只读并清晰报错 |
-| `keybindings.json` | 键位 | 读取已实现 action 的子集；未实现的 id 忽略 |
-| `mcp.json` | MCP 服务器 | 读取；启用的服务器在启动时连接，工具注册给模型；`ezpi mcp add/remove` 写回 |
-| `trust.json` | 目录信任 | 读取与写入 |
-| `AGENTS.md` / `CLAUDE.md` | 项目指令 | 读取（agent 目录 + 项目根到 cwd 的链路；`AGENTS.override.md` 优先） |
-| `SYSTEM.md` / `APPEND_SYSTEM.md` | 系统提示词 | `SYSTEM.md` 整体替换内置提示词；`APPEND_SYSTEM.md` 追加 |
-| `skills/` | 技能 | 读取（用户级 + 受信任项目的 `.ezpi/skills/`） |
-| `prompts/` | 提示词模板 | 读取（用户级 + 受信任项目的 `.ezpi/prompts/`，支持 `$1`、`$@`、`${1:-default}` 等替换） |
-| `themes/` | 主题 | 读取（`name` / `vars` / `colors` 子集；支持十六进制、256 色索引、变量引用；`oklch` / `okhsl` 尽力解析，失败回退内置主题并警告） |
-| `sessions/` | 会话 | **同一 pi v3 JSONL 格式**：`<agent-dir>/sessions/--<cwd>--/` 下同时放会话文件与每会话状态目录；格式与 pi 对齐，文件可以互相 `--resume`（尚未用真实 pi CLI 做自动化互操作验证） |
-| `extensions/`、`packages` | pi 扩展/包 | 不执行；启动时在 `[Compat]` 区列出并警告 |
-| `models-store.json` | 模型目录缓存 | v1 未读取；模型与价格只来自 `models.json` 和内置价格表 |
-
-MCP 工具默认启用：启动时并行连接 `mcp.json` 中 `enabled != false` 的服务器，工具名统一为 `<server>_<tool>`（非法字符替换为 `_`，总长 64，重名追加 `-2`）。连接失败的服务器只产生启动警告，不影响其余工具；结果按 `tool_output_max_chars` 截断。`ezpi mcp` 与 `/mcp` 仍用于管理与检查。项目 `.ezpi/mcp.json` 不读取（§13）。
-
-环境变量：
-
-| 变量 | 说明 |
-|---|---|
-| `EZPI_AGENT_DIR` / `--agent-dir` | 覆盖 agent 目录（默认 `~/.ezpi`） |
-| `PI_CODING_AGENT_DIR` | 同上，pi 侧别名（优先级低于 `EZPI_AGENT_DIR`） |
-| `EZPI_SESSION_DIR` / `--session-dir` | 覆盖会话目录 |
-| `PI_CODING_AGENT_SESSION_DIR` | 同上，pi 侧别名 |
-| `PI_OFFLINE` | v1 未读取：ezpi 没有更新检查；唯一非模型网络活动是启动时连接 MCP，目前不受该变量控制 |
-| `PI_TUI_ESC_TIMEOUT` | v1 未支持（Esc 由 TUI 框架直接处理） |
-| `VISUAL` / `EDITOR` | 外部编辑器 |
-| `HTTP_PROXY` / `HTTPS_PROXY` | 出站代理 |
-| `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` … | 供应商密钥；解析顺序（与 pi 一致）：`auth.json` 的凭据 → `models.json` 的 `apiKey` → 供应商默认环境变量 |
-
-会话目录命名与 pi 相同：
-
-```text
-~/.ezpi/sessions/--E--MyWork-textkit--/
-├── 2026-12-11T00-43-12.345Z_<session-id>.jsonl
-└── <session-id>/
-    ├── context.json        模型可编辑的上下文
-    ├── context.bak.json    上一份通过校验的版本
-    ├── journal.jsonl       模型调用日志
-    └── outputs/            detached 日志与压缩归档
-```
-
-规则：去掉开头的路径分隔符，把 `/`、`\`、`:` 全部替换成 `-`，再在两边各加 `--`。会话文件与状态目录**并排**放在同一个项目目录里，删除会话时一起进 `.trash/`。
-会话文件是 pi v3 JSONL（`session` 头 + `id`/`parentId` 树 + `message` / `model_change` / `thinking_level_change` / `session_info` / `compaction` 等条目），字段定义见 pi 的 `docs/session-format.md` 与 `docs/message-types.md`。
-
-> 与 pi 的差异只有一处默认值：`settings.json` **没有**写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（FreeHand 思路：上下文归模型管）。显式写 `"compaction": {"enabled": true}` 就回到 pi 的行为；已经写了 `enabled` 的配置，行为与 pi 完全一致。
-
-## 6. 快速开始
+### 3.3 无头模式
 
 ```bash
-go install github.com/cnjam/ezpi/cmd/ezpi@latest   # 或 git clone 后 go build ./cmd/ezpi
-ezpi init                                         # 创建 ~/.ezpi（skills/ prompts/ themes/ + 空 settings.json）
-ezpi init --from-pi                              # 从 ~/.pi/agent 复制旧配置（不含会话）
-ezpi auth set anthropic-proxy                     # 写入 ~/.ezpi/auth.json（0600）
-ezpi models                                        # 看 models.json 里的模型
-cd your/project
-ezpi                                               # 交互会话
-ezpi -c                                            # 继续当前目录最近的会话
-ezpi -p "fix the failing test"                     # 无头：过程走 stderr，最终总结走 stdout
-ezpi -p "..." --json                               # 无头 + JSONL 事件
-git diff | ezpi -p -                               # 任务从 stdin 读
+ezpi -c                                  # 继续当前目录最近的会话
+ezpi -p "fix the failing test"           # 过程走 stderr，最终总结走 stdout
+ezpi -p "..." --json                     # 输出 JSONL 事件（schema 1）
+git diff | ezpi -p -                     # 任务从 stdin 读
 ```
 
-退出码：`0` 正常结束；`1` 运行出错或触达用量上限；`2` 未能启动（无凭据、无任务）；`130` 被中断。
+退出码：`0` 正常 · `1` 运行错误或触达用量上限 · `2` 未能启动 · `130` 被中断。
 
-### 6.1 子命令
+事件格式与全部 flags 见[使用说明](#5-使用说明)。
+
+## 4. 配置
+
+### 4.1 配置根
+
+配置放在 ezpi 自己的目录里，默认 `~/.ezpi`，**不读写 `~/.pi/agent`**。目录优先级（先命中者生效）：
 
 ```text
-ezpi [flags] [message]        交互会话
-ezpi init [--from-pi] [--from DIR] [--force] [--dry-run]  创建 ~/.ezpi，或从 pi 目录复制配置
-ezpi models [--provider P]    列出可用模型（来自 models.json）
-ezpi auth list|set|remove     管理 auth.json 中的 API key
-ezpi sessions list|rm|export|import  会话管理（export 支持 Markdown / HTML）
-ezpi skills                   列出本会话会加载的技能
-ezpi mcp list|tools|call|add|remove
-ezpi doctor                   离线自检（配置、密钥、shell、会话目录、资源、信任、MCP）
-ezpi version
+--agent-dir  →  EZPI_AGENT_DIR  →  PI_CODING_AGENT_DIR  →  ~/.ezpi
 ```
 
-常用 flags：`-c/--continue`、`--resume [ID]`、`--fork`、`-p/--print`、`--json`、`--model`、`--provider`、`--thinking`、`--session-dir`、`--agent-dir`、`--use-theme`。`--model` 只做精确匹配（`model` 或 `provider/model`），不支持通配模式。
+会话目录优先级：`--session-dir` → `EZPI_SESSION_DIR` → `PI_CODING_AGENT_SESSION_DIR` → `settings.json` 的 `sessionDir` → `<agent-dir>/sessions`。
 
-`--resume` 不带 ID 时恢复当前目录最近的会话；`--fork` 把选中的会话复制成新会话，新文件头部的 `parentSession` 指向原文件；TUI 里用 `/resume` 打开会话选择器。`sessions rm` 把 JSONL 与同名状态目录一起移到 `<session-dir>/.trash/<--cwd-->/`，`sessions list` 忽略回收站。
+```text
+~/.ezpi/
+├── settings.json      设置（读取子集，写回保留未知键）
+├── models.json        供应商与模型（JSONC）
+├── auth.json          API key（0600）
+├── mcp.json           MCP 服务器
+├── keybindings.json   键位覆盖
+├── trust.json         目录信任
+├── ezpi.json          ezpi 扩展旋钮（可选，§4.4）
+├── AGENTS.md          用户级指令
+├── SYSTEM.md / APPEND_SYSTEM.md   系统提示词替换 / 追加
+├── skills/ prompts/ themes/       技能、模板、主题
+└── sessions/          pi v3 会话与状态（§5.6）
+```
 
-`ezpi init` 不传 `--from-pi` 时只建目录与空 `settings.json`；传了则复制 `settings.json`、`models.json`、`auth.json`、`mcp.json`、`trust.json`、`keybindings.json`、`ezpi.json`、`AGENTS.md`、`CLAUDE.md`、`SYSTEM.md`、`APPEND_SYSTEM.md` 与 `skills/`、`prompts/`、`themes/`，**不复制** `sessions/`、`extensions/`、`models-store.json` 与 `*.bak*`。已存在的文件默认跳过，`--force` 覆盖并先写 `.bak-<时间戳>`。
+### 4.2 模型与密钥
 
-### 6.2 `--json` 事件（schema 1）
+`models.json` 描述供应商与模型，ezpi **只读不写**。最小示例：
 
-一行一个 JSON 对象，事件类型与 FreeHand headless 对齐：
+```json
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "my-proxy": {
+      "baseUrl": "https://api.example.com/v1",
+      "api": "anthropic-messages",
+      "apiKey": "$MY_PROXY_KEY",
+      "models": [
+        { "id": "claude-sonnet-5", "reasoning": true, "contextWindow": 200000,
+          "cost": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75 } }
+      ]
+    }
+  }
+}
+```
 
-| `type` | 关键字段 | 时机 |
-|---|---|---|
-| `session` | `schema`、`id`、`path`、`version`、`resumed` | 第一个事件 |
-| `model_call` | `turn` | 每次请求模型前 |
-| `text` / `reasoning` | `delta` | 流式输出 |
-| `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
-| `tool_start` | `name`、`args` | 命令开始 |
-| `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
-| `context_edit` | `before_tokens`、`after_tokens`、`when` | 模型（或你）改了 `context.json` |
-| `compaction_start` / `compaction` / `compaction_failed` | 估算 token、归档路径、错误 | 启用了自动压缩时 |
-| `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |
-| `result` | `status`、`summary`、`session`、`model`、`usage` | 最后 |
+- **支持的协议**：`anthropic-messages`、`openai-responses`、`openai-completions`；其余 api 启动时报错并列出支持项。
+- **`apiKey` 取值**：字面量、`$ENV` / `${ENV}`、`!command`（执行命令取 stdout）。
+- **密钥优先级**：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量（如 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY`）。
+- **写入密钥**：`ezpi auth set <provider>`；`ezpi auth list` 只显示掩码。
+- **费用**：`cost` 缺省时用内置价格表；都没有则显示 `—`，不瞎猜。
 
-`schema` 只在事件含义变化时递增；新增事件与新增字段不改变它，消费方应忽略不认识的字段。
+字段全集、兼容端点与模型覆盖的完整说明以 pi 官方文档为准：
 
-## 7. 配置项
+- [Models configuration](https://docs.pi.dev/latest/models-configuration) —— `models.json` 每个字段
+- [Configure a compatible endpoint](https://docs.pi.dev/latest/models#configure-a-compatible-endpoint) —— Ollama / LM Studio / 代理示例
+- [Configuration](https://docs.pi.dev/latest/configuration) —— agent 目录与配置文件总览
 
-### 7.1 读取的 `settings.json` 子集
+### 4.3 settings.json（读取子集）
+
+与 pi 同义；未列出的键读取时忽略、写回时原样保留。常用键：
 
 | 键 | 行为 |
 |---|---|
 | `defaultProvider` / `defaultModel` | 启动默认模型；`/model` 写回 |
 | `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；`/thinking` 写回 |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
-| `enabledModels` | 已解析但 v1 未生效：模型循环与选择器列出 `models.json` 中全部受支持模型 |
-| `hideThinkingBlock` | 隐藏 thinking 块 |
-| `fullscreenCopyOnSelect` | 消息区拖选后松手自动复制（默认 `true`，与 pi 同义）；`false` 时改用 `Ctrl+X` 复制选区 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
 | `compaction` | `enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides`（与 pi 同义） |
-| `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs`（`retry.provider.*` 暂未支持） |
+| `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs` |
 | `sessionDir` | 会话存储目录 |
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
-| `httpProxy`、`httpIdleTimeoutMs` | 网络 |
-| `quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible` | 已解析但 v1 未生效（外观使用内置固定值） |
-| `defaultTools` | `ezpi doctor` 会列出非 bash 的条目并警告；实际工具集始终是 `bash` + `mcp.json` 中的 MCP 工具 |
+| `httpProxy` / `httpIdleTimeoutMs` | 网络 |
+| `hideThinkingBlock` / `fullscreenCopyOnSelect` | 界面 |
+| `defaultTools` | 只支持 `bash` + MCP 工具；其他条目 `ezpi doctor` 会警告 |
 
-未列出的键：读取时忽略，写回时原样保留。
+`enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
 
-### 7.2 `ezpi.json`（可选，ezpi 自己的扩展）
+> **与 pi 的唯一默认值差异**：没有显式写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（上下文归模型管）。显式写 `"compaction": {"enabled": true}` 即与 pi 一致。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
 
-pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`，pi 会忽略这个文件：
+### 4.4 ezpi.json（可选扩展）
+
+pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽略这个文件。
 
 ```json
 {
@@ -312,152 +256,320 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`，pi 会忽�
 | `max_cost_usd` | `null` | 整个会话的费用上限（含 resume） |
 | `max_turns` | `null` | 每次运行的循环上限（交互默认无上限） |
 | `meter` | `true` | 是否追加每轮仪表盘行 |
-| `pricing_per_token` | `null` | 覆盖内置价格表：`{"input":..,"output":..,"cache_read":..,"cache_write":..}`（每 token 美元） |
+| `pricing_per_token` | `null` | 覆盖内置价格表（每 token 美元）：`input`/`output`/`cache_read`/`cache_write` |
 | `shell_environment_policy` | 继承全部 | `inherit`（`all`/`core`/`none`）、`exclude`、`include_only`、`set`、`ignore_default_excludes` |
-| `hooks` | 无 | 已解析并保留，v1 不执行（`pre_bash` / `post_bash` / `post_turn` / `on_session_start` 均不会运行） |
+| `hooks` | 无 | v1 已解析但不执行（`pre_bash`/`post_bash`/`post_turn`/`on_session_start`） |
 
-## 8. 模型看到什么
+### 4.5 从 pi 迁移与兼容性
 
-第一轮请求的 system 提示词与工具描述合计约 0.35K token；环境块、指令与技能清单另计。结构如下：
-
-1. **运行时描述**（约 200 词，英文）：你现在在一个极简框架里，框架只做发送、执行工具、追加结果三件事；怎么做事、怎么用上下文由你决定；你的可编辑上下文在 `<path>`，可以直接改，改了以后下一轮就按你的版本发；每轮框架会追加一行开销；任务完成时直接回复、不要调用工具。
-   内置文本在 `internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加。
-2. **环境块**：cwd、OS、shell、日期、git root、agent 目录。
-3. **指令**：`~/.ezpi/AGENTS.md`（若有）、项目根到 cwd 的每个 `AGENTS.md`（同目录没有则用 `CLAUDE.md`）。
-4. **技能清单**：每个技能一行（名称、描述、路径），正文按需读取。
-5. **工具**：内置只有 `bash`；`mcp.json` 中启用的服务器会注册为 `<server>_<tool>`。
-
-`bash` 的入参 schema：
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "command":   { "type": "string", "description": "Shell command to run" },
-    "timeout_s": { "type": "number", "description": "Seconds before the command is killed" },
-    "detached":  { "type": "boolean", "description": "Run in the background and return the log path" }
-  },
-  "required": ["command"]
-}
+```bash
+ezpi init --from-pi            # 从 ~/.pi/agent 复制配置（不含会话）
+ezpi init --from DIR           # 或指定目录；--force 覆盖、--dry-run 预览
 ```
 
-运行规则：工作目录 = 会话 cwd；`detached` 时写 `<agent-dir>/ezpi/sessions/<id>/outputs/`；输出超限中间截断；非零退出标记 `isError`，退出码附在结果尾部。
+| pi 文件/目录 | ezpi 行为 |
+|---|---|
+| `settings.json` | 读子集并写回（保留未知键） |
+| `models.json` | 只读（JSONC 规则与 pi 逐字节一致） |
+| `auth.json` | 读 `api_key`（`$ENV` 与 `!命令`）；`oauth` 只读并清晰报错 |
+| `mcp.json` | 读；启用的服务器启动时连接，工具注册给模型；`ezpi mcp add/remove` 写回 |
+| `keybindings.json` | 读已实现 action 的子集，其余忽略 |
+| `trust.json` | 读写 |
+| `AGENTS.md` / `CLAUDE.md` | 读指令链（agent 目录 + 项目根到 cwd；`AGENTS.override.md` 优先） |
+| `SYSTEM.md` / `APPEND_SYSTEM.md` | 替换 / 追加内置系统提示词 |
+| `skills/` / `prompts/` / `themes/` | 读用户级与受信任项目的 `.ezpi/` 版本 |
+| `sessions/` | pi v3 JSONL，同格式可互相 resume（见 §5.6） |
+| `extensions/`、`packages`、`models-store.json` | 均不使用；前两者启动时在 `[Compat]` 区列出并警告；模型与价格只来自 `models.json` 与内置表 |
 
-MCP 工具的入参 schema 直接来自服务器的 `tools/list`；结果按 `tool_output_max_chars` 截断，服务器的 `isError` 映射为工具错误。
+`init --from-pi` 复制 `settings.json`、`models.json`、`auth.json`、`mcp.json`、`trust.json`、`keybindings.json`、`ezpi.json`、`AGENTS.md`、`CLAUDE.md`、`SYSTEM.md`、`APPEND_SYSTEM.md` 与 `skills/`、`prompts/`、`themes/`；**不复制** `sessions/`、`extensions/`、`models-store.json` 与 `*.bak*`。已存在文件默认跳过，`--force` 覆盖前先写 `.bak-<时间戳>`。
 
-## 9. 上下文管理（模型自管）
+想让 pi 与 ezpi 共用会话时，用 `--session-dir` / `PI_CODING_AGENT_SESSION_DIR` 指向同一目录。两边默认目录不同（`~/.ezpi/sessions` vs `~/.pi/agent/sessions`）。
 
-每个会话有一份模型可编辑的上下文，与pi v3 会话文件并排放在 `~/.ezpi/sessions/--<cwd>--/`：
+## 5. 使用说明
+
+### 5.1 命令行
 
 ```text
-<agent-dir>/sessions/--E--MyWork-textkit--/
+ezpi [flags] [message]                       交互会话
+ezpi init [--from-pi] [--from DIR] [--force] [--dry-run]
+                                             创建配置根或从 pi 复制
+ezpi models [--provider P]                   列出 models.json 中的模型
+ezpi auth list|set|remove                    管理 auth.json 中的 API key
+ezpi sessions list|rm|export|import          会话管理（Markdown / HTML 导出）
+ezpi skills [--json]                         列出本会话会加载的技能
+ezpi mcp list|tools|call|add|remove          MCP 管理与检查
+ezpi doctor                                  离线自检
+ezpi version
+```
+
+常用 flags：
+
+| flag | 说明 |
+|---|---|
+| `-c`, `--continue` | 继续当前目录最近的会话 |
+| `-r`, `--resume [ID]` | 恢复会话（不带 ID 时取最近；ID 可为前缀或路径） |
+| `--fork` | 把选中的会话复制成新会话，`parentSession` 指向原文件 |
+| `-p`, `--print` | 无头模式：过程走 stderr，最终总结走 stdout |
+| `--json` | 无头模式输出 schema 1 JSONL 事件 |
+| `--model` / `--provider` / `--thinking` | 本次运行覆盖模型与思考等级（`--model` 只做精确匹配） |
+| `--use-theme` | 本次运行的主题 |
+| `--agent-dir` / `--session-dir` | 覆盖配置根 / 会话目录 |
+| `-h`, `--help` / `--version` | 帮助 / 版本 |
+
+### 5.2 按键
+
+TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列表见 `/hotkeys`；`keybindings.json` 可覆盖）：
+
+| 键 | 作用 |
+|---|---|
+| `Enter` | 发送 |
+| `Shift+Enter` / `Ctrl+J` | 换行 |
+| `Esc` | 中断本轮（模型调用与正在跑的命令） |
+| `Ctrl+C` | 清空输入；再按退出 |
+| `Ctrl+D` | 退出（输入为空时） |
+| `↑` / `↓` | 浏览输入历史 |
+| `Ctrl+O` | 折叠 / 展开工具输出、thinking |
+| `Ctrl+L` | 打开模型选择器 |
+| `Shift+Tab` | 循环 thinking level |
+| `Ctrl+T` | 折叠 / 展开 thinking |
+| `Ctrl+P` / `Shift+Ctrl+P` | 下一个 / 上一个模型（Windows/WSL 上后退键为 `Alt+P`） |
+| `Ctrl+G` | 用 `$VISUAL` / `$EDITOR` 写消息 |
+| `Ctrl+X` | 复制最近一条 assistant 回复（`fullscreenCopyOnSelect=false` 且存在选区时复制选区） |
+| `Alt+Enter` | 把消息排队为 follow-up（Windows/WSL 上还有 `Ctrl+Q`） |
+| `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
+| 鼠标 | 消息区拖拽划选并自动复制（双击选词、三击选行）；单击折叠块展开 / 收起（`hideThinkingBlock=true` 时 thinking 忽略点击） |
+| `Ctrl+Home` / `Ctrl+End` | 跳到对话顶部 / 底部（到底恢复自动跟随） |
+| `Ctrl+R` | 搜索输入历史 |
+| `?` | 快捷键列表（同 `/hotkeys`） |
+
+### 5.3 斜杠命令
+
+| 命令 | 说明 |
+|---|---|
+| `/model [provider/model]` | 选择模型（写回 `settings.json` 的 `defaultProvider` / `defaultModel`） |
+| `/thinking [level]` | 设置思考等级（写回 `defaultThinkingLevel`） |
+| `/settings` | 常用设置（主题、thinking、压缩、状态行、meter） |
+| `/new` | 新会话 |
+| `/resume` | 恢复会话（列出 pi 的 sessions 目录） |
+| `/name [name]` | 会话命名（写 `session_info` 条目） |
+| `/fork` / `/clone` | 把当前分支复制成新会话（`parentSession` 指向原会话；v1 两者行为相同） |
+| `/session` | 当前会话信息与统计 |
+| `/compact` | 手动压缩上下文（v1 忽略附加指令，会提示暂不支持） |
+| `/context` | 用 `$EDITOR` 打开模型可编辑的 `context.json` |
+| `/copy` | 复制最近回复（Markdown） |
+| `/export [path]` | 导出会话（Markdown / HTML） |
+| `/trust` | 保存当前目录的信任决定 |
+| `/skills` | 列出本会话加载的技能 |
+| `/mcp` | 列出 MCP 服务器；`/mcp <name>` 展开工具清单 |
+| `/init` | 让模型为本仓库写一份 `AGENTS.md` |
+| `/reload` | 重新加载提示词模板、技能、主题、键位 |
+| `/hotkeys` | 快捷键列表 |
+| `/quit` | 退出 |
+
+此外自动获得：`prompts/` 模板（`/ezask 42`）、技能（`/skill:名字`）、`@文件` 补全、`!命令` 本地执行并把输出分享给模型（`!!命令` 不分享）。
+
+### 5.4 环境变量
+
+| 变量 | 说明 |
+|---|---|
+| `EZPI_AGENT_DIR` / `--agent-dir` | 覆盖 agent 目录（默认 `~/.ezpi`） |
+| `PI_CODING_AGENT_DIR` | 同上，pi 侧别名（优先级低于 `EZPI_AGENT_DIR`） |
+| `EZPI_SESSION_DIR` / `--session-dir` | 覆盖会话目录 |
+| `PI_CODING_AGENT_SESSION_DIR` | 同上，pi 侧别名 |
+| `VISUAL` / `EDITOR` | 外部编辑器（`Ctrl+G`、`/context`） |
+| `HTTP_PROXY` / `HTTPS_PROXY` | 出站代理 |
+| `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` … | 供应商密钥；解析顺序：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量 |
+| `PI_OFFLINE`、`PI_TUI_ESC_TIMEOUT` | v1 未读取（ezpi 没有更新检查；Esc 由 TUI 框架直接处理） |
+
+`bash` 子进程还会收到 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` 等标识；`shell_environment_policy` 可以过滤掉不该传给子进程的变量。
+
+### 5.5 JSON 事件（`--json`，schema 1）
+
+一行一个 JSON 对象。`schema` 只在事件含义变化时递增；新增事件与新增字段不改变它，消费方应忽略不认识的字段。事件类型与 FreeHand headless 对齐：
+
+| `type` | 关键字段 | 时机 |
+|---|---|---|
+| `session` | `schema`、`id`、`path`、`version`、`resumed` | 第一个事件 |
+| `model_call` | `turn` | 每次请求模型前 |
+| `text` / `reasoning` | `delta` | 流式输出 |
+| `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
+| `tool_start` | `name`、`args` | 命令开始 |
+| `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
+| `context_edit` | `before_tokens`、`after_tokens`、`when` | 模型（或你）改了 `context.json` |
+| `compaction_start` / `compaction` / `compaction_failed` | 估算 token、归档路径、错误 | 启用了自动压缩时 |
+| `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |
+| `result` | `status`、`summary`、`session`、`model`、`usage` | 最后 |
+
+### 5.6 会话与状态
+
+每个会话一份 pi v3 JSONL（权威记录）与一个同 id 的状态目录，并排放在项目会话目录下：
+
+```text
+~/.ezpi/sessions/--E--MyWork-textkit--/
 ├── 2026-12-11T00-43-12.345Z_<session-id>.jsonl   pi v3 会话（权威记录）
 └── <session-id>/
     ├── context.json        模型可编辑的上下文（权威版本）
     ├── context.bak.json    上一份通过校验的版本
     ├── journal.jsonl       模型调用日志（token、费用、耗时、重试）
-    └── outputs/            detached 命令与压缩归档
+    └── outputs/            detached 命令日志与压缩归档
 ```
 
-- `context.json` 是 provider 中立的消息列表：`{"version": 1, "messages": [...]}`，消息形状与 pi 一致（`role: user|assistant|toolResult`，内容块 `text|thinking|toolCall|image`）。
-- 每轮请求前检查 `mtime + size + hash`：变了就重新读取、校验、规范化后发送。**模型改过的版本就是下一轮发送的版本。**
-- 校验失败：保留上一份可用版本，并向 `context.json` 追加一条 `[ezpi] context.json failed to parse: …` 的 user 说明（同时写入会话的 `custom_message` 条目），让模型自己修正。
-- TUI 在对话中追加一行提示：`context edited: 42.1k → 28.7k tokens`（校验失败时显示 `context edit rejected: …`）。
-- 会话的持久记录仍是 pi v3 JSONL（真实发生过的全部内容）；`context.json` 只是"下一轮要发什么"。用 pi resume 这个会话时，pi 会从完整历史重建上下文——这是有意的取舍，写在 §12。
-- 请求边界兜底：每次请求前（以及用会话播种 `context.json` 时）配对工具调用与结果——缺失的结果补一条错误文本 `No result provided`，孤儿结果与 `stopReason` 为 `aborted`/`error` 的 assistant 消息被剔除。`context.Validate` 不因此硬拒整份文件。
-- 被取消的回合把已流出的 partial 以 `stopReason: aborted` 写入会话 JSONL，供 TUI 与 resume 展示；它不进入 `context.json`，也不会出现在下一轮请求里。
-- 压缩只在回合边界发生：等本批工具结果全部落盘、下一次请求前。阈值压缩失败只记 `compaction_failed` 与 journal，本轮继续；overflow 恢复失败仍以 `context_overflow` 结束。
+目录命名规则与 pi 相同：去掉开头的路径分隔符，把 `/`、`\`、`:` 全部替换成 `-`，再在两边各加 `--`。`sessions rm` 把 JSONL 与同名状态目录一起移入 `<session-dir>/.trash/<--cwd-->/`；`sessions import` 只导入 JSONL。
 
-自动压缩：默认关闭。显式 `"compaction": {"enabled": true}` 时按 pi 语义在 `窗口 - reserveTokens` 处滚动摘要；关着的时候只保留最后兜底：上下文顶到窗口减 `reserveTokens` 或服务端报溢出时，压缩一次并归档到 `outputs/compaction-*.json`。
+### 5.7 仪表盘与费用
 
-## 10. 仪表盘与费用
-
-每轮结束（工具结果也落盘后）追加一行到 `context.json` 尾部：
+每轮结束（含工具结果落盘）后，框架往 `context.json` 尾部追加一行：
 
 ```text
 [turn 3 · ctx 42.1k (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-费用来自 `models.json` 的 `cost` 字段（每百万 token 的 input/output/cacheRead/cacheWrite），模型没写就用内置价格表，都没有就显示 `—` 而不是瞎猜。状态行实时显示同样的数字。
+费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
 
-费用（仪表盘与 `max_cost_usd`）包含压缩摘要调用的 usage；摘要 usage 同时写入会话 `compaction` 条目的 `usage` 字段，resume 后继续累计。
+### 5.8 安全模型
 
-## 11. 目录结构
+- **没有 sandbox，也不会问你。** 所有命令以你的账户权限运行；不信任的代码请放进容器或虚拟机。
+- **信任只决定加载什么。** 首次在包含受保护资源的目录启动时会询问是否信任，答案写入 `trust.json`；信任只决定项目级 `AGENTS.md`、`.ezpi/skills/`、`.ezpi/prompts/`、`.ezpi/themes/` 是否加载，不限制命令能做什么。
+- **密钥不出门。** `auth.json` 权限 `0600`；密钥不写日志、不写会话、不进 `--json` 事件；`shell_environment_policy` 可把 `*KEY*`、`*SECRET*`、`*TOKEN*` 挡在子进程之外。
+- **项目不能改配置。** 仓库不能改变 ezpi 的模型、MCP、hook 或全局设置；项目 `.ezpi/mcp.json` 不读取，能提供的只有指令与资源。
 
-见 [FileTree.md](FileTree.md)（实际仓库树 + 运行时用户文件）。核心分层：
+## 6. 项目架构
+
+### 6.1 分层
 
 ```text
-cmd/ezpi        入口
-internal/cli    参数、子命令
-internal/config pi 配置读取（JSONC）
-internal/pi     pi 兼容层：会话 JSONL、消息、技能/模板/主题格式
-internal/agent  agent 循环、上下文组装、重试、限额
-internal/provider  模型协议（anthropic-messages / openai-responses / openai-completions）
-internal/tool  工具注册表（bash + MCP 工具）
-internal/context 模型可编辑上下文
-internal/tui   Bubble Tea 界面
-internal/prompt  提示词、AGENTS.md 链、技能清单
+cmd/ezpi
+   └── internal/cli              参数、子命令、退出码、TUI/无头入口
+          ├── internal/config    pi 配置读写（JSONC、路径、信任）
+          ├── internal/pi        pi 格式兼容（会话、消息、技能、模板、主题）
+          ├── internal/agent     agent 循环、上下文组装、重试、限额
+          │     ├── provider      模型协议（anthropic-messages / openai-responses / openai-completions）
+          │     ├── tool          工具注册表（bash + MCP）
+          │     ├── context       模型可编辑上下文
+          │     ├── meter         token 统计与费用
+          │     └── prompt        系统提示词、AGENTS.md 链、技能清单
+          ├── internal/tui       Bubble Tea 界面（只消费 agent 事件）
+          └── internal/headless  print / JSON 输出（只消费 agent 事件）
 ```
 
-## 12. 与 FreeHand / pi 的取舍
+依赖只能从上往下；`internal/agent` 不认识界面，TUI 与无头模式消费同一套事件（`internal/agent/events.go`）。每个包的职责与文件级说明见 [FileTree.md](FileTree.md)。
 
-| 点 | FreeHand | pi | ezpi |
+### 6.2 数据流与运行时文件
+
+一次交互的数据流：
+
+```text
+你输入 → agent 组装请求（system + context.json + 工具）→ provider 流式返回
+       → 执行 bash / MCP 工具 → 结果写入会话 JSONL 与 context.json
+       → 追加仪表盘 → 下一轮
+```
+
+会话 JSONL 记录真实发生过的一切（TUI 与 resume 的展示来源）；`context.json` 只决定下一轮发给模型什么。两者并排存放在同一个会话目录下；删除状态目录不影响 resume（上下文会从 JSONL 重建）。完整的运行时文件布局见 [FileTree.md](FileTree.md) §3。
+
+### 6.3 模型看到什么
+
+第一轮请求的 system 提示词与工具描述合计约 0.35K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 日期 / git root / agent 目录）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表（内置只有 `bash`；`mcp.json` 中启用的服务器注册为 `<server>_<tool>`）。
+
+`bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。
+
+### 6.4 上下文管理（模型自管）
+
+- `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致。
+- 每轮请求前检查 `mtime + size + hash`；文件变了就重读、校验、规范化后发送。**模型改过的版本就是下一轮发送的版本。**
+- 校验失败时保留上一份可用版本，并把 `[ezpi] context.json failed to parse: …` 追加为一条 user 说明，让模型自己修正；TUI 显示 `context edit rejected`。
+- 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
+- 压缩只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时按 pi 语义滚动摘要。上下文顶到窗口或服务端报溢出时，兜底压缩一次并归档到 `outputs/compaction-*.json`。
+
+### 6.5 与 FreeHand / pi 的取舍
+
+| | FreeHand | pi | ezpi |
 |---|---|---|---|
 | 语言 | Python | TypeScript | **Go** |
-| 模型侧工具 | bash | read/bash/edit/write/grep/find/ls | **bash** 为主 + MCP 工具（按 `mcp.json`） |
-| 上下文 | 模型编辑 `transcript.json` | 会话树自动重建 + 压缩 | **模型编辑 `context.json`**，会话树只做记录 |
-| 配置 | `~/.freehand` | `~/.pi/agent` | **`~/.ezpi`**（自己的目录，pi 格式） |
-| 会话格式 | 自有 | pi v3 JSONL | **pi v3 JSONL**（同 pi，可互相 resume） |
-| 界面 | TUI + Web + 桌面 | TUI + RPC + print/JSON | **TUI + print/JSON**（同 pi 的界面，去掉 RPC/Web） |
-| 压缩默认 | 关闭 | 开启 | 跟随设置；未设置时**关闭**（FreeHand 思路） |
-| 扩展 | 无 | TypeScript 扩展与包 | **不执行**（v1 非目标，启动警告） |
+| 模型侧工具 | bash | read/bash/edit/write/... | **bash 为主 + MCP 工具** |
+| 上下文 | 模型编辑 transcript | 会话树自动重建 + 压缩 | **模型编辑 context.json**，会话树只做记录 |
+| 配置 | `~/.freehand` | `~/.pi/agent` | **`~/.ezpi`**（自有目录，pi 格式） |
+| 会话格式 | 自有 | pi v3 JSONL | **pi v3 JSONL**（可互相 resume） |
+| 界面 | TUI + Web + 桌面 | TUI + RPC + print/JSON | **TUI + print/JSON** |
+| 压缩默认 | 关闭 | 开启 | 未设置时**关闭** |
+| 扩展 | 无 | TypeScript 扩展/包 | **不执行**（v1 非目标，启动警告） |
 
-已知取舍：
+已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 精简过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`，之后归模型管。
 
-- pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短。用 pi `--resume` 一个被 ezpi 精简过的会话，会看到完整历史（信息更全，token 更多）。
-- 反过来，ezpi resume pi 的会话时，第一次会从 pi 会话树生成一份 `context.json`，之后归模型管。
-- 两边默认目录不同（`~/.ezpi/sessions` vs `~/.pi/agent/sessions`），想让 pi 看到 ezpi 的会话（或反之）需显式指定 `--session-dir` / `PI_CODING_AGENT_SESSION_DIR` 指向同一目录。
-- pi 的 TS 扩展、OAuth 登录、Web UI 在 ezpi 里不可用；需要这些时用 pi。
+## 7. 开发说明
 
-## 13. 安全模型
+面向想改代码或做二次开发的你。入口只有 `cmd/ezpi`，其余都在 `internal/`，不对外暴露 API。
 
-- **没有 sandbox，也不会问你**。所有命令以你的账户权限运行。不信任的代码请放进容器/虚拟机。
-- 首次在某个目录交互启动时询问是否信任（仅在仓库根存在 `AGENTS.md` / `.ezpi/skills` / `.ezpi/prompts` / `.ezpi/themes` 等受保护资源时）；答案写入 `trust.json`，之后该目录及其子目录沿用最近的记录。信任只决定一件事：项目级 `AGENTS.md`、`.ezpi/skills/`、`.ezpi/prompts/`、`.ezpi/themes/` 是否加载；它不限制命令能做什么。
-- `auth.json` 权限 `0600`；密钥不写日志、不写会话、不进 `--json` 事件。`shell_environment_policy` 可以把 `*KEY*`、`*SECRET*`、`*TOKEN*` 变量挡在子进程之外。
-- 项目目录**不能**改变 ezpi 的配置（不能指向别的服务器、不能加 hook、不能加 MCP）；仓库能提供的只有指令（`AGENTS.md`）和技能。
-
-## 14. 开发
+### 7.1 构建与测试
 
 ```bash
 go build ./cmd/ezpi            # 构建
 go test ./...                  # 测试（不触网、不调用真实模型）
 go vet ./... && gofmt -l .     # 静态检查
+make race                      # go test -race ./...
+make lint                      # staticcheck（需自行安装）
 ./ezpi doctor                  # 离线自检
 ```
 
-规范见 [Standards.md](Standards.md)。
+测试策略：单元测试 + `testdata/` golden 文件 + `test/` 下的端到端用例；端到端用假 provider（`internal/provider/fake`）驱动，绝不访问网络或真实 API。改动 pi 格式相关行为时必须补 golden 用例。
 
-## 15. 路线图
+### 7.2 扩展点
 
-| 里程碑 | 内容 | 验收 |
+| 想做什么 | 从哪里开始 |
+|---|---|
+| 新增模型协议 | 实现 `provider.Provider` + `provider.Builder`，在 `internal/cli/run.go` 注册 |
+| 新增工具 | 实现 `tool.Tool`（`Name`/`Description`/`InputSchema`/`Call`）并注册进 `tool.Registry`；注意模型侧默认只有 bash + MCP |
+| 新增斜杠命令 | `internal/tui/commands.go` 的 `builtinCommands` 与 `executeCommand` |
+| 新增设置项 | `internal/config/settings.go` + TUI 设置面板（`internal/tui/picker/settings.go`） |
+| 新增主题 / 技能 / 模板 | 放进 `<agent-dir>` 下的 `themes/`、`skills/`、`prompts/`，格式见 Standards.md §4.5，无需改代码 |
+| 改 TUI 外观 | `internal/tui/render/`、`internal/tui/themes/` |
+
+### 7.3 约定
+
+- 代码、注释、提交信息、界面文案用**英文**；面向用户的文档（README、FileTree、Standards）用**中文**。
+- 注释解释"为什么"；导出标识符必须有 doc comment；每行 ≤ 120 字符。
+- 依赖只能向下（见 §6.1）；`internal/agent` 不允许 import `internal/tui`。
+- 错误用 `fmt.Errorf("...: %w", err)`；用户可见错误一句话 + 修复建议。
+- 新增第三方依赖必须先登记到 [Standards.md](Standards.md) 并说明理由与许可证。
+- 改动 pi 格式/行为契约时，同步更新 `README.md` 的兼容表、`Standards.md` 与测试。
+
+完整规范见 [Standards.md](Standards.md)；目录结构与每个文件的职责见 [FileTree.md](FileTree.md)。
+
+## 8. 路线里程碑
+
+| 里程碑 | 内容 | 状态 |
 |---|---|---|
-| M0 骨架 ✅ | `cmd/ezpi`、配置层（JSONC / agent dir）、`ezpi doctor`、`ezpi models` | 能读本机 `settings.json` + `models.json` 并列出模型 |
-| M1 无头跑通 ✅ | 三个协议 provider、agent 循环、bash 工具、`-p` 与 `--json` | `ezpi -p "echo hi"` 端到端成功；JSONL 事件齐全 |
-| M2 会话 ✅ | pi v3 JSONL 读写、`-c`/`--resume`、`ezpi sessions` | ezpi 写的会话 pi 能 resume，pi 写的 ezpi 能 resume（格式由 golden/样本测试覆盖，尚未跑真实 pi CLI 做自动化互操作） |
-| M3 TUI ✅ | 布局、折叠、状态行、键位、模型/thinking 选择器、`/` 与 `@` 补全 | 日常使用可替代 pi 的终端界面 |
-| M4 上下文与仪表盘 ✅ | `context.json` 监听/校验/归档、仪表盘行、费用表、兜底压缩 | 模型删减上下文后下一轮真的变短；`--json` 有 `context_edit` |
-| M5 资源 ✅ | skills、prompts、themes、`mcp.json` + `ezpi mcp`、MCP 工具注册、trust | `ezpi init --from-pi` 后旧技能/模板/主题直接可用；MCP 工具模型可调用 |
-| M7 自有配置根 ✅ | 默认 `~/.ezpi`、会话与状态目录统一、`ezpi init --from-pi`、项目 `.ezpi/` | 不读写 `~/.pi`；`ezpi init --from-pi` 后 `ezpi doctor` 与 `ezpi -p` 正常 |
-| M6 打磨（可选，未开始） | `/undo` 快照、图片输入、`/tree`、RPC | —— |
+| M0 骨架 | 配置层（JSONC / agent dir）、`ezpi doctor`、`ezpi models` | ✅ |
+| M1 无头跑通 | 三个协议 provider、agent 循环、bash 工具、`-p` 与 `--json` | ✅ |
+| M2 会话 | pi v3 JSONL 读写、`-c`/`--resume`、`ezpi sessions` | ✅ |
+| M3 TUI | 布局、折叠、状态行、键位、模型/thinking 选择器、`/` 与 `@` 补全 | ✅ |
+| M4 上下文与仪表盘 | `context.json` 监听/校验/归档、仪表盘行、费用表、兜底压缩 | ✅ |
+| M5 资源 | skills、prompts、themes、`mcp.json` + MCP 工具注册、trust | ✅ |
+| M7 自有配置根 | 默认 `~/.ezpi`、统一会话与状态目录、`ezpi init --from-pi` | ✅ |
+| M6 打磨（可选） | `/undo` 快照、图片输入、`/tree`、RPC | ⏳ 未开始 |
 
-M5 之后另有 007–014 八个打磨任务（工作行活动、智能滚动、鼠标选择、折叠点击、块视觉、MCP 工具注册、长会话健壮性）与 015（自有配置根），均已归档，见 `.task/archive/`。
+任务拆分与完成记录在 [.task/archive/](.task/archive/)（001–015）。
 
-## 16. 文档
+## 9. 文档索引
 
-- [FileTree.md](FileTree.md) —— 目录结构与每个文件/目录的职责
-- [Standards.md](Standards.md) —— 编码规范、pi 兼容规则、协议适配、TUI 与测试规范
-- 参考：[FreeHand](https://github.com/microsoft/FreeHand)（MIT）与 [pi](https://github.com/earendil-works/pi)（MIT）。ezpi 是独立实现，只借鉴思路与配置/会话格式，不复制代码。
+| 文档 | 内容 |
+|---|---|
+| [README.md](README.md) | 本文件：介绍、安装、快速开始、配置、使用、架构 |
+| [FileTree.md](FileTree.md) | 实际仓库树与运行时文件，每个文件/目录的职责 |
+| [Standards.md](Standards.md) | 编码规范、pi 兼容契约、协议适配、TUI 与测试规范 |
+| [.task/archive/](.task/archive/) | 001–015 任务的拆分、决策与完成记录 |
+| [LICENSE](LICENSE) | MIT 许可 |
 
-## 17. 许可
+**上游参考**
 
-MIT。
+- pi 文档：<https://docs.pi.dev/latest>
+  - [Configuration](https://docs.pi.dev/latest/configuration) · [Models configuration](https://docs.pi.dev/latest/models-configuration) · [Settings](https://docs.pi.dev/latest/settings) · [Session format](https://docs.pi.dev/latest/session-format) · [MCP](https://docs.pi.dev/latest/mcp)
+- pi 仓库：<https://github.com/earendil-works/pi>
+- FreeHand：<https://github.com/microsoft/FreeHand>
+
+ezpi 是独立实现，只借鉴思路与配置/会话格式，不复制代码。
+
+## 10. 许可
+
+MIT，见 [LICENSE](LICENSE)。
+
+设计上借鉴了 [Microsoft FreeHand](https://github.com/microsoft/FreeHand)（MIT）与 [pi](https://github.com/earendil-works/pi)（MIT）；ezpi 是独立实现，不包含它们的代码。

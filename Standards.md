@@ -264,7 +264,7 @@ type Stream interface {
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
 | hooks | v1 只解析 `ezpi.json` 的 `hooks` 字段，不执行；后续版本再接入 `pre_bash`/`post_bash`/`post_turn`/`on_session_start` |
 
-MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.ezpi/mcp.json` 不读取（README §13）。
+MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.ezpi/mcp.json` 不读取（README §5.8）。
 
 ## 7. 上下文（`internal/context`）
 
@@ -337,7 +337,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ### 9.1 布局与文案
 
 - 文案用英文，与 pi 对齐（`Thinking`、`Working`、`Took 0.0s`、`ctrl+o to expand`）。
-- 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §4。
+- 启动头、资源清单、状态行、折叠提示的格式见 `README.md` §5.2。
 - 资源清单每节横向排列：`[Name]` 标签行 + 2 空格缩进的 `, ` 分隔值行；超宽时按宽度折行，续行保持 2 空格悬挂缩进（`transcript.wrapHeader`）。
 - 块辨识不靠底色：tool 与 thinking 用 `│ ` 导轨、收口 `└ `、正文缩进 2；thinking 头 `◇ Thinking`，note 前缀 `· `，rail 统一 `borderMuted`；bash tool 头用 `$ ` + `toolTitle`（主题取 `border` 蓝），MCP 工具头用 `⚙ ` + 工具名 + 紧凑 JSON 参数 + `accent`（主题取紫）；折叠时按头宽截断 `…`，展开时按内宽折行、续行缩进 2；`dim` 必须比 `muted` 暗一档。
 - tool 收口：非零退出显示 `exit N`，没有退出码的工具失败显示 `error`（不能把 MCP 的 `isError` 写成 `exit 0`）。
@@ -410,7 +410,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 
 ## 13. 安全
 
-- 不做 sandbox，不弹审批；文档必须显式声明（`README.md` §13）。
+- 不做 sandbox，不弹审批；文档必须显式声明（`README.md` §5.8）。
 - 信任决定只影响指令/技能/模板/主题是否加载；不限制命令。
 - 交互启动仅在项目根存在受保护资源时询问信任；命中该目录或任一祖先的 `trust.json` 决定即复用，不再重复询问。非交互运行不询问，按未信任处理并在 stderr 说明。
 - `auth.json` 读写权限 `0600`；写回时先备份。
