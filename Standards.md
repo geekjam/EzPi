@@ -341,6 +341,7 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 | 增量渲染 | 缓存已渲染的消息块，只在折叠/换行/主题/宽度变化时失效 |
 | 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染 |
 | 大对话 | 10k 条消息下滚动保持流畅；viewport 只渲染可见区间 |
+| 滚动跟随 | 跟随由位置推导（`follow == (scrollTop == maxScrollTop)`）；滚回底部自动续跟；脱钩时分隔线右对齐 `↓ Jump to latest message · ctrl+end`，可点击跳底 |
 | 宽度 | 用 `uniseg`/`runewidth` 计算显示宽度，CJK 按 2 列 |
 | 阻塞 | `Update` 内不做长时间 IO：网络、子进程、外部编辑器、会话列表一律通过 `tea.Cmd`；补全的目录扫描有 200 项上限 |
 | 中断 | Esc 取消 `context.Context`；正在跑的命令被杀掉；已收到的文本保留 |

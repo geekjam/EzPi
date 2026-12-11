@@ -109,7 +109,8 @@ E:\MyWork\textkit
 | `Ctrl+G` | 用 `$VISUAL` / `$EDITOR` 写消息 |
 | `Ctrl+X` | 复制最近一条 assistant 回复 |
 | `Alt+Enter` | 把消息排队为 follow-up |
-| `PgUp` / `PgDn` | 滚动对话 |
+| `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
+| `Ctrl+Home` / `Ctrl+End` | 跳到对话顶部 / 底部（到底恢复自动跟随） |
 | `Ctrl+R` | 搜索输入历史 |
 | `?` / `/hotkeys` | 快捷键列表 |
 

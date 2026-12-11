@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -163,4 +164,63 @@ func TestTranscriptEmpty(t *testing.T) {
 	tr.ScrollPage(1)
 	tr.ScrollToTop()
 	tr.ScrollToBottom()
+}
+
+func TestTranscriptReArmsFollowAtBottom(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 4)
+	for i := 0; i < 10; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: strings.Repeat("line ", i+1)})
+	}
+	tr.ScrollLines(-6)
+	if tr.Follow() {
+		t.Fatal("scrolling up must stop following")
+	}
+	tr.ScrollLines(100)
+	if !tr.Follow() {
+		t.Fatal("scrolling back to the bottom must resume following")
+	}
+	tr.Add(&Entry{Kind: EntryNote, Text: "newest"})
+	view := strings.TrimRight(stripANSI(tr.View()), "\n")
+	if !strings.HasSuffix(view, "newest") {
+		t.Errorf("followed view must end at the newest entry:\n%s", view)
+	}
+}
+
+func TestTranscriptScrollPageBackToBottomRearms(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 6)
+	for i := 0; i < 30; i++ {
+		tr.Add(&Entry{Kind: EntryNote, Text: fmt.Sprintf("entry %d", i)})
+	}
+	tr.ScrollPage(-1)
+	if tr.Follow() {
+		t.Fatal("page up must stop following")
+	}
+	tr.ScrollPage(1)
+	if !tr.Follow() {
+		t.Fatal("page down back to the bottom must resume following")
+	}
+}
+
+func TestTranscriptScrollKeepsFollowingWhenContentFits(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	tr.SetSize(40, 20)
+	tr.Add(&Entry{Kind: EntryNote, Text: "only entry"})
+	tr.ScrollLines(-3)
+	if !tr.Follow() {
+		t.Fatal("scrolling a non-overflowing transcript must keep following")
+	}
+	tr.ScrollPage(1)
+	if !tr.Follow() {
+		t.Fatal("page down at the tail must keep following")
+	}
+	tr.ScrollToTop()
+	if tr.Follow() {
+		t.Fatal("ScrollToTop must stop following")
+	}
+	tr.ScrollToBottom()
+	if !tr.Follow() {
+		t.Fatal("ScrollToBottom must resume following")
+	}
 }

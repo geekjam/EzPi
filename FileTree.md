@@ -105,7 +105,7 @@ ezpi/
 │   │   ├── theme.go              # 主题解析、内置主题、缺失回退
 │   │   ├── color.go              # pi 色彩管线（OKHSL/OKLCH/hex/256 色）
 │   │   ├── themes/               # 内置 dark.json / light.json（pi 同源）
-│   │   ├── transcript.go         # 消息列表、折叠状态机、滚动锚点
+│   │   ├── transcript.go         # 消息列表、折叠状态机、滚动锚点与跟随状态
 │   │   ├── editor.go             # 多行编辑器、CJK、粘贴折叠、历史、undo
 │   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型）与 cwd 行
 │   │   ├── completion.go         # / 命令、@ 文件补全（遵守 .gitignore）

@@ -235,12 +235,25 @@ func (t *Transcript) ScrollToTop() {
 	t.anchorLine = 0
 }
 
-// ScrollLines moves the viewport by delta lines (negative scrolls up).
+// ScrollLines moves the viewport by delta lines (negative scrolls up). Landing
+// on the last line re-pins the view to the tail: following is derived from the
+// scroll position, the way pi's ScrollView computes it from scrollTop.
 func (t *Transcript) ScrollLines(delta int) {
 	t.flatten()
 	start := t.startLine()
-	target := clamp(start+delta, 0, max(0, len(t.lines)-t.height))
+	maxStart := t.maxStart()
+	target := clamp(start+delta, 0, maxStart)
+	if target >= maxStart {
+		t.ScrollToBottom()
+		return
+	}
 	t.setStart(target)
+}
+
+// maxStart returns the largest valid first visible line. Callers must flatten
+// the transcript first.
+func (t *Transcript) maxStart() int {
+	return max(0, len(t.lines)-t.height)
 }
 
 // ScrollPage moves the viewport by one page (negative scrolls up).
@@ -277,15 +290,18 @@ func (t *Transcript) View() string {
 
 func (t *Transcript) startLine() int {
 	if t.follow {
-		return max(0, len(t.lines)-t.height)
+		return t.maxStart()
 	}
 	start := 0
 	if t.anchor < len(t.starts) {
 		start = t.starts[t.anchor] + t.anchorLine
 	}
-	return clamp(start, 0, max(0, len(t.lines)-t.height))
+	return clamp(start, 0, t.maxStart())
 }
 
+// setStart anchors the viewport to an absolute line. Callers only use it while
+// the view is scrolled away from the tail; ScrollLines pins to the bottom
+// through ScrollToBottom instead of calling this at the end of the transcript.
 func (t *Transcript) setStart(target int) {
 	t.follow = false
 	if len(t.entries) == 0 {

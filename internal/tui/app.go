@@ -148,6 +148,13 @@ type App struct {
 
 	showStatus bool
 	quit       bool
+
+	// jumpHint is the hit box of the "jump to latest" pill. View writes it
+	// while composing the separator row; Update reads it for mouse clicks.
+	hintRow   int
+	hintX     int
+	hintW     int
+	hintShown bool
 }
 
 type overlayKind int
@@ -321,6 +328,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.transcript.ScrollLines(3)
 		}
 		return a, nil
+	case tea.MouseClickMsg:
+		if m := msg.Mouse(); a.hintShown && m.Button == tea.MouseLeft &&
+			m.Y == a.hintRow && m.X >= a.hintX && m.X < a.hintX+a.hintW {
+			a.transcript.ScrollToBottom()
+		}
+		return a, nil
 	case agentEventMsg:
 		a.applyEvent(msg.event)
 		return a, waitForRunMsg(a.events)
@@ -475,7 +488,14 @@ func (a *App) View() tea.View {
 		lines = append(lines, spinnerLine)
 	}
 	lines = append(lines, completionLines...)
-	lines = append(lines, a.theme.Fg("borderMuted", strings.Repeat("─", width)))
+	separator := a.theme.Fg("borderMuted", strings.Repeat("─", width))
+	a.hintShown = false
+	a.hintRow = -1
+	if a.overlay == overlayNone && !a.transcript.Follow() {
+		a.hintRow = len(lines)
+		separator, a.hintX, a.hintW, a.hintShown = a.jumpHint(width)
+	}
+	lines = append(lines, separator)
 	if a.overlay == overlayNone {
 		cursorY = len(lines) + cursorRow
 	}
@@ -493,6 +513,35 @@ func (a *App) View() tea.View {
 		view.Cursor = tea.NewCursor(cursorCol, cursorY)
 	}
 	return view
+}
+
+// jumpHint renders the "jump to latest" pill right-aligned on the separator
+// row while the transcript is scrolled away from the tail (pi's
+// scrollToEndIndicator). It also reports the pill's hit box so Update can turn
+// a click into ScrollToBottom. Narrow terminals fall back to a plain
+// separator.
+func (a *App) jumpHint(width int) (line string, x, w int, shown bool) {
+	dashes := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		return a.theme.Fg("borderMuted", strings.Repeat("─", n))
+	}
+	key := "ctrl+end"
+	if a.keys != nil {
+		key = a.keys.Key(keymap.ActionTranscriptBottom)
+	}
+	label := " ↓ Jump to latest message"
+	if key != "" {
+		label += " · " + key
+	}
+	label += " "
+	pill := a.theme.Bg("selectedBg", a.theme.Fg("text", label))
+	pillWidth := lipgloss.Width(pill)
+	if pillWidth >= width {
+		return dashes(width), 0, 0, false
+	}
+	return dashes(width-pillWidth) + pill, width - pillWidth, pillWidth, true
 }
 
 func (a *App) resize(width, height int) {
