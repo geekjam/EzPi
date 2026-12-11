@@ -512,23 +512,9 @@ func (h *tuiHost) editFile(path string) error {
 	return cmd.Run()
 }
 
-// CopyText implements tui.Host with the platform clipboard tool.
+// CopyText implements tui.Host with the platform clipboard.
 func (h *tuiHost) CopyText(text string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("clip.exe")
-	case "darwin":
-		cmd = exec.Command("pbcopy")
-	default:
-		if _, err := exec.LookPath("wl-copy"); err == nil {
-			cmd = exec.Command("wl-copy")
-		} else {
-			cmd = exec.Command("xclip", "-selection", "clipboard")
-		}
-	}
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
+	return writeClipboard(text)
 }
 
 // RunShell implements tui.Host for the !/!! editor modes.

@@ -31,7 +31,10 @@ ezpi/
 │   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
 │   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
-│   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任、剪贴板
+│   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任
+│   │   ├── clipboard.go          # 剪贴板编码：NUL 结尾的 UTF-16（CF_UNICODETEXT）
+│   │   ├── clipboard_windows.go  # Win32 原生剪贴板（避开 clip.exe 的代码页乱码）
+│   │   ├── clipboard_other.go    # macOS pbcopy / Linux wl-copy、xclip
 │   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]）
 │   │   ├── skills.go             # ezpi skills [--json]
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
