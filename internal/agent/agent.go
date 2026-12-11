@@ -33,6 +33,10 @@ type Options struct {
 	InitialHistory []pi.Message
 	// Journal records one line per model call. A nil journal disables logging.
 	Journal *log.Journal
+	// Cleanup releases resources owned by the caller (for example MCP
+	// connections) when Close runs. Functions run in reverse order; the
+	// first error is returned.
+	Cleanup []func() error
 
 	// ContextPath enables model-managed context (README.md §9). When empty the
 	// agent keeps history in memory as before.
@@ -144,12 +148,21 @@ func (a *Agent) Cost() (float64, bool) {
 	return a.ctxMeter.Cost()
 }
 
-// Close releases the session file handle. It is safe to call multiple times.
+// Close releases the session file handle and runs the Cleanup functions. It
+// is safe to call multiple times.
 func (a *Agent) Close() error {
-	if a.session == nil {
-		return nil
+	var first error
+	if a.session != nil {
+		if err := a.session.Close(); err != nil {
+			first = err
+		}
 	}
-	return a.session.Close()
+	for i := len(a.options.Cleanup) - 1; i >= 0; i-- {
+		if err := a.options.Cleanup[i](); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // SetOnEvent replaces the event handler. Call it before Run.

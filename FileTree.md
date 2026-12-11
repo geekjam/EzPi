@@ -91,6 +91,7 @@ ezpi/
 │   │   └── tokens.go             # 粗略 token 估算（窗口兜底判断用）
 │   ├── tool/                     # 工具层
 │   │   ├── tool.go               # 注册表、规范、调用与结果类型
+│   │   ├── truncate.go           # 非流式结果的头尾截断（与 bash 输出同一标记）
 │   │   └── bash/
 │   │       ├── bash.go           # 工具实现（timeout_s / detached）
 │   │       ├── shell.go          # shell 解析：settings.shellPath → Windows Git Bash 顺序 → bash
@@ -132,8 +133,9 @@ ezpi/
 │   ├── keymap/                   # pi 键位兼容
 │   │   ├── default.go            # 内置默认表（按平台差异）
 │   │   └── keymap.go             # keybindings.json 解析、组合键匹配
-│   ├── mcp/                      # MCP 客户端（只给 ezpi mcp 命令用，不进模型工具表）
+│   ├── mcp/                      # MCP 客户端（ezpi mcp、/mcp、agent 工具适配）
 │   │   ├── client.go             # stdio 与 HTTP 传输
+│   │   ├── agent.go              # 启动时并行连接，把工具适配成 tool.Tool
 │   │   └── tools.go              # tools/list、tools/call
 │   ├── headless/
 │   │   ├── print.go              # -p：过程到 stderr，总结到 stdout
@@ -169,7 +171,7 @@ cmd/ezpi
           │                      internal/meter, internal/prompt, internal/pi
           ├── internal/tui ────→ internal/agent（只消费事件）, internal/keymap, internal/pi
           ├── internal/headless→ internal/agent（只消费事件）
-          └── internal/mcp（独立，不被 agent 依赖）
+          └── internal/mcp ────→ internal/tool（Connect 适配工具；不 import cli/tui）
 ```
 
 - 依赖只能从上往下，禁止反向引用；`internal/agent` 不允许 import `internal/tui`。
@@ -189,7 +191,7 @@ ezpi **不创建自己的配置根目录**；一切都在 pi 的 agent 目录下
 | `models.json` | ✅ | ❌ | 只读（JSONC）；`ezpi auth set` 不写这里 |
 | `auth.json` | ✅ | ✅ | `ezpi auth set/remove`；文件权限 0600 |
 | `keybindings.json` | ✅ | ❌ | 只读 |
-| `mcp.json` | ✅ | ✅ | `ezpi mcp add/remove` 写回 |
+| `mcp.json` | ✅ | ✅ | 启用的服务器在启动时连接，工具注册给模型；`ezpi mcp add/remove` 写回 |
 | `trust.json` | ✅ | ✅ | 信任决定 |
 | `AGENTS.md`、`CLAUDE.md`、`AGENTS.override.md` | ✅ | ❌ | 指令链 |
 | `SYSTEM.md`、`APPEND_SYSTEM.md` | ✅ | ❌ | 提示词替换/追加 |

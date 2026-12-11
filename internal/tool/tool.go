@@ -1,5 +1,6 @@
 // Package tool defines the tool registry and the result type shared by tools.
-// v1 only ships the bash tool (Standards.md §6).
+// The registry holds bash and the tools contributed by enabled MCP servers
+// (Standards.md §6).
 package tool
 
 import (

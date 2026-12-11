@@ -19,6 +19,7 @@ import (
 	ctxstore "github.com/cnjam/ezpi/internal/context"
 	"github.com/cnjam/ezpi/internal/headless"
 	"github.com/cnjam/ezpi/internal/log"
+	"github.com/cnjam/ezpi/internal/mcp"
 	"github.com/cnjam/ezpi/internal/meter"
 	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/prompt"
@@ -173,9 +174,12 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 		return fmt.Errorf("%w: no task given; use -p TEXT or -p -", ErrUsage)
 	}
 
-	ag, err := buildAgent(ctx, g, flags, streams)
+	ag, warnings, err := buildAgent(ctx, g, flags, streams)
 	if err != nil {
 		return err
+	}
+	for _, warning := range warnings {
+		fmt.Fprintf(streams.Err, "warning: %s\n", warning)
 	}
 	defer ag.Close()
 	if flags.JSON {
@@ -186,30 +190,31 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 
 // buildAgent wires the configuration, provider adapter, prompt, and bash tool
 // for one headless run.
-func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Streams) (*agent.Agent, error) {
+func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Streams) (*agent.Agent, []string, error) {
+	var warnings []string
 	cwd, err := os.Getwd()
 	if err != nil {
-		return nil, fmt.Errorf("%w: cannot determine the working directory: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: cannot determine the working directory: %v", ErrConfig, err)
 	}
 	agentDir, err := resolveAgentDir(g)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	settings, err := loadSettings(agentDir)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	models, err := config.LoadModels(filepath.Join(agentDir, "models.json"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	auth, err := config.LoadAuth(filepath.Join(agentDir, "auth.json"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	ezpiConfig, err := config.LoadEzpi(filepath.Join(agentDir, "ezpi.json"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	if warning := auth.PermWarning(); warning != "" {
 		fmt.Fprintf(streams.Err, "warning: %s\n", warning)
@@ -217,34 +222,34 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 
 	providerID, model, err := selectModel(models, settings, flags.Provider, flags.Model)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	providerConfig := models.Providers[providerID]
 	api := providerConfig.APIFor(model)
 	if !config.IsSupportedAPI(api) {
-		return nil, fmt.Errorf("%w: provider %q model %q uses unsupported api %q (supported: %s)",
+		return nil, nil, fmt.Errorf("%w: provider %q model %q uses unsupported api %q (supported: %s)",
 			ErrConfig, providerID, model.ID, api, strings.Join(config.SupportedAPIs, ", "))
 	}
 	apiKey, err := providerKey(ctx, auth, providerConfig, api)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	thinking, err := selectThinking(settings, providerID, model.ID, flags.Thinking)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	shellPath, err := bash.ResolveShell(settings.ShellPath, runtime.GOOS, os.Getenv, exec.LookPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
 	sessionRoot, err := resolveSessionDir(g, agentDir, settings)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	targetPath, err := resolveSessionTarget(sessionRoot, cwd, flags)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var session *pi.Session
 	var sessionID, sessionPath string
@@ -253,26 +258,26 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	case targetPath != "" && flags.Fork:
 		source, err := pi.ReadSession(targetPath)
 		if err != nil {
-			return nil, fmt.Errorf("%w: read session %s: %v", ErrConfig, targetPath, err)
+			return nil, nil, fmt.Errorf("%w: read session %s: %v", ErrConfig, targetPath, err)
 		}
 		newID, err := pi.NewSessionID()
 		if err != nil {
-			return nil, fmt.Errorf("generate session id: %w", err)
+			return nil, nil, fmt.Errorf("generate session id: %w", err)
 		}
 		forkDir := config.SessionDirForCwd(sessionRoot, cwd)
 		if err := os.MkdirAll(forkDir, 0o755); err != nil {
-			return nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
+			return nil, nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
 		}
 		forkPath := filepath.Join(forkDir, pi.SessionFileName(time.Now(), newID))
 		session, err = source.Fork(forkPath, "", pi.NewSessionHeader(newID, cwd, time.Now()))
 		if err != nil {
-			return nil, fmt.Errorf("%w: fork session %s: %v", ErrConfig, targetPath, err)
+			return nil, nil, fmt.Errorf("%w: fork session %s: %v", ErrConfig, targetPath, err)
 		}
 		sessionID, sessionPath = newID, forkPath
 	case targetPath != "":
 		session, err = pi.OpenSession(targetPath)
 		if err != nil {
-			return nil, fmt.Errorf("%w: open session %s: %v", ErrConfig, targetPath, err)
+			return nil, nil, fmt.Errorf("%w: open session %s: %v", ErrConfig, targetPath, err)
 		}
 		header := session.Header()
 		sessionID, sessionPath = header.ID, targetPath
@@ -283,42 +288,46 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	default:
 		newID, err := pi.NewSessionID()
 		if err != nil {
-			return nil, fmt.Errorf("generate session id: %w", err)
+			return nil, nil, fmt.Errorf("generate session id: %w", err)
 		}
 		sessionDir := config.SessionDirForCwd(sessionRoot, cwd)
 		if err := os.MkdirAll(sessionDir, 0o755); err != nil {
-			return nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
+			return nil, nil, fmt.Errorf("%w: create session directory: %v", ErrConfig, err)
 		}
 		sessionID = newID
 		sessionPath = filepath.Join(sessionDir, pi.SessionFileName(time.Now(), sessionID))
 		session, err = pi.CreateSession(sessionPath, pi.NewSessionHeader(sessionID, cwd, time.Now()))
 		if err != nil {
-			return nil, fmt.Errorf("%w: create session: %v", ErrConfig, err)
+			return nil, nil, fmt.Errorf("%w: create session: %v", ErrConfig, err)
 		}
 	}
 	// Close the session handle when wiring fails after this point.
 	wired := false
+	var mcpManager *mcp.Manager
 	defer func() {
 		if !wired {
+			if mcpManager != nil {
+				_ = mcpManager.Close()
+			}
 			session.Close()
 		}
 	}()
 
 	initialHistory, err := pi.BuildContext(session)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	contextPath := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "context.json")
 	contextBackupPath := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "context.bak.json")
 	outputsDir := filepath.Join(agentDir, "ezpi", "sessions", sessionID, "outputs")
 	journal, err := log.OpenJournal(filepath.Join(agentDir, "ezpi", "sessions", sessionID, "journal.jsonl"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
 	resources, err := loadResources(agentDir, cwd, settings)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	for _, warning := range resources.Warnings {
 		fmt.Fprintf(streams.Err, "warning: %s\n", warning)
@@ -326,31 +335,42 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	if !resources.Trusted && config.HasProjectResources(resources.ProjectRoot) {
 		fmt.Fprintln(streams.Err, "note: project resources (instructions, skills, prompts, themes) are not loaded because the directory is not trusted")
 	}
+	var mcpServers map[string]*config.MCPServer
+	mcpConfig, err := config.LoadMCP(filepath.Join(agentDir, "mcp.json"))
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("mcp config: %v", err))
+	} else {
+		mcpServers = mcpConfig.Servers
+	}
+	var mcpWarnings []string
+	mcpManager, mcpWarnings = mcp.Connect(ctx, mcpServers, cwd, ezpiConfig.ToolOutputMaxChars)
+	warnings = append(warnings, mcpWarnings...)
 	sections, err := prompt.Build(prompt.Options{
 		AgentDir:    agentDir,
 		Cwd:         cwd,
 		ContextPath: contextPath,
 		Trusted:     resources.Trusted,
 		Skills:      resources.SkillLines(),
+		MCP:         promptMCPInfo(mcpManager.Servers()),
 		Shell:       shellPath,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
 	httpClient, err := httpClientFor(settings.HTTPProxy)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	registry := provider.NewRegistry()
 	if err := registry.Register("anthropic-messages", anthropic.New); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := registry.Register("openai-responses", openai.NewResponses); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := registry.Register("openai-completions", openai.NewCompletions); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	adapter, err := registry.Build(provider.Options{
 		ID:          providerID,
@@ -363,7 +383,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		HTTPClient:  httpClient,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	providerModel := toProviderModel(model, providerConfig)
@@ -387,12 +407,12 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		OutputsDir: outputsDir,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
 	ag, err := agent.New(agent.Options{
 		Provider:   adapter,
-		Tools:      tool.NewRegistry(bashTool),
+		Tools:      tool.NewRegistry(append([]tool.Tool{bashTool}, mcpManager.Tools()...)...),
 		Model:      providerModel,
 		ModelLabel: providerID + "/" + model.ID,
 		Thinking:   thinking,
@@ -413,6 +433,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		Compaction:        compactionConfig(settings, providerID, model.ID, model.ContextWindow),
 		ArchiveDir:        outputsDir,
 		Cwd:               cwd,
+		Cleanup:           []func() error{mcpManager.Close},
 		MaxTurns:          intOrZero(ezpiConfig.MaxTurns),
 		MaxCostUSD:        ezpiConfig.MaxCostUSD,
 		Cost:              providerModel.Cost,
@@ -424,10 +445,23 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	wired = true
-	return ag, nil
+	return ag, warnings, nil
+}
+
+// promptMCPInfo maps connected MCP servers onto the prompt's tool note.
+func promptMCPInfo(servers []mcp.ServerInfo) []prompt.MCPServerInfo {
+	info := make([]prompt.MCPServerInfo, 0, len(servers))
+	for _, server := range servers {
+		info = append(info, prompt.MCPServerInfo{
+			Name:   server.Name,
+			Prefix: server.Prefix,
+			Tools:  server.Tools,
+		})
+	}
+	return info
 }
 
 // sectionMap names the prompt sections pi stores in the leading system

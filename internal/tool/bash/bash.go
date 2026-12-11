@@ -1,4 +1,4 @@
-// Package bash implements the single agent tool: run a shell command.
+// Package bash implements the shell agent tool: run a command.
 package bash
 
 import (

@@ -1,7 +1,8 @@
 // Package mcp is a minimal Model Context Protocol client used by the ezpi
-// CLI and TUI. It speaks JSON-RPC over stdio and streamable HTTP and only
-// implements the calls ezpi needs: initialize, tools/list, and tools/call.
-// MCP tools are never added to the model's tool table (README.md §5).
+// CLI, the TUI, and the agent. It speaks JSON-RPC over stdio and streamable
+// HTTP and only implements the calls ezpi needs: initialize, tools/list, and
+// tools/call. Connect (agent.go) adapts the tools of enabled servers for the
+// agent's tool table.
 package mcp
 
 import (

@@ -205,7 +205,7 @@ type Request struct {
     Model     Model
     System    string          // 已折叠的 system 内容
     Messages  []pi.Message    // provider 中立消息
-    Tools     []ToolSpec      // v1 只有 bash
+    Tools     []ToolSpec      // 内置 bash + 已连接的 MCP 工具
     Thinking  ThinkingLevel
     MaxTokens int
 }
@@ -245,7 +245,7 @@ type Stream interface {
 
 ## 6. 工具层（`internal/tool`）
 
-v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出现其他名字时警告一次，仍只提供 `bash`。
+内置工具只有 `bash`；此外 agent 启动时会把 `mcp.json` 中启用服务器的工具注册进工具表（见下）。`defaultTools` 出现未提供的名字时警告一次。
 
 | 规则 | 规定 |
 |---|---|
@@ -260,7 +260,7 @@ v1 只有 `bash`，这是产品约束，不是可配置项：`defaultTools` 出�
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
 | hooks | `pre_bash` 非零退出 → 命令不执行，输出作为错误结果返回；`post_bash`、`post_turn` 不影响结果 |
 
-MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注册进工具表、不参与 agent 循环。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.pi/mcp.json` 不读取（README §13）。
+MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.pi/mcp.json` 不读取（README §13）。
 
 ## 7. 上下文（`internal/context`）
 
@@ -311,7 +311,8 @@ MCP 客户端（`internal/mcp`）只服务于 `ezpi mcp` 与 TUI `/mcp`：不注
 
 - `prompt.md` 约 200 词、**纯描述、无规则**；不写"先读文件再改"这类流程。
 - 必须包含：框架只做三件事（发送、执行工具、追加结果）；可编辑上下文路径；改动即生效；每轮一行开销；完成时不调用工具直接回复。
-- 总预算：system + 工具描述 <= 400 token。改提示词必须在 PR 里贴出前后 token 数。
+- 工具说明：无 MCP 时一句话（`You have one tool: bash.`）；有 MCP 时一行一个服务器：`- <server>: <prefix>_* (N tools)`。`SYSTEM.md` / `APPEND_SYSTEM.md` 用 `{{TOOLS_NOTE}}` 定位这段文本。
+- 总预算：无 MCP 时 system + 工具描述 <= 400 token；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数。
 - `SYSTEM.md` 整体替换；`APPEND_SYSTEM.md` 追加在内置提示词之后；两者都只从受信任目录加载。
 
 ### 8.2 指令链

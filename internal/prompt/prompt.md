@@ -6,6 +6,6 @@ Your conversation is editable. The canonical context for the next request lives 
 
 After every turn the framework appends one line with your running usage: turn number, context size, tokens, cost, and elapsed time. Read it if you want to see your budget.
 
-You have one tool: bash. Use it to explore, edit files, run tests, and check your work. You may choose your own timeouts or run long commands in the background.
+{{TOOLS_NOTE}}
 
 When the task is complete, reply with your final answer and do not call any tools.

@@ -41,6 +41,12 @@ func TestBuildPreambleAndEnvironment(t *testing.T) {
 	if strings.Contains(sections.Preamble, ContextPathPlaceholder) {
 		t.Error("placeholder was not replaced")
 	}
+	if !strings.Contains(sections.Preamble, "You have one tool: bash.") {
+		t.Errorf("preamble does not describe the default tool set:\n%s", sections.Preamble)
+	}
+	if strings.Contains(sections.Preamble, ToolsNotePlaceholder) {
+		t.Error("tools note placeholder was not replaced")
+	}
 	for _, want := range []string{"- cwd: " + cwd, "- os: linux/", "- date: 2026-12-11",
 		"- shell: /bin/bash", "- git root: " + cwd, "- agent dir: " + agentDir} {
 		if !strings.Contains(sections.Environment, want) {
@@ -69,6 +75,53 @@ func TestBuildSystemAndAppendFiles(t *testing.T) {
 	}
 	if !strings.HasSuffix(sections.Preamble, "Extra rules") {
 		t.Errorf("APPEND_SYSTEM.md not appended: %q", sections.Preamble)
+	}
+}
+
+func TestBuildToolsNote(t *testing.T) {
+	sections, err := Build(Options{
+		AgentDir: t.TempDir(), Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		GOOS: "linux", Now: time.Unix(0, 0),
+		MCP: []MCPServerInfo{
+			{Name: "zword", Prefix: "zword", Tools: 2},
+			{Name: "files", Prefix: "files", Tools: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, want := range []string{
+		"You have bash and MCP tools from the following servers:",
+		"- zword: zword_* (2 tools)",
+		"- files: files_* (1 tool)",
+	} {
+		if !strings.Contains(sections.Preamble, want) {
+			t.Errorf("preamble missing %q:\n%s", want, sections.Preamble)
+		}
+	}
+	if strings.Contains(sections.Preamble, "You have one tool: bash.") {
+		t.Error("preamble still claims bash is the only tool")
+	}
+}
+
+func TestBuildToolsNoteInAppendOnly(t *testing.T) {
+	agentDir := t.TempDir()
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.md"), "Custom system")
+	writeFile(t, filepath.Join(agentDir, "APPEND_SYSTEM.md"), "{{TOOLS_NOTE}}")
+
+	sections, err := Build(Options{
+		AgentDir: agentDir, Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		GOOS: "linux", Now: time.Unix(0, 0),
+		MCP: []MCPServerInfo{{Name: "zword", Prefix: "zword", Tools: 3}},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if strings.Contains(sections.Preamble, "You have one tool: bash.") {
+		t.Error("a custom SYSTEM.md must not gain the default note")
+	}
+	if !strings.Contains(sections.Preamble, "- zword: zword_* (3 tools)") {
+		t.Errorf("APPEND_SYSTEM.md placeholder not replaced:\n%s", sections.Preamble)
 	}
 }
 

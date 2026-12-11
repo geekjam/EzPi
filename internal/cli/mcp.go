@@ -22,10 +22,11 @@ func printMCPUsage(w io.Writer) {
        ezpi mcp add NAME [flags] [-- COMMAND ARGS...]
        ezpi mcp remove NAME
 
-Inspect and manage the MCP servers in <agent-dir>/mcp.json. Servers are only
-used by these commands and /mcp; they are never added to the model's tool
-table in v1. Both stdio (command) and streamable HTTP (url) are supported, and
-${VAR} in env/headers is replaced from the environment.
+Inspect and manage the MCP servers in <agent-dir>/mcp.json. Servers are also
+connected at agent startup, so the tools of enabled servers are available to
+the model. These commands remain for management and inspection; /mcp lists
+what is configured. Both stdio (command) and streamable HTTP (url) are
+supported, and ${VAR} in env/headers is replaced from the environment.
 
 Flags for add:
       --url URL            HTTP endpoint (instead of a command)

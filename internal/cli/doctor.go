@@ -78,7 +78,7 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 	}
 	if settingsErr == nil && settings != nil {
 		if unknown := nonBashTools(settings.DefaultTools); len(unknown) > 0 {
-			rep.line("defaultTools", "only bash is available in v1: "+strings.Join(unknown, ", "), "warn")
+			rep.line("defaultTools", "only bash and MCP tools are available: "+strings.Join(unknown, ", "), "warn")
 		}
 	}
 
@@ -293,8 +293,9 @@ func orDash(value string) string {
 	return value
 }
 
-// nonBashTools returns the defaultTools entries that are not bash. v1 only
-// ships bash, so anything else is worth a warning (README.md §7.1).
+// nonBashTools returns the defaultTools entries that are not bash. The
+// built-in tools are bash plus whatever mcp.json provides, so anything else is
+// worth a warning (README.md §7.1).
 func nonBashTools(tools []string) []string {
 	var out []string
 	for _, tool := range tools {

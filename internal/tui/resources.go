@@ -18,8 +18,9 @@ type TemplateInfo struct {
 	Content     string
 }
 
-// MCPServerInfo is one configured MCP server. Servers are inspected by /mcp
-// and never added to the model's tool table (README.md §5).
+// MCPServerInfo is one configured MCP server for the startup header and
+// /mcp. Enabled servers also register their tools at agent startup
+// (README.md §5).
 type MCPServerInfo struct {
 	Name        string
 	Description string

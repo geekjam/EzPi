@@ -115,10 +115,11 @@ func newTUIHost(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	if err := host.loadResources(); err != nil {
 		return nil, err
 	}
-	ag, err := buildAgent(ctx, g, flags, host.quiet)
+	ag, warnings, err := buildAgent(ctx, g, flags, host.quiet)
 	if err != nil {
 		return nil, err
 	}
+	host.mcpWarnings = append(host.mcpWarnings, warnings...)
 	host.ag = ag
 	host.cwd = ag.Cwd()
 	if root, err := resolveSessionDir(g, agentDir, host.settings); err == nil {
@@ -308,10 +309,11 @@ func (h *tuiHost) Reload(opts tui.ReloadOptions) (tui.Runner, []pi.Message, tui.
 			flags.ResumeSet = true
 		}
 	}
-	ag, err := buildAgent(h.ctx, h.g, flags, h.quiet)
+	ag, warnings, err := buildAgent(h.ctx, h.g, flags, h.quiet)
 	if err != nil {
 		return nil, nil, tui.Meta{}, err
 	}
+	h.mcpWarnings = append(h.mcpWarnings, warnings...)
 	// Persist an explicit model/thinking choice so pi and ezpi agree.
 	if opts.Provider != "" || opts.Model != "" || opts.Thinking != "" {
 		meta := h.metaFor(ag)
