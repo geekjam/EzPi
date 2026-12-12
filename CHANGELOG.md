@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 上下文改写的闭环反馈：改写被采纳后向 `context.json` 追加一条回执
+  `[ezpi] loaded your edited context.json (A -> B messages, X -> Y tokens).`，
+  并写入会话（`custom_message`，`display:false`）；此前只有失败才会追加说明。
+- `journal.jsonl` 新增 `kind=context_edit` 审计行（`when`、`messages_before/after`、
+  `tokens_before/after`、失败原因），此前改写只在 TUI 事件里可见。
+- `journal.jsonl` 的 `compaction` 行新增 `reason`（`threshold`/`overflow`/`fallback`/`manual`）
+  与 `tokens_before/after`；`compaction_start` 事件的 `estimated_tokens` 改为报触发时用的校准值，
+  不再和 `compaction` 的纯估算值打架。
+- 仪表盘行新增 `msgs N`（`context.json` 消息条数），模型不必先读文件就能按条数裁剪。
+- 大工具输出：`bash` 结果截断时把全文写到会话 `outputs/bash-*.log`，截断标记带上路径；
+  未截断时文件立即删除。
+- 摘要质量校验与重试：空/过短/无 Markdown 标题的摘要会重试一次（`compaction summary rejected
+  after N attempt(s)`）；摘要请求按窗口预算夹 `max_tokens`（`窗口 - 估算 - 1024`，`< 256` 直接失败）；
+  摘要期间 `context.json` 被改写时保留编辑、放弃本次压缩。`journal.jsonl` 的 `compaction`
+  行新增 `attempts`。
+
+### 变更
+
+- 压缩阈值改用上一次成功请求的真实 input token（`input + cache_read + cache_write`）
+  加尾部估算（`internal/agent/usage.go`，与 FreeHand 的 usage checkpoint 同思路）；
+  模型/system/工具 schema/消息前缀不变时该基线持续有效，改写、压缩或换模型后回退到本地估算。
+  此前判据是纯字符估算，实测低估约 12%（压缩发生在窗口 94%）、中文会话又高估约 50%。
+- `ezpi.json` 的 `tool_output_max_chars` 默认值从 65536 降到 40000。
+- 内置提示词补一句：reasoning 块与长工具结果最贵，删它们收益最大；改写被采纳后会有回执。
+
 ## [0.3.0] - 2026-12-12
 
 ### 新增

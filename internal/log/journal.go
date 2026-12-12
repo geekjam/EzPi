@@ -31,6 +31,18 @@ type JournalEntry struct {
 	Retries    int       `json:"retries"`
 	StopReason string    `json:"stop_reason,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	// Reason names why a compaction ran: threshold, overflow, fallback, manual.
+	Reason string `json:"reason,omitempty"`
+	// Attempts is how many summary requests a compaction ran (1, or 2 after one
+	// rejected summary). Zero means "not a compaction entry".
+	Attempts int `json:"attempts,omitempty"`
+	// context_edit entries (kind="context_edit") describe one adopted or
+	// rejected rewrite of context.json.
+	When           string `json:"when,omitempty"`
+	MessagesBefore int    `json:"messages_before,omitempty"`
+	MessagesAfter  int    `json:"messages_after,omitempty"`
+	TokensBefore   int    `json:"tokens_before,omitempty"`
+	TokensAfter    int    `json:"tokens_after,omitempty"`
 }
 
 // OpenJournal prepares a journal file for appending.

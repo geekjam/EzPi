@@ -16,12 +16,14 @@ const NotePrefix = "[ezpi] "
 // context.json; Failed reports that the rewrite was rejected and the last
 // valid version plus a note is now current.
 type EditResult struct {
-	Changed      bool
-	Failed       bool
-	BeforeTokens int
-	AfterTokens  int
-	When         string
-	Err          error
+	Changed        bool
+	Failed         bool
+	BeforeTokens   int
+	AfterTokens    int
+	BeforeMessages int
+	AfterMessages  int
+	When           string
+	Err            error
 	// Note is the framework message that must be appended after the
 	// surrounding tool result (the agent owns message ordering).
 	Note string
@@ -39,6 +41,9 @@ type Manager struct {
 
 	watcher *Watcher
 	now     func() time.Time
+	// generation increments whenever Current is replaced wholesale (an adopted
+	// rewrite or a compaction), so callers can cache derived state safely.
+	generation uint64
 }
 
 // OpenManager loads path and starts watching it. A missing file is created
@@ -87,6 +92,7 @@ func (m *Manager) Check(when string) (EditResult, error) {
 	}
 	result := EditResult{Changed: true, When: when}
 	before := m.count(m.Current.Messages)
+	result.BeforeMessages = len(m.Current.Messages)
 	edited, err := Load(m.Path)
 	if err == nil {
 		err = edited.Validate()
@@ -102,16 +108,19 @@ func (m *Manager) Check(when string) (EditResult, error) {
 		result.Note = fmt.Sprintf("%scontext.json failed to parse: %v; using the last valid version.", NotePrefix, err)
 		withNote := append(append([]pi.Message(nil), m.Current.Messages...), pi.NewUserMessage(result.Note))
 		result.AfterTokens = m.count(withNote)
+		result.AfterMessages = len(withNote)
 		// Keep the last valid version in memory; the agent appends the note
 		// and the pending tool result in protocol order, which saves the file.
 		return result, nil
 	}
 	result.BeforeTokens = before
 	result.AfterTokens = m.count(edited.Messages)
+	result.AfterMessages = len(edited.Messages)
 	if err := m.backup(); err != nil {
 		return result, err
 	}
 	m.Current = edited
+	m.generation++
 	if err := m.watcher.Refresh(); err != nil {
 		return result, err
 	}
@@ -135,8 +144,14 @@ func (m *Manager) Replace(ctx *Context) error {
 		return err
 	}
 	m.Current = ctx
+	m.generation++
 	return m.save()
 }
+
+// Generation identifies the live version of Current. It changes only when the
+// whole message list is replaced (a rewrite was adopted or a compaction ran),
+// not when a message is appended, so callers may cache per-generation state.
+func (m *Manager) Generation() uint64 { return m.generation }
 
 // Save writes the current context and refreshes the watcher baseline.
 func (m *Manager) Save() error { return m.save() }
@@ -149,6 +164,11 @@ func (m *Manager) save() error {
 }
 
 func (m *Manager) backup() error {
+	if m.BackupPath == "" {
+		// No backup configured (tests, embedded use): skip instead of failing
+		// on an empty path.
+		return nil
+	}
 	data, err := m.Current.Marshal()
 	if err != nil {
 		return err

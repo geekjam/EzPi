@@ -155,7 +155,7 @@ func (b *Bash) run(ctx context.Context, command string, timeout time.Duration) (
 	cmd.SysProcAttr = sysProcAttr(false)
 	cmd.Cancel = func() error { return killProcessTree(cmd.Process.Pid) }
 	cmd.WaitDelay = bashWaitDelay
-	out := NewOutputBuffer(b.maxOutputChars, b.onChunk)
+	out := NewOutputBufferWithSpill(b.maxOutputChars, b.outputsDir, b.onChunk)
 	cmd.Stdout = out
 	cmd.Stderr = out
 

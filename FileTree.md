@@ -78,6 +78,7 @@ ezpi/
 │   ├── agent/                    # agent 循环（不认识界面）
 │   │   ├── agent.go              # 会话级状态：模型、上下文、工具、限额
 │   │   ├── context.go            # 上下文接线、变更检查、压缩、仪表盘事件
+│   │   ├── usage.go              # 上次请求真实 usage 的 checkpoint 与上下文 token 校准
 │   │   ├── turn.go               # 单轮：组装请求 → 流式 → 工具 → 落盘
 │   │   ├── retry.go              # 退避、Retry-After、中断流重试
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
@@ -89,12 +90,12 @@ ezpi/
 │   │   ├── validate.go           # 角色/工具配对/图片裁剪校验
 │   │   ├── watch.go              # mtime+size+hash 变更检测
 │   │   ├── edit.go               # 变更应用、before/after token 统计、事件
-│   │   ├── compact.go            # 自动压缩与最后兜底压缩
+│   │   ├── compact.go            # 自动压缩、摘要校验/重试、窗口预算与最后兜底压缩
 │   │   └── archive.go            # outputs/compaction-*.json 归档
 │   ├── meter/                    # 仪表盘
 │   │   ├── meter.go              # 累计 token/费用/耗时，生成仪表盘行
 │   │   ├── pricing.go            # models.json cost + 内置价格表
-│   │   └── tokens.go             # 粗略 token 估算（窗口兜底判断用）
+│   │   └── tokens.go             # 粗略 token 估算（尾部增量与窗口兜底判断用）
 │   ├── tool/                     # 工具层
 │   │   ├── tool.go               # 注册表、规范、调用与结果类型
 │   │   ├── truncate.go           # 非流式结果的头尾截断（与 bash 输出同一标记）
@@ -238,7 +239,7 @@ ezpi 的配置根是自己的 agent 目录（`EZPI_AGENT_DIR` / `PI_CODING_AGENT
         ├── context.json             模型可编辑的上下文（权威版本）
         ├── context.bak.json         上一份通过校验的版本
         ├── journal.jsonl            模型调用日志（token/费用/耗时/重试/压缩）
-        └── outputs/                 detached 命令日志、压缩归档
+        └── outputs/                 detached 命令日志、bash 截断全文、压缩归档
 ```
 
 会话的**权威记录**始终是 JSONL；`<session-id>/` 只是运行期辅助数据，删除它不影响会话能 resume（上下文会从 JSONL 重建）。`ezpi sessions rm` 与 TUI 删除会话时两半一起进 `.trash/`。

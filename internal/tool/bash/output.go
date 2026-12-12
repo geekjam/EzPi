@@ -2,7 +2,10 @@ package bash
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
+	"time"
 )
 
 // OutputBuffer merges stdout and stderr into one buffer. When the output
@@ -20,11 +23,26 @@ type OutputBuffer struct {
 	tailLen int
 	total   int64
 	onChunk func([]byte)
+
+	// spillDir is where the full output is written when the buffer truncates;
+	// the marker in String() then names the file (FreeHand's
+	// tool_output_max_chars behavior). Empty disables spilling.
+	spillDir string
+	spill    *os.File
+	spillErr error
+	spillAt  string
 }
 
 // NewOutputBuffer returns a buffer bounded to max characters. max <= 0 means
 // unbounded. onChunk, when set, receives every chunk as it is written.
 func NewOutputBuffer(max int, onChunk func([]byte)) *OutputBuffer {
+	return NewOutputBufferWithSpill(max, "", onChunk)
+}
+
+// NewOutputBufferWithSpill behaves like NewOutputBuffer and writes the full
+// output to dir when the bounded buffer has to drop the middle. The file is
+// removed again when nothing was dropped, so ordinary commands leave no files.
+func NewOutputBufferWithSpill(max int, dir string, onChunk func([]byte)) *OutputBuffer {
 	headCap := 0
 	tailCap := 0
 	if max > 0 {
@@ -32,10 +50,11 @@ func NewOutputBuffer(max int, onChunk func([]byte)) *OutputBuffer {
 		tailCap = max - headCap
 	}
 	return &OutputBuffer{
-		max:     max,
-		headCap: headCap,
-		tailCap: tailCap,
-		onChunk: onChunk,
+		max:      max,
+		headCap:  headCap,
+		tailCap:  tailCap,
+		onChunk:  onChunk,
+		spillDir: dir,
 	}
 }
 
@@ -62,6 +81,16 @@ func (b *OutputBuffer) Write(p []byte) (int, error) {
 		b.head = append(b.head, p[:take]...)
 		p = p[take:]
 	}
+	if b.max > 0 && b.spillDir != "" {
+		if b.spill == nil && b.spillErr == nil && len(b.head) >= b.headCap {
+			// The head is full: everything up to here is exactly b.head, and
+			// every later byte can be streamed to the spill file.
+			b.openSpill()
+		}
+		if b.spill != nil && len(p) > 0 {
+			_, _ = b.spill.Write(p)
+		}
+	}
 	for _, c := range p {
 		if b.tailLen < b.tailCap {
 			b.tail = append(b.tail, c)
@@ -81,6 +110,7 @@ func (b *OutputBuffer) String() string {
 	if b.max <= 0 {
 		return string(b.head)
 	}
+	b.finishSpill()
 	tail := make([]byte, 0, b.tailLen)
 	for i := 0; i < b.tailLen; i++ {
 		tail = append(tail, b.tail[(b.tailPos+i)%b.tailCap])
@@ -93,7 +123,50 @@ func (b *OutputBuffer) String() string {
 		dropped = 0
 	}
 	marker := fmt.Sprintf("\n… [truncated %d chars] …\n", dropped)
+	if b.spillAt != "" {
+		marker = fmt.Sprintf("\n… [truncated %d chars; full output: %s] …\n", dropped, b.spillAt)
+	}
 	return string(b.head) + marker + string(tail)
+}
+
+// openSpill starts the full-output file and writes the head captured so far.
+func (b *OutputBuffer) openSpill() {
+	if err := os.MkdirAll(b.spillDir, 0o755); err != nil {
+		b.spillErr = err
+		return
+	}
+	path := filepath.Join(b.spillDir, fmt.Sprintf("bash-%d.log", time.Now().UnixNano()))
+	file, err := os.Create(path)
+	if err != nil {
+		b.spillErr = err
+		return
+	}
+	if _, err := file.Write(b.head); err != nil {
+		file.Close()
+		os.Remove(path)
+		b.spillErr = err
+		return
+	}
+	b.spill = file
+	b.spillAt = path
+}
+
+// finishSpill closes the spill file. When nothing was actually dropped the
+// file is removed again so ordinary commands leave no artifacts behind.
+func (b *OutputBuffer) finishSpill() {
+	if b.spill == nil && b.spillAt == "" {
+		return
+	}
+	if b.spill != nil {
+		b.spill.Close()
+		b.spill = nil
+	}
+	if b.total <= int64(b.max) {
+		if b.spillAt != "" {
+			os.Remove(b.spillAt)
+		}
+		b.spillAt = ""
+	}
 }
 
 // Total returns the number of bytes written.

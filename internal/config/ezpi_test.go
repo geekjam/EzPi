@@ -11,7 +11,7 @@ func TestLoadEzpiDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.BashTimeoutS != 120 || c.ToolOutputMaxChars != 65536 {
+	if c.BashTimeoutS != 120 || c.ToolOutputMaxChars != 40000 {
 		t.Errorf("defaults = %d %d", c.BashTimeoutS, c.ToolOutputMaxChars)
 	}
 	if !c.Meter {

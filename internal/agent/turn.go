@@ -29,6 +29,11 @@ func (a *Agent) runTurn(ctx context.Context) (pi.Message, int, time.Duration, er
 		// can still be recorded (see Agent.Run).
 		return assistant, retries, duration, err
 	}
+	// The provider accepted this request: its usage is the real size of the
+	// sent context and calibrates the next compaction decision (usage.go).
+	if assistant.Usage != nil {
+		a.rememberContextUsage(request.Messages, request, *assistant.Usage)
+	}
 	assistant.Timestamp = a.now().UnixMilli()
 	return assistant, retries, duration, nil
 }

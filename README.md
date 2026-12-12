@@ -240,7 +240,7 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
 ```json
 {
   "bash_timeout_s": 120,
-  "tool_output_max_chars": 65536,
+  "tool_output_max_chars": 40000,
   "max_cost_usd": null,
   "max_turns": null,
   "meter": true,
@@ -259,7 +259,7 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
 | 键 | 默认 | 含义 |
 |---|---|---|
 | `bash_timeout_s` | `120` | 模型没给 `timeout_s` 时的默认超时 |
-| `tool_output_max_chars` | `65536` | 单条工具结果上限，超出中间截断 |
+| `tool_output_max_chars` | `40000` | 单条工具结果上限，超出中间截断并把全文写到会话 `outputs/` |
 | `max_cost_usd` | `null` | 整个会话的费用上限（含 resume） |
 | `max_turns` | `null` | 每次运行的循环上限（交互默认无上限） |
 | `meter` | `true` | 是否追加每轮仪表盘行 |
@@ -407,8 +407,8 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
 | `tool_start` | `name`、`args` | 命令开始 |
 | `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
-| `context_edit` | `before_tokens`、`after_tokens`、`when` | 模型（或你）改了 `context.json` |
-| `compaction_start` / `compaction` / `compaction_failed` | 估算 token、归档路径、错误 | 启用了自动压缩时 |
+| `context_edit` | `before_tokens`、`after_tokens`、`when` | 模型（或你）改了 `context.json`（事件不含消息条数；条数见 `journal.jsonl` 与回执） |
+| `compaction_start` / `compaction` / `compaction_failed` | `estimated_tokens`（校准值）、`reason`、`tokens_before/after`、归档路径、错误 | 启用了自动压缩时 |
 | `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |
 | `result` | `status`、`summary`、`session`、`model`、`usage` | 最后 |
 
@@ -423,7 +423,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
     ├── context.json        模型可编辑的上下文（权威版本）
     ├── context.bak.json    上一份通过校验的版本
     ├── journal.jsonl       模型调用日志（token、费用、耗时、重试）
-    └── outputs/            detached 命令日志与压缩归档
+    └── outputs/            detached 命令日志、被截断的 bash 全文（`bash-*.log`）与压缩归档
 ```
 
 目录命名规则与 pi 相同：去掉开头的路径分隔符，把 `/`、`\`、`:` 全部替换成 `-`，再在两边各加 `--`。`sessions rm` 把 JSONL 与同名状态目录一起移入 `<session-dir>/.trash/<--cwd-->/`；`sessions import` 只导入 JSONL。
@@ -433,10 +433,10 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 每轮结束（含工具结果落盘）后，框架往 `context.json` 尾部追加一行：
 
 ```text
-[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+[turn 3 · ctx 42.1k/262k (16%, 220k left) · msgs 42 (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-`ctx` 是本次请求的输入 token 总数与模型窗口（窗口未知时省略 `/262k (…%)` 段，只显示 `ctx 42.1k`），括号里依次是已用百分比和剩余 token；模型据此判断是否要自己精简 `context.json`。费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
+`ctx` 是本次请求的输入 token 总数与模型窗口（窗口未知时省略 `/262k (…%)` 段，只显示 `ctx 42.1k`），括号里依次是已用百分比和剩余 token；`msgs` 是 `context.json` 当前的消息条数，让模型不必先读文件就能按条数裁剪。模型据此判断是否要自己精简 `context.json`。费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
 
 ### 5.8 安全模型
 
@@ -488,10 +488,11 @@ cmd/ezpi
 
 - `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致。
 - 每轮请求前检查 `mtime + size + hash`；文件变了就重读、校验、规范化后发送。**模型改过的版本就是下一轮发送的版本。**
-- 校验失败时保留上一份可用版本，并把 `[ezpi] context.json failed to parse: …` 追加为一条 user 说明，让模型自己修正；TUI 显示 `context edit rejected`。
+- 校验失败时保留上一份可用版本，并把 `[ezpi] context.json failed to parse: …` 追加为一条 user 说明，让模型自己修正；TUI 显示 `context edit rejected`。改写被采纳时同样追加一条回执 `[ezpi] loaded your edited context.json (A -> B messages, X -> Y tokens)`，让模型知道自己的编辑生效了；每次采纳/拒绝都写 `journal.jsonl`（kind=`context_edit`）。
 - 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
 - 压缩只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时按 pi 语义滚动摘要。上下文顶到窗口或服务端报溢出时，兜底压缩一次并归档到 `outputs/compaction-*.json`。
-- 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即阈值 229376（87.5%）。每轮仪表盘行会报出 `ctx 42.1k/262k (16%, 220k left)`，模型自己决定何时精简。
+- 摘要为空或残缺（不足 40 字符、没有 `##` 标题）会重试一次，仍不合格则本轮不压缩、继续跑；摘要期间你自己改了 `context.json`，框架会保留你的编辑并放弃这次压缩。
+- 阈值判据优先用上一次成功请求的真实 input token（`input + cache_read + cache_write`，与仪表盘同一个数）加其后的估算；模型/system/工具 schema/消息前缀没变时该基线一直有效，改写或压缩后回退到本地估算。默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即阈值 229376（87.5%）。每轮仪表盘行会报出 `ctx 42.1k/262k (16%, 220k left) · msgs 42`，模型自己决定何时精简。
 
 ### 6.5 与 FreeHand / pi 的取舍
 

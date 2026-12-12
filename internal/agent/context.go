@@ -47,11 +47,13 @@ func (a *Agent) initContext() error {
 	a.ctx = manager
 	a.ctxMeter = meter.New(a.options.Model.ID, a.options.MeterPricing)
 	a.compactor = &ctxstore.Compactor{
-		Config:      a.options.Compaction,
-		CountTokens: meter.CountMessages,
-		Summarize:   a.summarize,
-		ArchiveDir:  a.options.ArchiveDir,
-		Now:         a.now,
+		Config:          a.options.Compaction,
+		CountTokens:     meter.CountMessages,
+		Summarize:       a.summarize,
+		ArchiveDir:      a.options.ArchiveDir,
+		Now:             a.now,
+		SummarizeRetry:  1,
+		MinSummaryChars: 40,
 	}
 	a.seedMeter()
 	return nil
@@ -101,18 +103,47 @@ func (a *Agent) refreshContext(ctx context.Context, when string) error {
 	if a.ctx == nil {
 		return nil
 	}
-	result, err := a.ctx.Check(when)
-	if err != nil {
+	if _, err := a.applyContextEdit(when); err != nil {
 		return err
-	}
-	a.emitContextEdit(result, when)
-	if result.Failed {
-		if err := a.appendContextNote(result.Note); err != nil {
-			return err
-		}
 	}
 	_ = a.maybeCompact(ctx, "threshold")
 	return nil
+}
+
+// applyContextEdit re-reads context.json, surfaces the result like
+// refreshContext does, and reports whether the live context changed. It is also
+// used right before a compaction installs its summary, so an edit made while
+// the summary was generated is not overwritten.
+func (a *Agent) applyContextEdit(when string) (bool, error) {
+	result, err := a.ctx.Check(when)
+	if err != nil {
+		return false, err
+	}
+	a.emitContextEdit(result, when)
+	a.recordContextEditJournal(result, when)
+	if result.Failed {
+		if err := a.appendContextNote(result.Note); err != nil {
+			return result.Changed, err
+		}
+	} else if note := editNote(result); note != "" {
+		// A successful rewrite is confirmed in the context itself: the model
+		// must know its edit was adopted to keep managing the file (FreeHand
+		// appends the same kind of note in load_transcript_if_edited).
+		if err := a.appendContextNote(note); err != nil {
+			return result.Changed, err
+		}
+	}
+	return result.Changed, nil
+}
+
+// editNote renders the framework acknowledgement of an adopted rewrite.
+func editNote(result ctxstore.EditResult) string {
+	if !result.Changed || result.Failed {
+		return ""
+	}
+	return fmt.Sprintf("%sloaded your edited context.json (%d -> %d messages, %s -> %s tokens).",
+		ctxstore.NotePrefix, result.BeforeMessages, result.AfterMessages,
+		meter.FormatTokens(result.BeforeTokens), meter.FormatTokens(result.AfterTokens))
 }
 
 func (a *Agent) emitContextEdit(result ctxstore.EditResult, when string) {
@@ -149,6 +180,31 @@ func (a *Agent) appendContextNote(note string) error {
 	})
 }
 
+// recordContextEditJournal writes one journal line per adopted or rejected
+// rewrite so a session can be audited afterwards (Standards.md §11).
+func (a *Agent) recordContextEditJournal(result ctxstore.EditResult, when string) {
+	if !result.Changed || a.journal == nil {
+		return
+	}
+	entry := log.JournalEntry{
+		Turn:           a.turn,
+		Kind:           "context_edit",
+		When:           when,
+		MessagesBefore: result.BeforeMessages,
+		MessagesAfter:  result.AfterMessages,
+		TokensBefore:   result.BeforeTokens,
+		TokensAfter:    result.AfterTokens,
+	}
+	if a.options.Provider != nil {
+		entry.Provider = a.options.Provider.ID()
+	}
+	entry.Model = a.options.Model.ID
+	if result.Err != nil {
+		entry.Error = result.Err.Error()
+	}
+	_ = a.journal.Append(entry)
+}
+
 // checkContextAfterTool applies a model rewrite made by a command, then
 // appends the tool result in protocol order (result before the failure note).
 func (a *Agent) checkContextAfterTool(ctx context.Context, call pi.ContentBlock, result pi.Message) error {
@@ -163,6 +219,7 @@ func (a *Agent) checkContextAfterTool(ctx context.Context, call pi.ContentBlock,
 		return err
 	}
 	a.emitContextEdit(edit, "after_tool")
+	a.recordContextEditJournal(edit, "after_tool")
 	if a.contextHasToolCall(call.ID) {
 		if err := a.ctx.Append(result); err != nil {
 			return err
@@ -173,6 +230,12 @@ func (a *Agent) checkContextAfterTool(ctx context.Context, call pi.ContentBlock,
 	}
 	if edit.Failed {
 		if err := a.appendContextNote(edit.Note); err != nil {
+			return err
+		}
+	} else if note := editNote(edit); note != "" {
+		// Confirm the adopted rewrite after the tool result so the note lands
+		// in protocol order and the model sees that its edit took effect.
+		if err := a.appendContextNote(note); err != nil {
 			return err
 		}
 	}
@@ -222,7 +285,7 @@ func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 	if a.ctx == nil || a.compactor == nil {
 		return nil
 	}
-	tokens := meter.CountMessages(a.ctx.Current.Messages)
+	tokens := a.contextTokens()
 	if !a.options.Compaction.Needed(tokens) {
 		return nil
 	}
@@ -241,10 +304,15 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		return ctxstore.ErrNoCompactionNeeded
 	}
 	messages := append([]pi.Message(nil), a.ctx.Current.Messages...)
-	estimated := meter.CountMessages(messages)
+	// Report the same calibrated number the threshold used, not a raw estimate.
+	estimated := a.contextTokens()
 	a.emit(Event{Type: EventCompactionStart, Compaction: &CompactionEvent{
 		Reason: reason, EstimatedTokens: estimated,
 	}, Activity: ActivityCompacting})
+	// A rewrite adopted from disk while the summary is being generated must win
+	// over the summary of the older version (FreeHand reloads the transcript
+	// before installing its own replacement for the same reason).
+	generation := a.ctx.Generation()
 	start := a.now()
 	result, err := a.compactor.Compact(ctx, messages)
 	duration := a.now().Sub(start)
@@ -252,14 +320,35 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
 			Reason: reason, EstimatedTokens: estimated, Error: err.Error(),
 		}, Activity: ActivityWorking})
-		a.recordCompactionJournal(nil, duration, err)
+		a.recordCompactionJournal(reason, estimated, 0, nil, compactionAttempts(err), duration, err)
 		return err
+	}
+	if _, err := a.applyContextEdit("before_compaction_replace"); err != nil {
+		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
+			Reason: reason, EstimatedTokens: estimated, Error: err.Error(),
+		}, Activity: ActivityWorking})
+		a.recordCompactionJournal(reason, estimated, 0, &result.Usage, result.Attempts, duration, err)
+		return nil
+	}
+	if a.ctx.Generation() != generation {
+		// Keep the edit and drop the summary: nothing is installed, archived as
+		// success, or counted as a compaction.
+		err := errors.New("context was edited while summarizing; kept the edit")
+		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
+			Reason: reason, EstimatedTokens: estimated, Error: err.Error(),
+		}, Activity: ActivityWorking})
+		a.recordCompactionJournal(reason, estimated, 0, &result.Usage, result.Attempts, duration, err)
+		if a.ctxMeter != nil {
+			a.ctxMeter.Record(result.Usage)
+		}
+		a.totalUsage = addUsage(a.totalUsage, result.Usage)
+		return nil
 	}
 	if err := a.ctx.Replace(&ctxstore.Context{Version: ctxstore.Version, Messages: result.Messages}); err != nil {
 		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
 			Reason: reason, TokensBefore: result.TokensBefore, TokensAfter: result.TokensAfter, Error: err.Error(),
 		}, Activity: ActivityWorking})
-		a.recordCompactionJournal(&result.Usage, duration, err)
+		a.recordCompactionJournal(reason, result.TokensBefore, result.TokensAfter, &result.Usage, result.Attempts, duration, err)
 		return err
 	}
 	// The summary call counts toward the session totals and the cost limit
@@ -285,7 +374,7 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		}
 	}
 	a.compacted = true
-	a.recordCompactionJournal(&result.Usage, duration, nil)
+	a.recordCompactionJournal(reason, result.TokensBefore, result.TokensAfter, &result.Usage, result.Attempts, duration, nil)
 	a.emit(Event{Type: EventCompaction, Compaction: &CompactionEvent{
 		Reason:       reason,
 		TokensBefore: result.TokensBefore,
@@ -295,6 +384,16 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		Usage:        &result.Usage,
 	}, Activity: ActivityWorking})
 	return nil
+}
+
+// compactionAttempts reports how many summary requests ran before a failed
+// compaction gave up; anything else counts as one attempt.
+func compactionAttempts(err error) int {
+	var summaryErr *ctxstore.SummaryError
+	if errors.As(err, &summaryErr) && summaryErr.Attempts > 0 {
+		return summaryErr.Attempts
+	}
+	return 1
 }
 
 // tryOverflowRecovery compacts once after a provider context-overflow error
@@ -321,14 +420,18 @@ func isContextOverflow(err error) bool {
 	return false
 }
 
-func (a *Agent) recordCompactionJournal(usage *pi.Usage, duration time.Duration, runErr error) {
+func (a *Agent) recordCompactionJournal(reason string, tokensBefore, tokensAfter int, usage *pi.Usage, attempts int, duration time.Duration, runErr error) {
 	if a.journal == nil {
 		return
 	}
 	entry := log.JournalEntry{
-		Turn:       a.turn,
-		Kind:       "compaction",
-		DurationMS: duration.Milliseconds(),
+		Turn:         a.turn,
+		Kind:         "compaction",
+		Reason:       reason,
+		TokensBefore: tokensBefore,
+		TokensAfter:  tokensAfter,
+		Attempts:     attempts,
+		DurationMS:   duration.Milliseconds(),
 	}
 	if a.options.Provider != nil {
 		entry.Provider = a.options.Provider.ID()
@@ -356,7 +459,7 @@ func (a *Agent) appendMeterLine(turn int, usage *pi.Usage, elapsed time.Duration
 	}
 	a.ctxMeter.Record(turnUsage)
 	contextTokens := turnUsage.Input + turnUsage.CacheRead + turnUsage.CacheWrite
-	line := a.ctxMeter.Line(turn, contextTokens, a.options.ContextWindow, turnUsage.CacheRead, elapsed)
+	line := a.ctxMeter.Line(turn, contextTokens, a.options.ContextWindow, turnUsage.CacheRead, len(a.ctx.Current.Messages), elapsed)
 	message := pi.NewUserMessage(line)
 	message.Timestamp = a.now().UnixMilli()
 	if err := a.ctx.Append(message); err != nil {
@@ -376,26 +479,35 @@ func (a *Agent) appendMeterLine(turn int, usage *pi.Usage, elapsed time.Duration
 
 // summarize calls the current model without tools to compact history.
 func (a *Agent) summarize(ctx context.Context, messages []pi.Message) (string, pi.Usage, error) {
+	prompt := buildSummaryPrompt(messages)
+	maxTokens := a.options.Model.MaxTokens
+	if window := a.options.ContextWindow; window > 0 {
+		// The summary request must fit the window on its own: input + output +
+		// a small safety margin (FreeHand's compact_context does the same).
+		used := meter.CountMessages([]pi.Message{pi.NewUserMessage(prompt)}) + meter.Estimate(compactionSystemPrompt)
+		maxTokens = min(maxTokens, window-used-1024)
+	}
+	if maxTokens < 256 {
+		return "", pi.Usage{}, errors.New("not enough context space to generate a summary")
+	}
 	request := provider.Request{
 		Model:     a.options.Model,
 		System:    compactionSystemPrompt,
-		Messages:  []pi.Message{pi.NewUserMessage(buildSummaryPrompt(messages))},
+		Messages:  []pi.Message{pi.NewUserMessage(prompt)},
 		Thinking:  provider.ThinkingOff,
-		MaxTokens: a.options.Model.MaxTokens,
+		MaxTokens: maxTokens,
 	}
 	assistant, err := a.streamOnce(ctx, request, false)
 	if err != nil {
 		return "", pi.Usage{}, err
 	}
-	text := strings.TrimSpace(assistant.TextContent())
-	if text == "" {
-		return "", pi.Usage{}, errors.New("compaction summary was empty")
-	}
+	// Emptiness is validated by the compactor, which retries once before
+	// giving up; returning an error here would skip that retry.
 	usage := pi.Usage{}
 	if assistant.Usage != nil {
 		usage = *assistant.Usage
 	}
-	return text, usage, nil
+	return strings.TrimSpace(assistant.TextContent()), usage, nil
 }
 
 const compactionSystemPrompt = `You summarize a coding session so work can continue with a smaller context. ` +

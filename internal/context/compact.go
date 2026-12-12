@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cnjam/ezpi/internal/pi"
@@ -15,6 +16,19 @@ var (
 	ErrNothingToSummarize = errors.New("nothing to summarize")
 	ErrNotShrinking       = errors.New("compaction did not shrink the context")
 )
+
+// SummaryError reports a summary that stayed unusable after every attempt.
+// Attempts is journaled so a session can be audited without parsing prose.
+type SummaryError struct {
+	Attempts int
+	Err      error
+}
+
+func (e *SummaryError) Error() string {
+	return fmt.Sprintf("compaction summary rejected after %d attempt(s): %v", e.Attempts, e.Err)
+}
+
+func (e *SummaryError) Unwrap() error { return e.Err }
 
 // CompactionConfig mirrors settings.compaction plus the model window.
 type CompactionConfig struct {
@@ -56,6 +70,8 @@ type CompactionResult struct {
 	TokensAfter  int
 	Usage        pi.Usage
 	ArchivePath  string
+	// Attempts is how many summary requests produced this result (1 or more).
+	Attempts int
 }
 
 // Compactor applies rolling summarization.
@@ -65,6 +81,14 @@ type Compactor struct {
 	Summarize   SummaryFunc
 	ArchiveDir  string
 	Now         func() time.Time
+
+	// SummarizeRetry is how many extra summary requests may follow a rejected
+	// summary (empty / too short / no Markdown headings). Zero disables retry.
+	SummarizeRetry int
+	// MinSummaryChars enables the structural checks: when > 0 a summary must
+	// have at least this many runes and at least one Markdown heading.
+	// Zero keeps the old behavior (only non-empty is required).
+	MinSummaryChars int
 }
 
 // Compact summarizes older messages, keeping the recent tail. The original
@@ -89,7 +113,7 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	if err != nil {
 		return nil, fmt.Errorf("archive context: %w", err)
 	}
-	summary, usage, err := c.Summarize(ctx, messages[:cut])
+	summary, usage, attempts, err := c.summarize(ctx, messages[:cut])
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +135,65 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 		TokensAfter:  after,
 		Usage:        usage,
 		ArchivePath:  archivePath,
+		Attempts:     attempts,
 	}, nil
+}
+
+// summarize calls Summarize until it returns a usable summary or the retry
+// budget is spent. Usage from every attempt is returned so failed attempts are
+// billed like real requests.
+func (c *Compactor) summarize(ctx context.Context, messages []pi.Message) (string, pi.Usage, int, error) {
+	attempts := 1
+	if c.SummarizeRetry > 0 {
+		attempts += c.SummarizeRetry
+	}
+	var usage pi.Usage
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		summary, next, err := c.Summarize(ctx, messages)
+		usage = addUsage(usage, next)
+		if err != nil {
+			return "", usage, attempt, err
+		}
+		if err := c.validateSummary(summary); err != nil {
+			lastErr = err
+			continue
+		}
+		return strings.TrimSpace(summary), usage, attempt, nil
+	}
+	return "", usage, attempts, &SummaryError{Attempts: attempts, Err: lastErr}
+}
+
+// validateSummary rejects the shapes seen in practice: empty replies (the model
+// emitted only reasoning), stubs, and prose without the required sections.
+func (c *Compactor) validateSummary(summary string) error {
+	text := strings.TrimSpace(summary)
+	if text == "" {
+		return errors.New("summary was empty")
+	}
+	if c.MinSummaryChars <= 0 {
+		return nil
+	}
+	if runes := len([]rune(text)); runes < c.MinSummaryChars {
+		return fmt.Errorf("summary too short (%d chars)", runes)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "# ") {
+			return nil
+		}
+	}
+	return errors.New("summary has no Markdown headings")
+}
+
+func addUsage(total, next pi.Usage) pi.Usage {
+	total.Input += next.Input
+	total.Output += next.Output
+	total.CacheRead += next.CacheRead
+	total.CacheWrite += next.CacheWrite
+	total.TotalTokens += next.TotalTokens
+	total.Reasoning += next.Reasoning
+	return total
 }
 
 // cutPoint walks backwards until keepRecentTokens is reached and returns the

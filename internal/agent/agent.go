@@ -83,6 +83,8 @@ type Agent struct {
 	compactor       *ctxstore.Compactor
 	compacted       bool
 	overflowRetried bool
+	// ctxUsage is the last real request measurement (usage.go).
+	ctxUsage contextUsage
 }
 
 // New validates options and returns an Agent.

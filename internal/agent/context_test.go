@@ -41,7 +41,7 @@ func bashToolForTest(t *testing.T, dir, contextPath string) *bash.Bash {
 	return tool
 }
 
-func contextAgent(t *testing.T, p *fake.Provider, dir, contextPath string, mutate func(*Options)) (*Agent, *[]Event) {
+func contextAgent(t *testing.T, p provider.Provider, dir, contextPath string, mutate func(*Options)) (*Agent, *[]Event) {
 	t.Helper()
 	events := &[]Event{}
 	options := Options{
@@ -88,8 +88,12 @@ func TestRunModelRewritesContext(t *testing.T) {
 	if len(requests[0].Messages) != 1 || !strings.Contains(requests[0].Messages[0].TextContent(), "much longer") {
 		t.Fatalf("first request = %+v", requests[0].Messages)
 	}
-	if len(requests[1].Messages) != 1 || requests[1].Messages[0].TextContent() != "short" {
-		t.Fatalf("second request = %+v", requests[1].Messages)
+	second := requests[1].Messages
+	if len(second) != 2 || second[0].TextContent() != "short" {
+		t.Fatalf("second request = %+v", second)
+	}
+	if note := second[1].TextContent(); !strings.HasPrefix(note, "[ezpi] loaded your edited context.json") {
+		t.Fatalf("adoption note = %q", note)
 	}
 	var edit *ContextEditEvent
 	for _, event := range *events {
@@ -201,7 +205,7 @@ func TestRunAppendsMeterLine(t *testing.T) {
 		t.Fatalf("messages = %d", len(messages))
 	}
 	line := messages[2].TextContent()
-	want := "[turn 1 · ctx 1.3k (cached 100) · out 34 · $0.0013 · elapsed 0s]"
+	want := "[turn 1 · ctx 1.3k · msgs 2 (cached 100) · out 34 · $0.0013 · elapsed 0s]"
 	if line != want {
 		t.Errorf("meter line = %q, want %q", line, want)
 	}
@@ -239,7 +243,7 @@ func TestRunAppendsMeterLineWithWindow(t *testing.T) {
 		t.Fatalf("messages = %d", len(messages))
 	}
 	line := messages[2].TextContent()
-	want := "[turn 1 · ctx 100.0k/262k (38%, 162k left) · out 34 · $0.10 · elapsed 0s]"
+	want := "[turn 1 · ctx 100.0k/262k (38%, 162k left) · msgs 2 · out 34 · $0.10 · elapsed 0s]"
 	if line != want {
 		t.Errorf("meter line = %q, want %q", line, want)
 	}
@@ -269,7 +273,7 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 	}
 	p := fake.New(
 		fake.Step{
-			Text:  "summary of the older work",
+			Text:  "## Goal\n\nsummarize the earlier work so the next assistant can continue",
 			Usage: &pi.Usage{Input: 2000, Output: 100, TotalTokens: 2100},
 		},
 		fake.Step{Text: "done"},
@@ -426,7 +430,7 @@ func TestCompactionWaitsForToolBatch(t *testing.T) {
 			{ID: "call_1", Name: "echo", Arguments: map[string]any{"value": big}},
 			{ID: "call_2", Name: "echo", Arguments: map[string]any{"value": big}},
 		}},
-		fake.Step{Text: "summary"},
+		fake.Step{Text: "## Goal\n\nsummarize the earlier work so the next assistant can continue"},
 		fake.Step{Text: "done"},
 	)
 	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
@@ -465,7 +469,7 @@ func TestRunRecoversFromOverflow(t *testing.T) {
 	}
 	p := fake.New(
 		fake.Step{Err: &provider.Error{Kind: provider.ErrorContextOverflow, Message: "too long"}},
-		fake.Step{Text: "summary"},
+		fake.Step{Text: "## Goal\n\nsummarize the earlier work so the next assistant can continue"},
 		fake.Step{Text: "done"},
 	)
 	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
@@ -601,4 +605,190 @@ func pricingForTest() meter.Pricing {
 
 func compactConfigForTest() ctxstore.CompactionConfig {
 	return ctxstore.CompactionConfig{Enabled: false, ReserveTokens: 50, KeepRecentTokens: 100, ContextWindow: 200}
+}
+
+func TestSummarizeClampsMaxTokensToWindow(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	// ~16k tokens of history against a 20k window: the summary request gets
+	// window - used - 1024, which lands below the model's own limit.
+	history := bigHistoryForTest(8, 4000)
+	p := fake.New(
+		fake.Step{Text: "## Goal\n\nsummarize the earlier work so the next assistant can continue", Usage: &pi.Usage{Input: 900, Output: 100}},
+		fake.Step{Text: "done"},
+	)
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+		options.ContextWindow = 20000
+		options.Compaction = ctxstore.CompactionConfig{Enabled: true, ReserveTokens: 15000, KeepRecentTokens: 100, ContextWindow: 20000}
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) < 2 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	summary := requests[0]
+	if !strings.Contains(summary.System, "You summarize a coding session") {
+		t.Fatalf("first request is not the summary call: %q", summary.System)
+	}
+	// window - used - 1024 must sit below the model's 4096 and above 256.
+	if summary.MaxTokens >= 4096 || summary.MaxTokens < 256 {
+		t.Errorf("summary MaxTokens = %d, want clamped below the model limit", summary.MaxTokens)
+	}
+	if window := 20000; summary.MaxTokens > window-1024 {
+		t.Errorf("summary MaxTokens = %d exceeds the window margin", summary.MaxTokens)
+	}
+}
+
+func TestSummarizeWithoutWindowKeepsModelMaxTokens(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	history := []pi.Message{}
+	for i := 0; i < 4; i++ {
+		history = append(history,
+			pi.NewUserMessage(strings.Repeat("a", 400)),
+			pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))),
+		)
+	}
+	p := fake.New(
+		fake.Step{Text: "## Goal\n\nsummarize the earlier work so the next assistant can continue", Usage: &pi.Usage{Input: 900, Output: 100}},
+		fake.Step{Text: "done"},
+	)
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+		options.ContextWindow = 0
+		options.Compaction = ctxstore.CompactionConfig{Enabled: true, ReserveTokens: 50, KeepRecentTokens: 100}
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := p.Requests()[0].MaxTokens; got != 4096 {
+		t.Errorf("summary MaxTokens = %d, want the model value 4096", got)
+	}
+}
+
+func TestSummarizeRefusesWhenWindowHasNoRoom(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	history := bigHistoryForTest(4, 2000)
+	p := fake.New(fake.Step{Text: "done"}, fake.Step{Text: "done"})
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+		options.ContextWindow = 1200
+		options.Compaction = ctxstore.CompactionConfig{Enabled: true, ReserveTokens: 900, KeepRecentTokens: 100, ContextWindow: 1200}
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, request := range p.Requests() {
+		if strings.Contains(request.System, "You summarize a coding session") {
+			t.Fatalf("summary request was sent despite the empty window")
+		}
+	}
+	var failed bool
+	for _, event := range *events {
+		if event.Type == EventCompactionFailed && event.Compaction != nil &&
+			strings.Contains(event.Compaction.Error, "not enough context space") {
+			failed = true
+		}
+	}
+	if !failed {
+		t.Errorf("no 'not enough context space' compaction_failed event: %+v", *events)
+	}
+}
+
+func TestCompactionKeepsConcurrentEdit(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	sessionPath := filepath.Join(dir, "session.jsonl")
+	session, err := pi.CreateSession(sessionPath, pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	history := bigHistoryForTest(4, 2000)
+	edited := `{"version":1,"messages":[{"role":"user","content":"edited while summarizing","timestamp":1}]}`
+	var editErr error
+	p := &editWhileSummarizingProvider{step: fake.New(
+		fake.Step{Text: "## Goal\n\nsummarize the earlier work so the next assistant can continue", Usage: &pi.Usage{Input: 10, Output: 5}},
+		fake.Step{Text: "done"}),
+		onStream: func() {
+			if err := os.WriteFile(contextPath, []byte(edited), 0o644); err != nil {
+				editErr = err
+			}
+		}}
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+		options.SessionFile = session
+		options.ContextWindow = 20000
+		options.Compaction = ctxstore.CompactionConfig{Enabled: true, ReserveTokens: 17000, KeepRecentTokens: 100, ContextWindow: 20000}
+	})
+	if editErr != nil {
+		t.Fatalf("write context: %v", editErr)
+	}
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// The edit wins: the request after the abandoned compaction carried it.
+	requests := p.step.Requests()
+	last := requests[len(requests)-1].Messages
+	if len(last) == 0 || !strings.Contains(last[0].TextContent(), "edited while summarizing") {
+		t.Fatalf("last request = %+v", last)
+	}
+	var failed bool
+	for _, event := range *events {
+		if event.Type == EventCompactionFailed && event.Compaction != nil &&
+			strings.Contains(event.Compaction.Error, "edited while summarizing") {
+			failed = true
+		}
+	}
+	if !failed {
+		t.Errorf("no 'edited while summarizing' compaction_failed event: %+v", *events)
+	}
+	for _, entry := range session.Entries() {
+		if entry.Type == pi.EntryTypeCompaction {
+			t.Errorf("compaction entry was written: %+v", entry)
+		}
+	}
+	data, err := os.ReadFile(contextPath)
+	if err != nil {
+		t.Fatalf("read context: %v", err)
+	}
+	if !strings.Contains(string(data), "edited while summarizing") {
+		t.Errorf("context.json = %s", data)
+	}
+}
+
+// editWhileSummarizingProvider wraps the fake provider and runs onStream the
+// first time a summary request arrives, simulating a model that rewrites
+// context.json with bash while the summary is being generated.
+type editWhileSummarizingProvider struct {
+	step     *fake.Provider
+	onStream func()
+	fired    bool
+}
+
+func (p *editWhileSummarizingProvider) ID() string  { return p.step.ID() }
+func (p *editWhileSummarizingProvider) API() string { return p.step.API() }
+
+func (p *editWhileSummarizingProvider) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
+	if !p.fired && strings.Contains(req.System, "You summarize a coding session") {
+		p.fired = true
+		p.onStream()
+	}
+	return p.step.Stream(ctx, req)
+}
+
+// bigHistoryForTest builds n user/assistant pairs of roughly chars runes each.
+func bigHistoryForTest(n, chars int) []pi.Message {
+	history := make([]pi.Message, 0, 2*n)
+	for i := 0; i < n; i++ {
+		history = append(history,
+			pi.NewUserMessage(strings.Repeat("a", chars)),
+			pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", chars))),
+		)
+	}
+	return history
 }

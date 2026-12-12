@@ -185,3 +185,111 @@ func TestCompactNothingToSummarize(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func retryCompactor(t *testing.T, replies []string) (*Compactor, *int) {
+	t.Helper()
+	calls := 0
+	compactor := &Compactor{
+		Config:          CompactionConfig{KeepRecentTokens: 400},
+		CountTokens:     testCount,
+		ArchiveDir:      t.TempDir(),
+		SummarizeRetry:  1,
+		MinSummaryChars: 20,
+		Summarize: func(context.Context, []pi.Message) (string, pi.Usage, error) {
+			reply := replies[len(replies)-1]
+			if calls < len(replies) {
+				reply = replies[calls]
+			}
+			calls++
+			return reply, pi.Usage{Input: 10, Output: 5, TotalTokens: 15}, nil
+		},
+	}
+	return compactor, &calls
+}
+
+func TestCompactRetriesOnceAfterEmptySummary(t *testing.T) {
+	compactor, calls := retryCompactor(t, []string{"", "## Goal\n\nkeep going with the parser"})
+	result, err := compactor.Compact(context.Background(), compactMessages())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if *calls != 2 || result.Attempts != 2 {
+		t.Errorf("calls = %d, attempts = %d", *calls, result.Attempts)
+	}
+	// Both attempts are billed: the first one still reached the provider.
+	if result.Usage.Input != 20 || result.Usage.Output != 10 {
+		t.Errorf("usage = %+v, want both attempts summed", result.Usage)
+	}
+}
+
+func TestCompactGivesUpAfterRepeatedEmptySummaries(t *testing.T) {
+	compactor, calls := retryCompactor(t, []string{"", "   "})
+	_, err := compactor.Compact(context.Background(), compactMessages())
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	var summaryErr *SummaryError
+	if !errors.As(err, &summaryErr) || summaryErr.Attempts != 2 {
+		t.Fatalf("err = %v", err)
+	}
+	if *calls != 2 {
+		t.Errorf("calls = %d, want 2", *calls)
+	}
+	if !strings.Contains(err.Error(), "empty") {
+		t.Errorf("err = %v, want the empty reason", err)
+	}
+}
+
+func TestCompactRejectsShortAndHeadinglessSummaries(t *testing.T) {
+	cases := map[string]string{
+		"short":    "## Goal\n\nok",
+		"headings": strings.Repeat("the parser needed a rewrite and we did it", 2),
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			compactor, _ := retryCompactor(t, []string{reply, reply})
+			_, err := compactor.Compact(context.Background(), compactMessages())
+			var summaryErr *SummaryError
+			if !errors.As(err, &summaryErr) {
+				t.Fatalf("err = %v", err)
+			}
+			if name == "short" && !strings.Contains(err.Error(), "too short") {
+				t.Errorf("err = %v", err)
+			}
+			if name == "headings" && !strings.Contains(err.Error(), "headings") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestCompactAcceptsSummaryOnFirstTry(t *testing.T) {
+	compactor, calls := retryCompactor(t, []string{"## Goal\n\nship the compaction hardening"})
+	result, err := compactor.Compact(context.Background(), compactMessages())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if *calls != 1 || result.Attempts != 1 {
+		t.Errorf("calls = %d, attempts = %d", *calls, result.Attempts)
+	}
+}
+
+func TestCompactKeepsOldBehaviorWithoutStructuralChecks(t *testing.T) {
+	// MinSummaryChars == 0 (the zero value) only requires a non-empty summary,
+	// so short replies from providers that do not follow the format still work.
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 400},
+		CountTokens: testCount,
+		ArchiveDir:  t.TempDir(),
+		Summarize: func(context.Context, []pi.Message) (string, pi.Usage, error) {
+			return "brief", pi.Usage{}, nil
+		},
+	}
+	result, err := compactor.Compact(context.Background(), compactMessages())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if result.Attempts != 1 {
+		t.Errorf("attempts = %d", result.Attempts)
+	}
+}

@@ -43,17 +43,21 @@ func (m *Meter) Cost() (float64, bool) {
 
 // Line formats one dashboard line:
 //
-//	[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+//	[turn 3 · ctx 42.1k/262k (16%, 220k left) · msgs 12 (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
 //
 // The window segment tells the model how much room is left, so it can decide
 // whether to trim context.json itself (README.md §5.7, Standards.md §7.2).
 // window <= 0 means the window is unknown: the segment is omitted and the line
-// keeps the plain "ctx <used>" form.
-func (m *Meter) Line(turn, contextTokens, window, cachedTokens int, elapsed time.Duration) string {
+// keeps the plain "ctx <used>" form. messages is the number of messages in
+// context.json; it lets the model cut the file by count without reading it.
+func (m *Meter) Line(turn, contextTokens, window, cachedTokens, messages int, elapsed time.Duration) string {
 	line := fmt.Sprintf("[turn %d · ctx %s", turn, FormatTokens(contextTokens))
 	if window > 0 {
 		line += fmt.Sprintf("/%s (%d%%, %s left)", FormatWindowTokens(window),
 			percentOf(contextTokens, window), FormatWindowTokens(max(window-contextTokens, 0)))
+	}
+	if messages > 0 {
+		line += fmt.Sprintf(" · msgs %d", messages)
 	}
 	if cachedTokens > 0 {
 		line += fmt.Sprintf(" (cached %s)", FormatTokens(cachedTokens))

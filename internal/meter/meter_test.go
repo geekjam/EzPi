@@ -65,8 +65,8 @@ func TestPricingResolutionOrder(t *testing.T) {
 func TestMeterLineAndCost(t *testing.T) {
 	m := New("gpt-5", Pricing{})
 	m.Record(pi.Usage{Input: 1_000_000, CacheRead: 1_000_000, Output: 8_200})
-	line := m.Line(3, 42_100, 262_144, 12_000, 4*time.Minute+12*time.Second)
-	want := "[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $1.46 · elapsed 4m12s]"
+	line := m.Line(3, 42_100, 262_144, 12_000, 42, 4*time.Minute+12*time.Second)
+	want := "[turn 3 · ctx 42.1k/262k (16%, 220k left) · msgs 42 (cached 12.0k) · out 8.2k · $1.46 · elapsed 4m12s]"
 	if line != want {
 		t.Fatalf("line = %q, want %q", line, want)
 	}
@@ -80,8 +80,8 @@ func TestMeterLineAndCost(t *testing.T) {
 func TestMeterLineWithoutWindow(t *testing.T) {
 	m := New("gpt-5", Pricing{})
 	m.Record(pi.Usage{Input: 1_200, Output: 34, CacheRead: 100})
-	line := m.Line(1, 1_300, 0, 100, time.Second)
-	want := "[turn 1 · ctx 1.3k (cached 100) · out 34 · $0.0019 · elapsed 1s]"
+	line := m.Line(1, 1_300, 0, 100, 2, time.Second)
+	want := "[turn 1 · ctx 1.3k · msgs 2 (cached 100) · out 34 · $0.0019 · elapsed 1s]"
 	if line != want {
 		t.Fatalf("line = %q, want %q", line, want)
 	}
@@ -89,7 +89,7 @@ func TestMeterLineWithoutWindow(t *testing.T) {
 
 func TestMeterLineTreatsOverflowAsZeroLeft(t *testing.T) {
 	m := New("m", Pricing{})
-	line := m.Line(1, 300_000, 262_144, 0, 0)
+	line := m.Line(1, 300_000, 262_144, 0, 0, 0)
 	if !strings.Contains(line, "/262k (114%, 0 left)") {
 		t.Errorf("line = %q", line)
 	}
@@ -127,7 +127,7 @@ func TestMeterCacheTokensNotDoubleCharged(t *testing.T) {
 func TestMeterUnknownCost(t *testing.T) {
 	m := New("unknown", Pricing{})
 	m.Record(pi.Usage{Input: 10, Output: 5})
-	line := m.Line(1, 10, 0, 0, 1500*time.Millisecond)
+	line := m.Line(1, 10, 0, 0, 0, 1500*time.Millisecond)
 	if !strings.Contains(line, "· — ·") {
 		t.Errorf("line = %q", line)
 	}

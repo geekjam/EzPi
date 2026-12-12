@@ -259,7 +259,7 @@ type Stream interface {
 | 入参 | `command`（必填）、`timeout_s`（可选，clamp 到 1–86400）、`detached`（可选）；`stopReason=length` 的截断回合不执行工具，统一回错误结果让模型重发 |
 | 默认超时 | `ezpi.json` 的 `bash_timeout_s`（默认 120） |
 | 工作目录 | 会话 cwd；不限制可写范围（无 sandbox） |
-| 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …` |
+| 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`（默认 40000），超出保留头尾各 50%，中间插 `… [truncated N chars; full output: <path>] …`，全文写到会话 `outputs/bash-*.log`（未截断时文件删除） |
 | 退出码 | 非零时结果标记 `isError: true`，并在输出尾部追加 `[exit code N]` |
 | 超时 | 杀进程组（Unix `Setpgid`；Windows `taskkill /T`），结果标注 `[timeout after Ns]`；`Cmd.WaitDelay`=2s 兜住被孤儿子进程占用的 stdout/stderr 管道 |
 | 中断（Esc） | 同样杀进程组；最多再等 400ms 拿真实退出码，否则用已捕获输出收尾并标注 `[interrupted: context canceled]`；结果 `isError: true`、`exitCode: -1`，拿不到退出码时追加 `[killed]`；不返回 error，避免 agent 覆盖已捕获输出 |
@@ -312,16 +312,18 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 变更检测：`mtime + size + sha256`；每轮请求前与工具执行后各检查一次。
 - 备份：每次成功应用后写 `context.bak.json`（原子写）。
 - 事件：`context_edit`（`before_tokens`、`after_tokens`、`when`；`when` 取 `before_request` 或 `after_tool`，失败时附 `failed`/`error`）。
+- 回执：改写被采纳后追加一条 user 说明 `[ezpi] loaded your edited context.json (A -> B messages, X -> Y tokens).`（与会话里 `display:false` 的 `custom_message` 同步），让模型确认编辑已生效。
+- 审计：每次采纳/拒绝都写一行 `journal.jsonl`（`kind=context_edit`，含 `when`、`messages_before/after`、`tokens_before/after`、失败时的 `error`）。
 
 ### 7.2 仪表盘行
 
 固定格式（`meter: false` 时关闭）：
 
 ```text
-[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+[turn 3 · ctx 42.1k/262k (16%, 220k left) · msgs 42 (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-- `ctx` = 本次请求的输入 token 总数；`/262k` = 模型窗口（未声明 `contextWindow` 时按 262144），括号里是该窗口下的已用百分比与剩余 token；窗口未知（≤ 0）时省略 `/…` 与百分比段，退回 `ctx 42.1k`。`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
+- `ctx` = 本次请求的输入 token 总数；`/262k` = 模型窗口（未声明 `contextWindow` 时按 262144），括号里是该窗口下的已用百分比与剩余 token；窗口未知（≤ 0）时省略 `/…` 与百分比段，退回 `ctx 42.1k`。`msgs` = `context.json` 的消息条数（`context.json` 为空时省略），让模型不必先读文件就能按条数裁剪；`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
 - window/left 用无小数 k/M 缩写（`262k`、`220k`、`1M`），left 下限 0；百分比四舍五入取整。模型据此决定是否精简 `context.json`（§7）。
 - `$` 计入压缩摘要调用；摘要 usage 也写入会话 `compaction` 条目的 `usage`，resume 时由 `seedMeter` 恢复。
 - 作为 user 消息的 text 块追加到 `context.json` 尾部；模型可以删。
@@ -333,10 +335,14 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间压缩。
 - 开启时：阈值 = 模型窗口 - `compaction.reserveTokens`；保留最近 `keepRecentTokens`。
-- 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。摘要调用的 usage 计入仪表盘、`max_cost_usd` 与会话 `compaction.usage`。
+- 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。摘要调用的 usage（含重试）计入仪表盘、`max_cost_usd` 与会话 `compaction.usage`。
+- 摘要请求自带窗口预算：`max_tokens = min(模型 maxTokens, 窗口 - 估算(摘要请求) - 1024)`；窗口未知时不设上限；算出的值 `< 256` 直接失败（`not enough context space to generate a summary`），不发注定失败的请求。
+- 摘要质量校验（最小结构性判定，`internal/context/compact.go`）：去空白后非空、≥ 40 字符、至少一个 `##` 标题；不合格时**重试 1 次**，仍不合格则以 `compaction summary rejected after N attempt(s): <原因>` 失败，上下文保持未压缩。
+- 摘要期间模型若改了 `context.json`（`Manager.Generation()` 变化），替换前重新 `Check` 一次；有变化就**保留模型的编辑、放弃本次压缩**（`compaction_failed: context was edited while summarizing; kept the edit`），不写会话 `compaction` 条目，也不归档为成功。
 - 关闭时的兜底：请求超过 `窗口 - reserveTokens` 或服务端返回 overflow 时压缩一次并重试；仍失败则以 `context_overflow` 结束本轮。
+- 阈值判据优先用上一次成功请求的真实输入 token（`input + cache_read + cache_write`）加其后的尾部估算（`internal/agent/usage.go`）：模型、system、工具 schema 与消息前缀指纹不变时该基线有效，改写、压缩或换模型后回退到本地估算（`internal/meter/tokens.go` 的字符估算只作尾部与兜底）。
 - 阈值压缩失败只发 `compaction_failed` 并写 journal，本轮继续（上下文保持未压缩）；`/compact` 仍把错误返回界面。
-- 任何压缩都写 `journal.jsonl`（kind=`compaction`）与会话的 `compaction` 条目。
+- 任何压缩都写 `journal.jsonl`（kind=`compaction`，含 `reason`、`attempts`、`tokens_before/after`）与会话的 `compaction` 条目。
 
 ## 8. 提示词（`internal/prompt`）
 
@@ -418,7 +424,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 
 ## 11. 日志与脱敏
 
-- `journal.jsonl`：每次模型调用一行（`turn`、`provider`、`model`、`usage`、`cost`、`duration_ms`、`retries`、`stop_reason`、`kind`）。
+- `journal.jsonl`：每次模型调用一行（`turn`、`provider`、`model`、`usage`、`cost`、`duration_ms`、`retries`、`stop_reason`、`kind`）。`kind` 取 `model_call`（每轮请求）、`compaction`（`reason` + `tokens_before/after`）、`context_edit`（`when` + `messages_before/after` + `tokens_before/after`）。
 - 脱敏在写入层做：字段名命中 `key|token|secret|authorization|password`（大小写不敏感）一律替换为 `***`；错误文本里出现的 `sk-…`、`Bearer …` 也替换。
 - 会话 JSONL 与导出文件不写密钥；`--json` 事件不含密钥。
 - 临时文件权限 `0600`（涉及密钥）或 `0644`（普通），退出时清理。
@@ -477,6 +483,10 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - [ ] 技能、模板、主题的发现路径与格式
 - [ ] 键位 action id 与默认绑定
 - [ ] `--json` 事件字段
+- [ ] 仪表盘行格式（`ctx`/`msgs`/`cached`/`out`/`$`/`elapsed` 的顺序与省略规则）
+- [ ] 压缩阈值判据（真实 usage checkpoint 的指纹覆盖范围与失效条件）
+- [ ] `journal.jsonl` 的 `kind` 取值与各 kind 的字段
+- [ ] 工具输出截断标记文案与全文落盘路径
 - [ ] `ezpi.json` 的 `extensions` 键（默认值、禁用列表、超时、per-extension config）
 - [ ] 扩展工具的注册顺序（bash → 扩展 → MCP）与 `promptSnippet` 在系统提示词里的行
 - [ ] 通用组件协议（`render`/`onKey`/`onPaste` 的返回值）与 `tool.Display` 的转录块形状
