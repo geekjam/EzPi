@@ -20,6 +20,18 @@ const (
 	defaultTimeoutSeconds = 120
 	maxTimeoutSeconds     = 86400
 	defaultMaxOutputChars = 65536
+
+	// bashWaitDelay bounds how long Wait keeps waiting after the command is
+	// killed, for a child process that ignores termination and for output pipes
+	// still held open by orphaned grandchildren. Without it a killed bash whose
+	// grandchild keeps stdout/stderr open makes Wait block until EOF, so the
+	// agent never returns from the tool call (Standards.md §6 "超时").
+	bashWaitDelay = 2 * time.Second
+
+	// bashCancelGrace is how long a canceled or timed-out command may take to
+	// report its real exit status before the tool gives up and answers with the
+	// output captured so far.
+	bashCancelGrace = 400 * time.Millisecond
 )
 
 // Config builds a Bash tool. ShellPath is resolved from the environment when
@@ -137,10 +149,12 @@ func (b *Bash) run(ctx context.Context, command string, timeout time.Duration) (
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.Command(b.shellPath, "-c", b.commandPrefix+command)
+	cmd := exec.CommandContext(runCtx, b.shellPath, "-c", b.commandPrefix+command)
 	cmd.Dir = b.dir
 	cmd.Env = BuildEnv(os.Environ(), b.env, b.inject)
 	cmd.SysProcAttr = sysProcAttr(false)
+	cmd.Cancel = func() error { return killProcessTree(cmd.Process.Pid) }
+	cmd.WaitDelay = bashWaitDelay
 	out := NewOutputBuffer(b.maxOutputChars, b.onChunk)
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -152,39 +166,73 @@ func (b *Bash) run(ctx context.Context, command string, timeout time.Duration) (
 	go func() { done <- cmd.Wait() }()
 
 	var waitErr error
-	timedOut := false
+	// abandoned reports that Wait was still blocked on output pipes held open
+	// by orphaned grandchildren when the grace period ran out; the result is
+	// then the output captured so far (Standards.md §6 "超时").
+	abandoned := false
 	select {
 	case waitErr = <-done:
 	case <-runCtx.Done():
-		_ = killProcessTree(cmd.Process.Pid)
-		waitErr = <-done
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			timedOut = true
-		} else {
-			return tool.Result{Text: out.String(), IsError: true, ExitCode: -1}, ctx.Err()
+		// cmd.Cancel already killed the process tree; give it a bounded moment
+		// to report the real exit status, then stop waiting for the pipes.
+		select {
+		case waitErr = <-done:
+		case <-time.After(bashCancelGrace):
+			abandoned = true
 		}
 	}
 
+	// The parent context decides between cancellation and timeout: runCtx is a
+	// WithTimeout of it, so its Err() is DeadlineExceeded in both cases.
+	interrupted := ctx.Err() != nil
+	timedOut := !interrupted && errors.Is(runCtx.Err(), context.DeadlineExceeded)
+
 	exitCode := 0
+	killed := abandoned
 	if waitErr != nil {
 		var exitErr *exec.ExitError
-		if !errors.As(waitErr, &exitErr) {
-			return tool.Result{Text: out.String()}, fmt.Errorf("bash: wait: %w", waitErr)
+		switch {
+		case errors.As(waitErr, &exitErr):
+			exitCode = exitErr.ExitCode()
+		case errors.Is(waitErr, exec.ErrWaitDelay):
+			// The command exited on its own but left its pipes open (a
+			// background child still running). That is not a failure.
+			if cmd.ProcessState != nil {
+				exitCode = cmd.ProcessState.ExitCode()
+			}
+		default:
+			// The kill took effect, so there is no exit status to report.
+			killed = true
+			exitCode = -1
 		}
-		exitCode = exitErr.ExitCode()
+	}
+	if abandoned || interrupted || timedOut {
+		// There is no meaningful exit status once the tree was killed.
+		exitCode = -1
 	}
 
 	text := out.String()
-	isError := false
+	var notes []string
 	switch {
+	case interrupted:
+		notes = append(notes, fmt.Sprintf("[interrupted: %v]", ctx.Err()))
 	case timedOut:
-		text = appendLine(text, fmt.Sprintf("[timeout after %ds]", int(timeout/time.Second)))
-		isError = true
-	case exitCode != 0:
-		text = appendLine(text, fmt.Sprintf("[exit code %d]", exitCode))
-		isError = true
+		notes = append(notes, fmt.Sprintf("[timeout after %ds]", int(timeout/time.Second)))
+	case exitCode != 0 && !killed:
+		notes = append(notes, fmt.Sprintf("[exit code %d]", exitCode))
 	}
-	return tool.Result{Text: text, IsError: isError, ExitCode: exitCode}, nil
+	if killed {
+		// The kill left no exit status to report (killed during shutdown or
+		// abandoned mid-flight); flag it alongside the interrupt/timeout note.
+		notes = append(notes, "[killed]")
+	}
+	for _, note := range notes {
+		text = appendLine(text, note)
+	}
+	// Cancellation and timeout are reported through IsError, never through a
+	// non-nil error: internal/agent/turn.go replaces the result when Call fails,
+	// which would drop the output captured above.
+	return tool.Result{Text: text, IsError: len(notes) > 0, ExitCode: exitCode}, nil
 }
 
 func (b *Bash) startDetached(command string) (tool.Result, error) {

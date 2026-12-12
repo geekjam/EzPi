@@ -69,6 +69,99 @@ func TestNonZeroExit(t *testing.T) {
 	}
 }
 
+func TestCancelReturnsPromptly(t *testing.T) {
+	b := newTestBash(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	result, err := b.Call(ctx, map[string]any{"command": "sleep 60"})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("cancel took %v", elapsed)
+	}
+	if !result.IsError || result.ExitCode != -1 {
+		t.Errorf("result = %+v", result)
+	}
+	if !strings.Contains(result.Text, "[interrupted: context canceled]") {
+		t.Errorf("text = %q", result.Text)
+	}
+}
+
+func TestCancelKeepsOutput(t *testing.T) {
+	b := newTestBash(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+
+	result, err := b.Call(ctx, map[string]any{"command": "echo before; sleep 60"})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if !strings.HasPrefix(result.Text, "before\n") {
+		t.Errorf("captured output was dropped: %q", result.Text)
+	}
+}
+
+// TestCancelWithBackgroundChildDoesNotHang pins the deadlock this task fixes: a
+// killed bash whose grandchild keeps stdout/stderr open made Wait block until
+// EOF, so the tool call never returned (Standards.md §6 "超时").
+func TestCancelWithBackgroundChildDoesNotHang(t *testing.T) {
+	commands := map[string]string{
+		"background job": "sleep 30 & sleep 30",
+		"subshell":       "(sleep 30)",
+	}
+	for name, command := range commands {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBash(t, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				cancel()
+			}()
+
+			start := time.Now()
+			result, err := b.Call(ctx, map[string]any{"command": command})
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("Call: %v", err)
+			}
+			if elapsed > 5*time.Second {
+				t.Fatalf("cancel hung for %v", elapsed)
+			}
+			if !result.IsError || !strings.Contains(result.Text, "[interrupted: context canceled]") {
+				t.Errorf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestTimeoutKillsBackgroundChild(t *testing.T) {
+	b := newTestBash(t, nil)
+	start := time.Now()
+	result, err := b.Call(context.Background(), map[string]any{
+		"command": "sleep 30 & wait", "timeout_s": float64(1),
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("timeout took %v", elapsed)
+	}
+	if !result.IsError || !strings.Contains(result.Text, "[timeout after 1s]") {
+		t.Errorf("result = %+v", result)
+	}
+}
+
 func TestTimeout(t *testing.T) {
 	b := newTestBash(t, nil)
 	start := time.Now()

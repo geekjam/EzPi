@@ -99,7 +99,7 @@ ezpi/
 │   │   ├── tool.go               # 注册表、规范、调用与结果类型
 │   │   ├── truncate.go           # 非流式结果的头尾截断（与 bash 输出同一标记）
 │   │   └── bash/
-│   │       ├── bash.go           # 工具实现（timeout_s / detached）
+│   │       ├── bash.go           # 工具实现（timeout_s / detached / 取消与超时兜底：CommandContext + WaitDelay）
 │   │       ├── shell.go          # shell 解析：settings.shellPath → Windows Git Bash 顺序 → bash
 │   │       ├── env.go            # shell_environment_policy + PI_* 会话变量注入
 │   │       ├── proc_unix.go      # Setpgid/Setsid、进程组杀（!windows）

@@ -258,7 +258,8 @@ type Stream interface {
 | 工作目录 | 会话 cwd；不限制可写范围（无 sandbox） |
 | 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …` |
 | 退出码 | 非零时结果标记 `isError: true`，并在输出尾部追加 `[exit code N]` |
-| 超时 | 杀进程组（Unix `Setpgid`；Windows Job Object / `taskkill /T`），结果标注 `[timeout after Ns]` |
+| 超时 | 杀进程组（Unix `Setpgid`；Windows `taskkill /T`），结果标注 `[timeout after Ns]`；`Cmd.WaitDelay`=2s 兜住被孤儿子进程占用的 stdout/stderr 管道 |
+| 中断（Esc） | 同样杀进程组；最多再等 400ms 拿真实退出码，否则用已捕获输出收尾并标注 `[interrupted: context canceled]`；结果 `isError: true`、`exitCode: -1`，拿不到退出码时追加 `[killed]`；不返回 error，避免 agent 覆盖已捕获输出 |
 | detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<session-dir>/--<cwd>--/<session-id>/outputs/` |
 | 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
