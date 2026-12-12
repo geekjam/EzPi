@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### 新增
 
 - 上下文改写的闭环反馈：改写被采纳后向 `context.json` 追加一条回执
@@ -111,7 +113,8 @@
 - Windows 剪贴板写入改为 UTF-16，修复中文粘贴乱码。
 - 加固 agent 循环，长会话下不再因单轮异常中断。
 
-[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/geekjam/EzPi/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/geekjam/EzPi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/geekjam/EzPi/releases/tag/v0.1.0
