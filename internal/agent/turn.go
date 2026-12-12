@@ -179,9 +179,14 @@ func (a *Agent) skipTool(call pi.ContentBlock) pi.Message {
 
 func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
 	started := ToolEvent{Name: call.Name, Args: call.Arguments}
+	if describer, ok := a.options.Tools.Lookup(call.Name); ok {
+		if d, isDescriber := describer.(tool.Describer); isDescriber {
+			started.Display = d.DescribeCall(ctx, call.Arguments)
+		}
+	}
 	a.emit(Event{Type: EventToolStart, Turn: a.turn, Tool: &started, Activity: ActivityForTool(started)})
 	start := a.now()
-	result, err := a.options.Tools.Call(ctx, call.Name, call.Arguments)
+	result, err := a.callTool(ctx, call)
 	if err != nil {
 		result = tool.Result{Text: "error: " + err.Error(), IsError: true, ExitCode: -1}
 		if ctx.Err() != nil {
@@ -196,10 +201,43 @@ func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
 		Name: call.Name, Args: call.Arguments, Result: result.Text,
 		ExitCode: result.ExitCode, IsError: result.IsError,
 		Detached: result.Detached, LogPath: result.LogPath, Duration: duration,
+		Display: result.Display,
 	}, Activity: ActivityWorking})
 	message := pi.NewToolResultMessage(call.ID, call.Name, result.Text, result.IsError)
 	message.Timestamp = a.now().UnixMilli()
 	return message
+}
+
+// callTool runs one tool through the extension hooks: tool_call may block it,
+// tool_result may rewrite text, error flag, and display. Hook failures are
+// warnings and leave the tool result as it was.
+func (a *Agent) callTool(ctx context.Context, call pi.ContentBlock) (tool.Result, error) {
+	hooks := a.options.ExtensionHooks
+	if hooks != nil {
+		reason, err := hooks.ToolCall(ctx, call.Name, call.Arguments)
+		if err != nil {
+			a.warnf("extension tool_call: %v", err)
+		}
+		if reason != "" {
+			return tool.Result{Text: reason, IsError: true, ExitCode: -1}, nil
+		}
+	}
+	result, err := a.options.Tools.Call(ctx, call.Name, call.Arguments)
+	if hooks != nil {
+		updated, hookErr := hooks.ToolResult(ctx, call.Name, call.Arguments, result)
+		if hookErr != nil {
+			a.warnf("extension tool_result: %v", hookErr)
+		} else {
+			result = updated
+		}
+	}
+	return result, err
+}
+
+func (a *Agent) warnf(format string, args ...any) {
+	if a.options.Warn != nil {
+		a.options.Warn(fmt.Sprintf(format, args...))
+	}
 }
 
 func lastThinkingBlock(blocks []pi.ContentBlock) int {

@@ -111,3 +111,78 @@ func TestSaveEzpiPreservesUnknownKeys(t *testing.T) {
 		t.Errorf("bash_timeout_s = %d", reloaded.BashTimeoutS)
 	}
 }
+
+func TestEzpiExtensionsDefaults(t *testing.T) {
+	c, err := LoadEzpi(filepath.Join(t.TempDir(), "ezpi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Extensions.Enabled {
+		t.Error("extensions should default to enabled")
+	}
+	if c.Extensions.TimeoutS != DefaultExtensionsTimeoutS {
+		t.Errorf("timeout = %d", c.Extensions.TimeoutS)
+	}
+	if len(c.Extensions.Disabled) != 0 || c.Extensions.Config == nil {
+		t.Errorf("extensions = %+v", c.Extensions)
+	}
+}
+
+func TestEzpiExtensionsFull(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ezpi.json")
+	content := `{
+  "extensions": {
+    "enabled": true,
+    "disabled": ["zzz", "ask-user-question", "zzz", ""],
+    "timeout_s": 12,
+    "config": { "ask-user-question": { "collapseKey": "ctrl+g" }, "other": {} }
+  }
+}`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadEzpi(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Extensions.Enabled || c.Extensions.TimeoutS != 12 {
+		t.Fatalf("extensions = %+v", c.Extensions)
+	}
+	want := []string{"ask-user-question", "zzz"}
+	if len(c.Extensions.Disabled) != len(want) {
+		t.Fatalf("disabled = %v", c.Extensions.Disabled)
+	}
+	for i, id := range want {
+		if c.Extensions.Disabled[i] != id {
+			t.Fatalf("disabled = %v", c.Extensions.Disabled)
+		}
+	}
+	if got := c.Extensions.Config["ask-user-question"]["collapseKey"]; got != "ctrl+g" {
+		t.Fatalf("config = %v", c.Extensions.Config)
+	}
+}
+
+func TestEzpiExtensionsDisabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ezpi.json")
+	if err := os.WriteFile(path, []byte(`{"extensions": {"enabled": false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadEzpi(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Extensions.Enabled {
+		t.Fatal("enabled should be false")
+	}
+	c.Set("extensions.enabled", true)
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadEzpi(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.Extensions.Enabled {
+		t.Fatal("enabled should be true after save")
+	}
+}

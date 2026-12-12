@@ -148,11 +148,22 @@ func TestRunPersistsAbortedPartial(t *testing.T) {
 	dir := t.TempDir()
 	contextPath := filepath.Join(dir, "context.json")
 	p := fake.New(fake.Step{Text: "half an answer", BlockAfter: true})
+	streamed := make(chan struct{}, 1)
 	a, events, _ := newTestAgent(t, p, func(options *Options) {
 		options.SessionFile = session
 		options.ContextPath = contextPath
 		options.ContextBackupPath = filepath.Join(dir, "context.bak.json")
 		options.Retry.Enabled = false
+		inner := options.OnEvent
+		options.OnEvent = func(event Event) {
+			if event.Type == EventText && event.Delta != "" {
+				select {
+				case streamed <- struct{}{}:
+				default:
+				}
+			}
+			inner(event)
+		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -160,8 +171,13 @@ func TestRunPersistsAbortedPartial(t *testing.T) {
 		_, err := a.Run(ctx, "go")
 		done <- err
 	}()
-	// Give the partial text time to stream before canceling.
-	time.Sleep(50 * time.Millisecond)
+	// Cancel only once the partial text streamed: a fixed sleep is flaky when
+	// the machine is busy.
+	select {
+	case <-streamed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the partial text never streamed")
+	}
 	cancel()
 	select {
 	case err := <-done:

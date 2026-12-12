@@ -48,8 +48,11 @@ type Options struct {
 	Skills  []SkillLine
 	// MCP lists the connected MCP servers, in registration order. It is
 	// empty when no server is configured or every connection failed.
-	MCP   []MCPServerInfo
-	Shell string
+	MCP []MCPServerInfo
+	// Extensions lists the enabled extension tools that declared a prompt
+	// snippet, in registration order (README.md §7.2).
+	Extensions []ToolLine
+	Shell      string
 	// Now and GOOS are injectable for deterministic tests.
 	Now  time.Time
 	GOOS string
@@ -67,7 +70,7 @@ type Sections struct {
 
 // Build assembles the prompt sections.
 func Build(opts Options) (*Sections, error) {
-	preamble, err := loadPreamble(opts.AgentDir, opts.ContextPath, toolsNote(opts.MCP))
+	preamble, err := loadPreamble(opts.AgentDir, opts.ContextPath, toolsNote(opts.MCP, opts.Extensions))
 	if err != nil {
 		return nil, err
 	}
@@ -145,16 +148,36 @@ func loadPreamble(agentDir, contextPath, toolsNote string) (string, error) {
 	return text, nil
 }
 
-// toolsNote describes the tool set: the bash-only default, or bash plus the
+// ToolLine is one non-bash tool the prompt should mention. Extension tools
+// carry the snippet their registration declared.
+type ToolLine struct {
+	Name    string
+	Snippet string
+}
+
+// toolsNote describes the tool set: bash, any enabled extension tools, and the
 // connected MCP servers. Tool schemas themselves travel in the provider
-// request; this paragraph only gives namespaces and usage guidance.
-func toolsNote(servers []MCPServerInfo) string {
-	if len(servers) == 0 {
+// request; this paragraph only gives names and usage guidance.
+func toolsNote(servers []MCPServerInfo, extensions []ToolLine) string {
+	var b strings.Builder
+	switch {
+	case len(servers) == 0 && len(extensions) == 0:
 		return "You have one tool: bash. Use it to explore, edit files, run tests, and check your work. " +
 			"You may choose your own timeouts or run long commands in the background."
+	case len(servers) == 0:
+		b.WriteString("You have bash and these tools:\n")
+	case len(extensions) == 0:
+		b.WriteString("You have bash and MCP tools from the following servers:\n")
+	default:
+		b.WriteString("You have bash, these tools, and MCP tools from the following servers:\n")
 	}
-	var b strings.Builder
-	b.WriteString("You have bash and MCP tools from the following servers:\n")
+	for _, extension := range extensions {
+		snippet := extension.Snippet
+		if snippet == "" {
+			snippet = "extension tool"
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", extension.Name, snippet)
+	}
 	for _, server := range servers {
 		prefix := server.Prefix
 		if prefix == "" {
@@ -166,9 +189,13 @@ func toolsNote(servers []MCPServerInfo) string {
 		}
 		fmt.Fprintf(&b, "- %s: %s_* (%d %s)\n", server.Name, prefix, server.Tools, label)
 	}
-	b.WriteString("Use bash to explore, edit files, run tests, and check your work; " +
-		"use an MCP tool when it directly matches the task. " +
-		"You may choose your own timeouts or run long commands in the background.")
+	b.WriteString("Use bash to explore, edit files, run tests, and check your work; ")
+	if len(servers) > 0 {
+		b.WriteString("use an MCP tool when it directly matches the task. ")
+	} else {
+		b.WriteString("use one of these tools when it directly matches the task. ")
+	}
+	b.WriteString("You may choose your own timeouts or run long commands in the background.")
 	return b.String()
 }
 

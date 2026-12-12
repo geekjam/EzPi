@@ -52,6 +52,7 @@ type Meta struct {
 
 	HideThinking      bool
 	Meter             bool
+	Extensions        bool
 	CompactionEnabled bool
 	StatusLine        bool
 	CopyOnSelect      bool
@@ -107,6 +108,9 @@ type Options struct {
 	Startup  StartupOptions
 	AskTrust bool
 	Now      func() time.Time
+	// Components presents extension components as an overlay; nil disables
+	// pi.ui.custom in this run.
+	Components *Components
 }
 
 // App is the Bubble Tea model of the interactive interface.
@@ -142,6 +146,9 @@ type App struct {
 	pendingShare       string
 	shellCancel        context.CancelFunc
 	overlay            overlayKind
+	component          *componentOverlay
+	componentPrev      overlayKind
+	components         *Components
 	modelPick          *picker.ModelPicker
 	settings           *picker.Settings
 	resume             *picker.Resume
@@ -168,6 +175,11 @@ type App struct {
 	hintX     int
 	hintW     int
 	hintShown bool
+
+	// componentTranscriptRows is the transcript region while a component is
+	// docked at the bottom of the message area; View writes it so mouse
+	// selection and block folding keep working above the dialog.
+	componentTranscriptRows int
 }
 
 type overlayKind int
@@ -179,6 +191,7 @@ const (
 	overlayResume
 	overlayTrust
 	overlayHotkeys
+	overlayComponent
 )
 
 type runMsg struct {
@@ -290,6 +303,7 @@ func New(opts Options) *App {
 		spinner:      render.NewSpinner(agent.ActivityWorking),
 		showStatus:   true,
 		copyOnSelect: opts.Meta.CopyOnSelect,
+		components:   opts.Components,
 	}
 	app.transcript.SetKeyExpand(keys.Key(keymap.ActionToolsExpand))
 	app.transcript.SetHideThinking(opts.Meta.HideThinking)
@@ -342,17 +356,33 @@ func thinkingLevelNames() []string {
 }
 
 // Init implements tea.Model.
-func (a *App) Init() tea.Cmd { return nil }
+func (a *App) Init() tea.Cmd {
+	if a.components != nil {
+		return tea.Batch(a.components.next(), a.components.nextNotice())
+	}
+	return nil
+}
 
 // Update implements tea.Model.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.resize(msg.Width, msg.Height)
+		if a.overlay == overlayComponent && a.component != nil {
+			a.renderComponent()
+		}
 		return a, nil
 	case tea.KeyPressMsg:
 		return a, a.handleKey(msg)
 	case tea.PasteMsg:
+		if a.overlay == overlayComponent && a.component != nil {
+			if a.component.paste(msg.Content) {
+				a.finishComponent()
+			} else {
+				a.renderComponent()
+			}
+			return a, nil
+		}
 		a.editor.Paste(msg.Content)
 		a.refreshCompletion()
 		return a, nil
@@ -460,6 +490,21 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.note(msg.name + ":\n  " + strings.Join(msg.tools, "\n  "))
 		return a, nil
+	case componentMsg:
+		if msg.req == nil {
+			return a, nil
+		}
+		attention := a.mountComponent(msg.req)
+		cmds := []tea.Cmd{a.components.next(), a.components.nextNotice()}
+		if attention {
+			// Ring the terminal bell once when a component asks for attention
+			// (the ask dialog does), so a prompt is noticed in another window.
+			cmds = append(cmds, tea.Printf("\a"))
+		}
+		return a, tea.Batch(cmds...)
+	case notifyMsg:
+		a.note(msg.text)
+		return a, a.components.nextNotice()
 	case pathDoneMsg:
 		if msg.err != nil {
 			a.note("cannot open editor: " + msg.err.Error())
@@ -486,7 +531,11 @@ func (a *App) View() tea.View {
 		return view
 	}
 
-	editorLines, cursorRow, cursorCol := a.editor.Render()
+	var editorLines []string
+	cursorRow, cursorCol := 0, 0
+	if a.overlay != overlayComponent {
+		editorLines, cursorRow, cursorCol = a.editor.Render()
+	}
 	editorHeight := len(editorLines)
 	if editorHeight > editorMaxRows {
 		offset := 0
@@ -506,25 +555,31 @@ func (a *App) View() tea.View {
 	if transcriptHeight < 1 {
 		transcriptHeight = 1
 	}
-	a.transcript.SetSize(width, transcriptHeight)
 
 	var lines []string
-	if a.overlay != overlayNone {
-		a.sel.clear()
-		lines = a.overlayLines(width, transcriptHeight)
+	if a.overlay == overlayComponent && a.component != nil {
+		// A component shares the message area with the transcript: the output
+		// stays readable and scrollable while a dialog is open (§9.1).
+		lines = a.componentLines(width, transcriptHeight)
 	} else {
-		visible, first := a.transcript.VisibleLines()
-		for i, line := range visible {
-			lines = append(lines, a.highlightLine(line, first+i))
-		}
-		// Pin the editor and status line to the bottom of the screen.
-		for len(lines) < transcriptHeight {
-			lines = append(lines, "")
+		a.transcript.SetSize(width, transcriptHeight)
+		if a.overlay != overlayNone {
+			a.sel.clear()
+			lines = a.overlayLines(width, transcriptHeight)
+		} else {
+			visible, first := a.transcript.VisibleLines()
+			for i, line := range visible {
+				lines = append(lines, a.highlightLine(line, first+i))
+			}
+			// Pin the editor and status line to the bottom of the screen.
+			for len(lines) < transcriptHeight {
+				lines = append(lines, "")
+			}
 		}
 	}
 	cursorY := -1
 	lines = append(lines, completionLines...)
-	detached := a.overlay == overlayNone && !a.transcript.Follow()
+	detached := (a.overlay == overlayNone || a.overlay == overlayComponent) && !a.transcript.Follow()
 	separator, hintX, hintW, hintShown := a.separatorLine(width, detached)
 	a.hintX, a.hintW, a.hintShown = hintX, hintW, hintShown
 	if hintShown {
@@ -661,6 +716,18 @@ func (a *App) completionLines(width int) []string {
 func (a *App) overlayLines(width, height int) []string {
 	var content string
 	switch a.overlay {
+	case overlayComponent:
+		if a.component == nil {
+			break
+		}
+		lines := a.component.lines
+		if len(lines) > height {
+			lines = lines[:height]
+		}
+		for len(lines) < height {
+			lines = append(lines, "")
+		}
+		return lines
 	case overlayModel:
 		a.modelPick.SetSize(min(width-4, 70), min(height-4, 16))
 		content = a.modelPick.View(a.theme)
@@ -937,6 +1004,11 @@ func (a *App) handleOverlay(actions []keymap.Action, msg tea.KeyPressMsg) tea.Cm
 		}
 		return false
 	}
+	// A component owns every keystroke while it is mounted: its own onKey
+	// decides what the key means (Standards.md §9.3).
+	if a.overlay == overlayComponent {
+		return a.handleComponentKey(msg)
+	}
 	if a.overlay == overlayTrust {
 		switch {
 		case contains(keymap.ActionSelectCancel) || key.Code == tea.KeyEscape:
@@ -1083,7 +1155,12 @@ func (a *App) overlayConfirm() tea.Cmd {
 }
 
 func (a *App) closeOverlay() {
+	if a.component != nil {
+		a.component.req.finish(nil)
+		a.component = nil
+	}
 	a.overlay = overlayNone
+	a.componentPrev = overlayNone
 	a.modelPick = nil
 	a.settings = nil
 	a.resume = nil
@@ -1105,6 +1182,8 @@ func (a *App) applySetting(key, value string) tea.Cmd {
 		a.showStatus = value == "on"
 	case "meter":
 		a.meta.Meter = value == "on"
+	case "extensions":
+		a.meta.Extensions = value == "on"
 	case "compaction":
 		a.meta.CompactionEnabled = value == "on"
 	case "thinking":
@@ -1112,6 +1191,12 @@ func (a *App) applySetting(key, value string) tea.Cmd {
 	}
 	if err := a.host.SaveSetting(key, value); err != nil {
 		a.note("save setting failed: " + err.Error())
+	}
+	if key == "extensions" {
+		// The host is built with the agent, so the switch takes effect on the
+		// next rebuild (the session itself is preserved).
+		a.note("extensions " + value + "; rebuilding")
+		return a.reload(ReloadOptions{Provider: a.meta.Provider, Model: a.meta.Model, Thinking: a.meta.Thinking})
 	}
 	return cmd
 }
@@ -1206,6 +1291,11 @@ func (a *App) finishRun(err error) {
 	if a.cancel != nil {
 		a.cancel()
 		a.cancel = nil
+	}
+	if a.component != nil {
+		a.component.req.cancel()
+		a.component = nil
+		a.overlay = overlayNone
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		a.note("error: " + err.Error())
@@ -1346,6 +1436,12 @@ func stringArg(args map[string]any, key string) string {
 // arguments so the block header can name the tool and what it was asked to do.
 func toolCallFromEvent(tool *agent.ToolEvent) render.ToolCall {
 	call := render.ToolCall{Name: tool.Name}
+	if tool.Display != nil {
+		// The tool rendered its own block; the display replaces the default
+		// header and output (Standards.md §9.1).
+		call.DisplayTitle = tool.Display.Title
+		call.DisplayLines = tool.Display.Lines
+	}
 	if tool.Name == "" || tool.Name == "bash" {
 		call.Command = stringArg(tool.Args, "command")
 		if timeout := numberArg(tool.Args, "timeout_s"); timeout > 0 {
@@ -1542,7 +1638,7 @@ func (a *App) openSettings() {
 		themes = BuiltinNames()
 	}
 	a.settings = picker.NewSettings(themes, a.thinkingLevels, a.meta.ThemeName, a.meta.Thinking,
-		a.meta.CompactionEnabled, a.showStatus, a.meta.Meter)
+		a.meta.CompactionEnabled, a.showStatus, a.meta.Meter, a.meta.Extensions)
 	a.overlay = overlaySettings
 }
 
@@ -1765,7 +1861,7 @@ func (a *App) foldableEntry(index int) bool {
 // mouse, pi's MouseRegion click behavior. Only click releases reach this path,
 // so dragging still selects text inside foldable blocks.
 func (a *App) toggleBlockAt(x, y int) bool {
-	if a.overlay != overlayNone || a.width <= 0 {
+	if !a.transcriptInteractive() || a.width <= 0 {
 		return false
 	}
 	visible, first := a.transcript.VisibleLines()
@@ -1793,11 +1889,11 @@ func (a *App) mouseClickSelection(m tea.Mouse) tea.Cmd {
 		a.transcript.ScrollToBottom()
 		return nil
 	}
-	if m.Button != tea.MouseLeft || a.overlay != overlayNone || a.width <= 0 {
+	if m.Button != tea.MouseLeft || !a.transcriptInteractive() || a.width <= 0 {
 		return nil
 	}
 	visible, first := a.transcript.VisibleLines()
-	if m.Y < 0 || m.Y >= len(visible) {
+	if m.Y < 0 || m.Y >= len(visible) || !a.transcriptRow(m.Y) {
 		a.sel.clear()
 		return nil
 	}

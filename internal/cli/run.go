@@ -17,6 +17,7 @@ import (
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/config"
 	ctxstore "github.com/cnjam/ezpi/internal/context"
+	"github.com/cnjam/ezpi/internal/ext"
 	"github.com/cnjam/ezpi/internal/headless"
 	"github.com/cnjam/ezpi/internal/log"
 	"github.com/cnjam/ezpi/internal/mcp"
@@ -174,7 +175,7 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 		return fmt.Errorf("%w: no task given; use -p TEXT or -p -", ErrUsage)
 	}
 
-	ag, warnings, err := buildAgent(ctx, g, flags, streams)
+	ag, warnings, err := buildAgent(ctx, g, flags, streams, nil)
 	if err != nil {
 		return err
 	}
@@ -190,7 +191,7 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 
 // buildAgent wires the configuration, provider adapter, prompt, and bash tool
 // for one headless run.
-func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Streams) (*agent.Agent, []string, error) {
+func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Streams, env *extEnv) (*agent.Agent, []string, error) {
 	var warnings []string
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -345,6 +346,30 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	var mcpWarnings []string
 	mcpManager, mcpWarnings = mcp.Connect(ctx, mcpServers, cwd, ezpiConfig.ToolOutputMaxChars)
 	warnings = append(warnings, mcpWarnings...)
+
+	// Extensions run only in the interactive interface: a headless run has no
+	// component presenter and no session to hook into (README.md §7.2).
+	var extHost *ext.Host
+	var cleanup []func() error
+	if env != nil && ezpiConfig.Extensions.Enabled {
+		host, extWarnings, extErr := startExtensions(ezpiConfig, env, ext.Options{
+			Cwd:          cwd,
+			AgentDir:     agentDir,
+			Session:      sessionPath,
+			Mode:         "interactive",
+			HasUI:        true,
+			ExtensionDir: filepath.Join(agentDir, "extensions"),
+		})
+		switch {
+		case extErr != nil:
+			warnings = append(warnings, fmt.Sprintf("extensions: %v", extErr))
+		default:
+			extHost = host
+			warnings = append(warnings, extWarnings...)
+			cleanup = append(cleanup, extHost.Close)
+		}
+	}
+
 	sections, err := prompt.Build(prompt.Options{
 		AgentDir:    agentDir,
 		Cwd:         cwd,
@@ -352,6 +377,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		Trusted:     resources.Trusted,
 		Skills:      resources.SkillLines(),
 		MCP:         promptMCPInfo(mcpManager.Servers()),
+		Extensions:  promptExtensionLines(extHost),
 		Shell:       shellPath,
 	})
 	if err != nil {
@@ -410,13 +436,31 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
+	// Tool order is stable: bash, then extension tools, then MCP tools (the
+	// model reads the prompt in this order).
+	registryTools := []tool.Tool{bashTool}
+	if extHost != nil {
+		registryTools = append(registryTools, extHost.Tools()...)
+	}
+	registryTools = append(registryTools, mcpManager.Tools()...)
+
+	warn := func(message string) {
+		if env != nil && env.Notify != nil {
+			env.Notify(message)
+			return
+		}
+		fmt.Fprintf(streams.Err, "warning: %s\n", message)
+	}
+
 	ag, err := agent.New(agent.Options{
-		Provider:   adapter,
-		Tools:      tool.NewRegistry(append([]tool.Tool{bashTool}, mcpManager.Tools()...)...),
-		Model:      providerModel,
-		ModelLabel: providerID + "/" + model.ID,
-		Thinking:   thinking,
-		System:     sections.System(),
+		Provider:       adapter,
+		Tools:          tool.NewRegistry(registryTools...),
+		ExtensionHooks: extensionHooks(extHost),
+		Warn:           warn,
+		Model:          providerModel,
+		ModelLabel:     providerID + "/" + model.ID,
+		Thinking:       thinking,
+		System:         sections.System(),
 		Session: agent.SessionInfo{
 			Schema: headless.JSONSchema, ID: sessionID, Path: sessionPath, Version: 3, Resumed: resumed,
 		},
@@ -433,7 +477,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		Compaction:        compactionConfig(settings, providerID, model.ID, model.ContextWindow),
 		ArchiveDir:        outputsDir,
 		Cwd:               cwd,
-		Cleanup:           []func() error{mcpManager.Close},
+		Cleanup:           append([]func() error{mcpManager.Close}, cleanup...),
 		MaxTurns:          intOrZero(ezpiConfig.MaxTurns),
 		MaxCostUSD:        ezpiConfig.MaxCostUSD,
 		Cost:              providerModel.Cost,

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cnjam/ezpi/internal/config"
+	"github.com/cnjam/ezpi/internal/ext"
 	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/version"
 )
@@ -78,7 +79,7 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 	}
 	if settingsErr == nil && settings != nil {
 		if unknown := nonBashTools(settings.DefaultTools); len(unknown) > 0 {
-			rep.line("defaultTools", "only bash and MCP tools are available: "+strings.Join(unknown, ", "), "warn")
+			rep.line("defaultTools", "only bash, extension, and MCP tools are available: "+strings.Join(unknown, ", "), "warn")
 		}
 	}
 	if !fileExists(settingsPath) {
@@ -187,6 +188,8 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 				rep.line("resources", warning, "warn")
 			}
 		}
+		rep.line("extensions", extensionsReport(agentDir), extensionsLevel(agentDir))
+
 		mcp, mcpErr := config.LoadMCP(filepath.Join(agentDir, "mcp.json"))
 		switch {
 		case mcpErr != nil:
@@ -206,11 +209,11 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 		compat := pi.ProbeCompat(agentDir, settings.Packages)
 		if !compat.Empty() {
 			if len(compat.Packages) > 0 {
-				rep.line("[Compat]", fmt.Sprintf("packages: %d not loaded (ezpi does not run TypeScript extensions): %s",
+				rep.line("[Compat]", fmt.Sprintf("packages: %d not loaded (pi TypeScript extensions are not supported; ask_user_question is built in): %s",
 					len(compat.Packages), strings.Join(compat.Packages, ", ")), "warn")
 			}
 			if len(compat.Extensions) > 0 {
-				rep.line("[Compat]", fmt.Sprintf("extensions: %d entries not loaded (ezpi does not run TypeScript extensions): %s",
+				rep.line("[Compat]", fmt.Sprintf("extensions: %d entries not loaded (only .js extension files are loaded): %s",
 					len(compat.Extensions), strings.Join(compat.Extensions, ", ")), "warn")
 			}
 		}
@@ -357,4 +360,55 @@ func nonBashTools(tools []string) []string {
 		out = append(out, name)
 	}
 	return out
+}
+
+// extensionsReport describes the JavaScript extension host: whether it is
+// enabled, how many user extensions live under <agent-dir>/extensions, and
+// which ones failed to load. The report loads the host for real so a broken
+// user extension shows up here instead of at session start (README.md §6.5).
+func extensionsReport(agentDir string) string {
+	cfg, err := config.LoadEzpi(filepath.Join(agentDir, "ezpi.json"))
+	if err != nil {
+		return err.Error()
+	}
+	disabled := len(cfg.Extensions.Disabled)
+	if !cfg.Extensions.Enabled {
+		return fmt.Sprintf("disabled (ezpi.json extensions.enabled=false, %d listed as disabled)", disabled)
+	}
+	userFiles, _ := filepath.Glob(filepath.Join(agentDir, "extensions", "*.js"))
+	parts := []string{fmt.Sprintf("enabled, %d user file(s), timeout %ds", len(userFiles), cfg.Extensions.TimeoutS)}
+	if disabled > 0 {
+		parts = append(parts, fmt.Sprintf("%d disabled", disabled))
+	}
+	host, err := ext.New(ext.Options{
+		AgentDir:     agentDir,
+		Mode:         "doctor",
+		ExtensionDir: filepath.Join(agentDir, "extensions"),
+		Disabled:     cfg.Extensions.Disabled,
+		Config:       cfg.Extensions.Config,
+	})
+	if err != nil {
+		parts = append(parts, "failed to start: "+err.Error())
+		return strings.Join(parts, ", ")
+	}
+	defer host.Close()
+	tools := host.ToolNames()
+	if len(tools) == 0 {
+		parts = append(parts, "no tools")
+	} else {
+		parts = append(parts, fmt.Sprintf("%d tool(s): %s", len(tools), strings.Join(tools, ", ")))
+	}
+	if warnings := host.Warnings(); len(warnings) > 0 {
+		parts = append(parts, strings.Join(warnings, "; "))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// extensionsLevel reports whether the extensions line is a warning.
+func extensionsLevel(agentDir string) string {
+	cfg, err := config.LoadEzpi(filepath.Join(agentDir, "ezpi.json"))
+	if err != nil || !cfg.Extensions.Enabled {
+		return "warn"
+	}
+	return "ok"
 }

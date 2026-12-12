@@ -22,6 +22,11 @@ type ToolCall struct {
 	Detached bool
 	LogPath  string
 	Duration time.Duration
+	// DisplayTitle and DisplayLines are the interface receipt an extension tool
+	// reported through renderCall/renderResult. They are already styled for the
+	// theme and replace the default header and output (Standards.md §9.1).
+	DisplayTitle string
+	DisplayLines []string
 }
 
 // Tool renders a tool call as a railed block: bash keeps the `$ command`
@@ -33,6 +38,10 @@ type ToolCall struct {
 func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand string) string {
 	headWidth := max(width-2, 12)
 	bodyWidth := max(width-4, 8)
+
+	if call.DisplayTitle != "" || len(call.DisplayLines) > 0 {
+		return toolDisplay(theme, call, headWidth, bodyWidth, expanded, keyExpand)
+	}
 
 	head, headRole := toolHead(call)
 	var out strings.Builder
@@ -99,6 +108,75 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 				continue
 			}
 			out.WriteString("\n" + rail(theme, fg(theme, role, line)))
+		}
+	}
+	return out.String()
+}
+
+// toolDisplay draws a tool block whose text the tool itself rendered. The
+// title heads the block; the lines are the body, folded to their tail like any
+// other block (Standards.md §9.1).
+func toolDisplay(theme Colors, call ToolCall, headWidth, bodyWidth int, expanded bool, keyExpand string) string {
+	var out strings.Builder
+	if call.DisplayTitle != "" {
+		// The title is already styled by the extension, so it is not wrapped in
+		// another theme color.
+		if expanded {
+			for i, line := range wrapText(call.DisplayTitle, headWidth) {
+				if i > 0 {
+					line = blockIndent + line
+				}
+				out.WriteString(rail(theme, line))
+				if i < len(wrapText(call.DisplayTitle, headWidth))-1 {
+					out.WriteString("\n")
+				}
+			}
+		} else {
+			out.WriteString(rail(theme, truncateWidth(call.DisplayTitle, headWidth)))
+		}
+	}
+	lines := call.DisplayLines
+	limit := len(lines)
+	if !expanded {
+		limit = 3
+		if call.IsError || call.ExitCode != 0 {
+			limit = 12
+		}
+	}
+	hidden := len(lines) - limit
+	start := 0
+	if hidden > 0 {
+		hint := fmt.Sprintf(".. (%d earlier lines", hidden)
+		if keyExpand != "" {
+			hint += ", " + keyExpand + " to expand"
+		}
+		hint += ")"
+		if out.Len() > 0 {
+			out.WriteString("\n")
+		}
+		out.WriteString(rail(theme, blockIndent+fg(theme, "dim", hint)))
+		start = hidden
+	}
+	for _, line := range lines[start:] {
+		if out.Len() > 0 {
+			out.WriteString("\n")
+		}
+		out.WriteString(rail(theme, blockIndent+truncateWidth(line, bodyWidth)))
+	}
+
+	status := toolStatus(call)
+	if status != "" {
+		role := "dim"
+		if call.IsError || call.ExitCode != 0 {
+			role = "error"
+		}
+		for i, line := range wrapText(status, headWidth) {
+			out.WriteString("\n")
+			if i == 0 {
+				out.WriteString(railEnd(theme, fg(theme, role, line)))
+				continue
+			}
+			out.WriteString(rail(theme, fg(theme, role, line)))
 		}
 	}
 	return out.String()

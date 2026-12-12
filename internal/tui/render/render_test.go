@@ -328,3 +328,63 @@ func TestToolMCPEmptyArgs(t *testing.T) {
 		t.Errorf("empty arguments should leave just the name: %q", first)
 	}
 }
+
+func TestToolDisplayBlock(t *testing.T) {
+	call := ToolCall{
+		Name:         "ask_user_question",
+		DisplayTitle: "Ask · Library · Approach",
+		DisplayLines: []string{"✓ Beta", "Which library?", "✎ note"},
+		Duration:     1500 * time.Millisecond,
+	}
+	view := Tool(nil, call, 60, false, "ctrl+o")
+	plain := ansi.Strip(view)
+	for _, want := range []string{"Ask · Library · Approach", "✓ Beta", "Which library?", "✎ note", "└ 1.5s"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("display block missing %q: %q", want, plain)
+		}
+	}
+	if strings.Contains(plain, "⚙") {
+		t.Errorf("display block must not draw the default header: %q", plain)
+	}
+	for _, line := range strings.Split(plain, "\n") {
+		if !strings.HasPrefix(line, "│ ") && !strings.HasPrefix(line, "└ ") {
+			t.Errorf("every display line must sit on the rail: %q", line)
+		}
+	}
+}
+
+func TestToolDisplayFoldsTail(t *testing.T) {
+	lines := make([]string, 0, 10)
+	for i := 0; i < 10; i++ {
+		lines = append(lines, "line "+itoa(i))
+	}
+	call := ToolCall{Name: "anything", DisplayTitle: "Title", DisplayLines: lines}
+	collapsed := ansi.Strip(Tool(nil, call, 60, false, "ctrl+o"))
+	if !strings.Contains(collapsed, "7 earlier lines") {
+		t.Errorf("collapsed = %q", collapsed)
+	}
+	if !strings.Contains(collapsed, "line 9") || strings.Contains(collapsed, "line 0") {
+		t.Errorf("collapsed must keep the tail: %q", collapsed)
+	}
+	expanded := ansi.Strip(Tool(nil, call, 60, true, "ctrl+o"))
+	for _, want := range lines {
+		if !strings.Contains(expanded, want) {
+			t.Errorf("expanded display missing %q: %q", want, expanded)
+		}
+	}
+	if strings.Contains(expanded, "earlier lines") {
+		t.Errorf("expanded display keeps the folding hint: %q", expanded)
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits []byte
+	for n > 0 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+		n /= 10
+	}
+	return string(digits)
+}

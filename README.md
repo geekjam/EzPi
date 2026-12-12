@@ -246,7 +246,13 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
   "meter": true,
   "pricing_per_token": null,
   "shell_environment_policy": { "ignore_default_excludes": false },
-  "hooks": { "pre_bash": [], "post_bash": [], "post_turn": [] }
+  "hooks": { "pre_bash": [], "post_bash": [], "post_turn": [] },
+  "extensions": {
+    "enabled": true,
+    "disabled": [],
+    "timeout_s": 5,
+    "config": { "ask-user-question": { "collapseKey": "ctrl+]" } }
+  }
 }
 ```
 
@@ -260,6 +266,10 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
 | `pricing_per_token` | `null` | 覆盖内置价格表（每 token 美元）：`input`/`output`/`cache_read`/`cache_write` |
 | `shell_environment_policy` | 继承全部 | `inherit`（`all`/`core`/`none`）、`exclude`、`include_only`、`set`、`ignore_default_excludes` |
 | `hooks` | 无 | v1 已解析但不执行（`pre_bash`/`post_bash`/`post_turn`/`on_session_start`） |
+| `extensions.enabled` | `true` | 是否加载 JavaScript 扩展（内置 `ask_user_question` + `<agent-dir>/extensions/*.js`）；只影响交互模式 |
+| `extensions.disabled` | `[]` | 跳过的扩展 id（文件名去掉 `.js`）；去重排序 |
+| `extensions.timeout_s` | `5` | 每次进入 JavaScript 的时间上限（加载、工具执行、组件渲染/按键） |
+| `extensions.config` | `{}` | 按扩展 id 分组的设置，扩展里通过 `pi.config` 读取 |
 
 ### 4.5 从 pi 迁移与兼容性
 
@@ -280,7 +290,8 @@ ezpi init --from DIR           # 或指定目录；--force 覆盖、--dry-run �
 | `SYSTEM.md` / `APPEND_SYSTEM.md` | 替换 / 追加内置系统提示词 |
 | `skills/` / `prompts/` / `themes/` | 读用户级与受信任项目的 `.ezpi/` 版本 |
 | `sessions/` | pi v3 JSONL，同格式可互相 resume（见 §5.6） |
-| `extensions/`、`packages`、`models-store.json` | 均不使用；前两者启动时在 `[Compat]` 区列出并警告；模型与价格只来自 `models.json` 与内置表 |
+| `extensions/*.js` | **加载**：纯 JS 扩展由内置 QuickJS 宿主执行（§7.2），失败只警告 |
+| `packages`、`models-store.json`、`extensions/` 下的 TS/目录 | 不使用；`packages` 与非 `.js` 条目启动时在 `[Compat]` 区列出并警告；模型与价格只来自 `models.json` 与内置表 |
 
 `init --from-pi` 复制 `settings.json`、`models.json`、`auth.json`、`mcp.json`、`trust.json`、`keybindings.json`、`ezpi.json`、`AGENTS.md`、`CLAUDE.md`、`SYSTEM.md`、`APPEND_SYSTEM.md` 与 `skills/`、`prompts/`、`themes/`；**不复制** `sessions/`、`extensions/`、`models-store.json` 与 `*.bak*`。已存在文件默认跳过，`--force` 覆盖前先写 `.bak-<时间戳>`。
 
@@ -349,7 +360,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 |---|---|
 | `/model [provider/model]` | 选择模型（写回 `settings.json` 的 `defaultProvider` / `defaultModel`） |
 | `/thinking [level]` | 设置思考等级（写回 `defaultThinkingLevel`） |
-| `/settings` | 常用设置（主题、thinking、压缩、状态行、meter） |
+| `/settings` | 常用设置（主题、thinking、压缩、状态行、meter、扩展开关） |
 | `/new` | 新会话 |
 | `/resume` | 恢复会话（列出 pi 的 sessions 目录） |
 | `/name [name]` | 会话命名（写 `session_info` 条目） |
@@ -469,7 +480,7 @@ cmd/ezpi
 
 ### 6.3 模型看到什么
 
-第一轮请求的 system 提示词与工具描述合计约 0.35K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 日期 / git root / agent 目录）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表（内置只有 `bash`；`mcp.json` 中启用的服务器注册为 `<server>_<tool>`）。
+第一轮请求的 system 提示词与工具描述合计约 0.35K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 日期 / git root / agent 目录）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表：内置 `bash`、启用的 JavaScript 扩展工具（名称 + 扩展自己声明的 `promptSnippet`，例如 `ask_user_question`），以及 `mcp.json` 中启用的服务器（注册为 `<server>_<tool>`）。注册顺序固定为 bash → 扩展 → MCP。
 
 `bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。
 
@@ -493,7 +504,7 @@ cmd/ezpi
 | 会话格式 | 自有 | pi v3 JSONL | **pi v3 JSONL**（可互相 resume） |
 | 界面 | TUI + Web + 桌面 | TUI + RPC + print/JSON | **TUI + print/JSON** |
 | 压缩默认 | 关闭 | 开启 | 未设置时**关闭** |
-| 扩展 | 无 | TypeScript 扩展/包 | **不执行**（v1 非目标，启动警告） |
+| 扩展 | 无 | TypeScript 扩展/包 | **纯 JS 扩展**（内置 QuickJS 宿主，`ask_user_question` 就是其中之一）；TypeScript/npm 包不执行 |
 
 已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 精简过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`，之后归模型管。
 
@@ -523,7 +534,88 @@ make lint                      # staticcheck（需自行安装）
 | 新增斜杠命令 | `internal/tui/commands.go` 的 `builtinCommands` 与 `executeCommand` |
 | 新增设置项 | `internal/config/settings.go` + TUI 设置面板（`internal/tui/picker/settings.go`） |
 | 新增主题 / 技能 / 模板 | 放进 `<agent-dir>` 下的 `themes/`、`skills/`、`prompts/`，格式见 Standards.md §4.5，无需改代码 |
+| 新增 JS 扩展（工具 / 对话框） | 写 `<agent-dir>/extensions/*.js`，见本节下文；内置的 `ask_user_question` 就是这样一个文件 |
 | 改 TUI 外观 | `internal/tui/render/`、`internal/tui/themes/` |
+
+#### 写一个 JS 扩展
+
+扩展是一个 ES module，默认导出 `function (pi)`；`ezpi` 在启动时把它交给内置的 QuickJS 宿主（`internal/ext`）执行。宿主只提供**通用**原语，不知道任何扩展的业务含义。
+
+```js
+// <agent-dir>/extensions/hello.js
+export const EZPI_EXT_API = 1;
+
+export default function (pi) {
+  pi.registerTool({
+    name: "hello",
+    description: "Say hello to someone.",
+    promptSnippet: "Say hello to someone by name", // 进入系统提示词的一行说明
+    parameters: {
+      type: "object",
+      properties: { name: { type: "string", description: "Who to greet" } },
+      required: ["name"],
+    },
+    async execute(args, ctx) {
+      return { text: `hello ${args.name}`, details: { greeted: args.name } };
+    },
+    // 可选：自定义转录区的呈现（返回 { title, lines }）
+    renderCall(args) {
+      return { title: "hello " + args.name, lines: [] };
+    },
+    renderResult(result) {
+      return { title: "✓ " + pi.ui.width(result.content[0].text) + " cells", lines: [result.content[0].text] };
+    },
+  });
+}
+```
+
+`execute` 返回 `{ text, details?, isError?, display? }`：`text` 是模型看到的结果，`details` 原样存进会话，`display` 是可选转录块。抛出或 reject 会变成错误结果交给模型。
+
+`pi` 门面（`internal/ext/builtin/runtime.js`）：
+
+| 成员 | 说明 |
+|---|---|
+| `pi.api` / `pi.id` / `pi.config` | 协议版本、扩展 id（文件名去 `.js`）、`ezpi.json` 的 `extensions.config[你]` |
+| `pi.context` | `{ cwd, agentDir, session, mode, hasUI }` |
+| `pi.registerTool(spec)` | 注册工具；`promptSnippet` 进系统提示词 |
+| `pi.on(event, handler)` | `session_start` / `turn_end` / `tool_call` / `tool_result`；返回 `{ block }` 或 `{ text, isError, display }` 即可干预 |
+| `pi.ui.custom(component)` | 挂载一个通用浮层组件并 `await` 它的结果 |
+| `pi.ui.select/input/confirm` | 基于 `custom` 的单选、输入、确认对话框 |
+| `pi.ui.size/text/width/truncate/pad/wrap` | 终端尺寸与文本工具（按显示宽度计算，中日韩字符占 2 列） |
+| `pi.ui.fg(role, text)` / `pi.ui.bold(text)` / `pi.ui.markdown(text, width)` | 主题角色着色、加粗、Markdown 渲染 |
+| `pi.keys(action)` | 读取 `keybindings.json` 里某个 action 的键位（如 `tui.select.up`） |
+| `pi.ui.notify(text)` / `pi.log/warn/error(text)` | 一行提示（显示为转录备注）/ 写 `<agent-dir>/extensions.log` |
+
+组件（`pi.ui.custom`）是纯函数式的：
+
+```js
+const result = await pi.ui.custom({
+  title: "Pick",            // 浮层标题
+  attention: true,          // 挂载时响一次终端铃
+  render(width, height) {   // 必须返回"行"数组，自己按宽高排版
+    return ["Pick one:", "❯ a", "  b", "Enter to select"];
+  },
+  onKey(key) {              // key 形如 "enter" / "esc" / "tab" / "ctrl+]" / "a"
+    if (key === "enter") return { status: "close", result: { picked: "a" } };
+    return "consume";       // "consume" 吃掉按键，"ignore" 交回宿主
+  },
+  onPaste(text) { return "consume"; },
+});
+// result 就是最后一次 close 时给出的对象
+```
+
+组件不是全屏浮层：它**停在消息区底部**，上方至少保留 3 行 transcript，中间是一条 `── 标题 ───` 分隔线。
+对话框开着时输出照样能看：`PgUp`/`PgDn`/`Ctrl+Home`/`Ctrl+End` 滚动、鼠标划选复制、点块折叠都仍然可用
+（这几个滚动键先由 ezpi 处理，不会转发给 `onKey`，所以对话框吞不掉你打开它的那段历史）；
+组件自己的块只占它 `render` 返回的行数，不会把整屏涂满。
+
+宿主保证：VM 只在**一个** goroutine 上执行，组件渲染与按键期间工具调用可以挂起；每次进入 JS 有 `extensions.timeout_s` 上限；内存上限 64MB；单个扩展加载失败只产生 warning，不影响其余扩展与会话。
+
+内置扩展 `internal/ext/builtin/ask-user-question.js` 是完整范例，它自己读两个设置
+（`ezpi.json` 的 `extensions.config["ask-user-question"]`）：`collapseKey`（默认 `ctrl+]`，设为 `"off"` 关闭折叠）
+与 `notesKey`（默认 `n`）。页签、单选/多选、`Type something.` 自定义输入、批注、折叠、并排预览、
+高度预算与滚动全部由它自己实现，Go 侧没有一行 ask 专用逻辑。用 `ezpi.json` 的
+`extensions.disabled: ["ask-user-question"]` 或在 `/settings` 里关掉 `Extensions` 即可停用。
 
 ### 7.3 约定
 

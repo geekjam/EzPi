@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"sort"
+	"strings"
 )
 
 // Defaults for ezpi.json (README.md §4.4).
 const (
 	DefaultBashTimeoutS       = 120
 	DefaultToolOutputMaxChars = 65536
+	DefaultExtensionsTimeoutS = 5
 )
 
 // EzpiConfig is ezpi's own optional configuration file <agent-dir>/ezpi.json.
@@ -27,6 +30,17 @@ type EzpiConfig struct {
 	PricingPerToken        *Pricing
 	ShellEnvironmentPolicy *ShellEnvPolicy
 	Hooks                  *Hooks
+	Extensions             Extensions
+}
+
+// Extensions configures the JavaScript extension host (README.md §4.4).
+type Extensions struct {
+	Enabled  bool
+	Disabled []string
+	TimeoutS int
+	// Config holds per-extension settings, keyed by extension id. Values are
+	// passed to the extension as pi.config.
+	Config map[string]map[string]any
 }
 
 // Pricing overrides the built-in price table, in USD per token.
@@ -163,4 +177,38 @@ func (c *EzpiConfig) decode() {
 			OnSessionStart: asStringSlice(m["on_session_start"]),
 		}
 	}
+
+	c.Extensions = Extensions{Enabled: true, TimeoutS: DefaultExtensionsTimeoutS, Config: map[string]map[string]any{}}
+	if m := asMap(c.raw["extensions"]); m != nil {
+		if v, ok := m["enabled"].(bool); ok {
+			c.Extensions.Enabled = v
+		}
+		c.Extensions.Disabled = normalizeIDs(asStringSlice(m["disabled"]))
+		if v := asInt(m["timeout_s"]); v > 0 {
+			c.Extensions.TimeoutS = v
+		}
+		c.Extensions.Config = map[string]map[string]any{}
+		for id, value := range asMap(m["config"]) {
+			if section := asMap(value); section != nil {
+				c.Extensions.Config[id] = section
+			}
+		}
+	}
+}
+
+// normalizeIDs sorts extension ids and removes duplicates and empties, so the
+// host sees a stable disabled set.
+func normalizeIDs(ids []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }

@@ -205,3 +205,45 @@ func TestSkillListFormatting(t *testing.T) {
 		t.Errorf("description should end with an ellipsis: %q", description)
 	}
 }
+
+func TestBuildToolsNoteWithExtensions(t *testing.T) {
+	sections, err := Build(Options{
+		AgentDir: t.TempDir(), Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		GOOS: "linux", Now: time.Unix(0, 0),
+		Extensions: []ToolLine{
+			{Name: "ask_user_question", Snippet: "Ask the user 1-4 structured questions"},
+			{Name: "quiet_tool", Snippet: ""},
+		},
+		MCP: []MCPServerInfo{{Name: "zword", Prefix: "zword", Tools: 2}},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, want := range []string{
+		"You have bash, these tools, and MCP tools from the following servers:",
+		"- ask_user_question: Ask the user 1-4 structured questions",
+		"- quiet_tool: extension tool",
+		"- zword: zword_* (2 tools)",
+	} {
+		if !strings.Contains(sections.Preamble, want) {
+			t.Errorf("preamble missing %q:\n%s", want, sections.Preamble)
+		}
+	}
+}
+
+func TestBuildToolsNoteExtensionsOnly(t *testing.T) {
+	sections, err := Build(Options{
+		AgentDir: t.TempDir(), Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		GOOS: "linux", Now: time.Unix(0, 0),
+		Extensions: []ToolLine{{Name: "ask_user_question", Snippet: "Ask the user"}},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !strings.Contains(sections.Preamble, "You have bash and these tools:") {
+		t.Errorf("preamble = %q", sections.Preamble)
+	}
+	if !strings.Contains(sections.Preamble, "- ask_user_question: Ask the user") {
+		t.Errorf("preamble = %q", sections.Preamble)
+	}
+}

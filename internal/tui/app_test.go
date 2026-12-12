@@ -12,6 +12,7 @@ import (
 
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/tool"
 	"github.com/cnjam/ezpi/internal/tui/render"
 )
 
@@ -745,5 +746,47 @@ func TestToolCountsForSummary(t *testing.T) {
 	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: &agent.ToolEvent{Name: "fake_fail"}})
 	if app.bashCalls != 1 || app.toolCalls != 2 {
 		t.Errorf("counts = %d bash, %d tools; want 1, 2", app.bashCalls, app.toolCalls)
+	}
+}
+
+func TestToolCallFromEventCarriesDisplay(t *testing.T) {
+	call := toolCallFromEvent(&agent.ToolEvent{
+		Name:    "ask_user_question",
+		Args:    map[string]any{"questions": []any{}},
+		Display: &tool.Display{Title: "Ask · Library", Lines: []string{"✓ Beta"}},
+	})
+	if call.DisplayTitle != "Ask · Library" {
+		t.Fatalf("title = %q", call.DisplayTitle)
+	}
+	if len(call.DisplayLines) != 1 || call.DisplayLines[0] != "✓ Beta" {
+		t.Fatalf("lines = %v", call.DisplayLines)
+	}
+	// Without a display the default header data stays in place.
+	plain := toolCallFromEvent(&agent.ToolEvent{Name: "mcp_tool", Args: map[string]any{"a": 1}})
+	if plain.DisplayTitle != "" || plain.Args != `{"a":1}` {
+		t.Fatalf("plain = %+v", plain)
+	}
+}
+
+func TestApplyToolEventUsesDisplay(t *testing.T) {
+	app := newTestApp()
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: &agent.ToolEvent{
+		Name:    "ask_user_question",
+		Args:    map[string]any{"questions": []any{}},
+		Display: &tool.Display{Title: "Ask", Lines: []string{"pending"}},
+	}})
+	app.applyEvent(agent.Event{Type: agent.EventToolEnd, Tool: &agent.ToolEvent{
+		Name:    "ask_user_question",
+		Args:    map[string]any{"questions": []any{}},
+		Result:  "User has answered your questions: ...",
+		Display: &tool.Display{Title: "✓ Beta", Lines: []string{"Which library?"}},
+	}})
+	index := app.lastToolIndex()
+	if index < 0 {
+		t.Fatal("no tool entry")
+	}
+	entry := app.transcript.Entry(index)
+	if entry.Tool.DisplayTitle != "✓ Beta" || len(entry.Tool.DisplayLines) != 1 {
+		t.Fatalf("tool entry = %+v", entry.Tool)
 	}
 }

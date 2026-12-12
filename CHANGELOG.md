@@ -5,11 +5,43 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 内置 JavaScript 扩展宿主（`internal/ext`，纯 Go 的 QuickJS）：`<agent-dir>/extensions/*.js`
+  用 `export default function (pi)` 注册工具、监听事件、挂载通用浮层组件；单 goroutine actor、
+  每次进入 5s 超时、64MB 内存上限，单个扩展失败只警告。
+- 内置 `ask_user_question`（纯 JS）：1–4 个问题、2–4 个选项、单选/多选、自动追加的
+  `Type something.`、`Next`、Submit 复核、批注与全局批注、`Ctrl+]` 折叠、并排/堆叠预览、
+  高度预算与滚动、终端铃；文案与错误码与 pi 版逐字一致。
+- `ezpi.json` 新增 `extensions{enabled, disabled, timeout_s, config}`；`/settings` 新增
+  `Extensions` 开关；`ezpi doctor` 新增 `extensions` 报告行。
+- TUI 通用能力：`pi.ui.custom` 组件（底部停靠、最高优先级、屏蔽输入、按键/粘贴转发）
+  与工具 display 块（`tool.Result.Display`，不再按工具名分支）。
+
 ### 变更
 
 - TUI 工作行的耗时改为当前活动的已用时间：思考、正文、命令执行、重试、压缩各自计时，
   活动切换或新的工具调用开始即归零；整轮总耗时仍由轮末 `Worked for` 行显示。
   阶段起点取 agent 事件的时间戳（`Event.At`），与工具块耗时同源；`--json` 事件流不变。
+- 系统提示词的工具清单改为通用列表：bash、启用的扩展工具（按扩展声明的 `promptSnippet`）、
+  MCP 服务器；注册顺序固定为 bash → 扩展 → MCP。
+- `[Compat]` 只对 pi 的 TypeScript 扩展与 `packages` 报警；`extensions/*.js` 现在会被加载。
+- `pi.ui.custom` 组件不再占满消息区：它停在底部、上方至少留 3 行 transcript，中间用
+  `── 标题 ───` 分隔。对话框开着时输出仍可滚动（`PgUp`/`PgDn`/`Ctrl+Home`/`Ctrl+End` 先由 App 处理，
+  不转发给 `onKey`）、可划选复制、可点块折叠，组件块自身行不参与选区。
+
+### 修复
+
+- `pi.ui.custom` 组件浮层按键后不重绘，对话框看起来「按什么都没反应」（状态机其实在推进，只有画面
+  冻结）；`onKey`/`onPaste` 现在都会触发一次重绘。新增真程序回归
+  `test/e2e_extension_ui_test.go`：真实 bubbletea 程序 + 真实扩展宿主驱动 `ask_user_question`，
+  断言按键后画面上能看到选中项移动。
+
+### 文档
+
+- README §4.4/§4.5/§5.3/§6.3/§6.5/§7.2 补上扩展宿主与「怎么写一个 JS 扩展」；
+  FileTree 增加 `internal/ext/` 子树；Standards §1.1/§6.1/§9.1/§9.3/§16 登记依赖、
+  扩展工具规则、通用浮层与 display 块、回归清单。
 
 ## [0.2.0] - 2026-12-12
 

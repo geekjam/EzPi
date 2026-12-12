@@ -27,7 +27,9 @@ func ProbeCompat(agentDir string, packages []string) Compat {
 	if err == nil {
 		for _, entry := range entries {
 			name := entry.Name()
-			if strings.HasPrefix(name, ".") {
+			if strings.HasPrefix(name, ".") || (strings.HasSuffix(name, ".js") && !entry.IsDir()) {
+				// .js files are loaded by the quickjs extension host, so they
+				// are not a pi compatibility problem (README.md §7.2).
 				continue
 			}
 			compat.Extensions = append(compat.Extensions, name)

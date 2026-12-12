@@ -57,6 +57,12 @@ type Options struct {
 	Retry   RetryPolicy
 	Queue   *Queue
 	OnEvent func(Event)
+	// ExtensionHooks observes and adjusts the run (README.md §7.2). A hook
+	// error is reported through Warn and never stops the turn.
+	ExtensionHooks ExtensionHooks
+	// Warn receives non-fatal problems (failed extension hooks, rejected
+	// context edits reported outside events). A nil Warn drops them.
+	Warn func(message string)
 	// Now is injectable for deterministic tests; defaults to time.Now.
 	Now func() time.Time
 }
@@ -193,6 +199,12 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 	if err := a.initContext(); err != nil {
 		return a.finish("error", "", err)
 	}
+	a.runHook(ctx, "session_start", func() error {
+		if a.options.ExtensionHooks == nil {
+			return nil
+		}
+		return a.options.ExtensionHooks.SessionStart(ctx)
+	})
 	if prompt != "" {
 		message := pi.NewUserMessage(prompt)
 		message.Timestamp = a.now().UnixMilli()
@@ -268,6 +280,7 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			if err := a.appendMeterLine(a.turn, assistant.Usage, duration); err != nil {
 				return a.finish("error", summary, err)
 			}
+			a.endTurn(ctx)
 			return a.finish("ok", summary, nil)
 		}
 		// A truncated response (StopReason length) may carry tool calls whose
@@ -291,6 +304,28 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 		if err := a.appendMeterLine(a.turn, assistant.Usage, duration); err != nil {
 			return a.finish("error", summary, err)
 		}
+		a.endTurn(ctx)
+	}
+}
+
+// endTurn runs the turn_end hook after the meter line of a completed turn.
+func (a *Agent) endTurn(ctx context.Context) {
+	a.runHook(ctx, "turn_end", func() error {
+		if a.options.ExtensionHooks == nil {
+			return nil
+		}
+		return a.options.ExtensionHooks.TurnEnd(ctx, a.turn)
+	})
+}
+
+// runHook runs one extension hook and reports its failure as a warning. Hooks
+// never abort a turn and never run on a canceled context.
+func (a *Agent) runHook(ctx context.Context, name string, fn func() error) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := fn(); err != nil && a.options.Warn != nil {
+		a.options.Warn("extension " + name + ": " + err.Error())
 	}
 }
 

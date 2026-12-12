@@ -25,6 +25,7 @@
 | `charm.land/glamour/v2` `v2.1.0` | Markdown 渲染（自带 goldmark/chroma/bluemonday） | MIT |
 | `github.com/mattn/go-runewidth` `v0.0.31`（`rivo/uniseg` 为其上游） | 东亚宽字符宽度 | MIT |
 | `golang.org/x/term` `v0.44.0` | `ezpi auth set` 的终端隐藏输入（间接依赖 `golang.org/x/sys`） | BSD-3-Clause |
+| `modernc.org/quickjs` `v0.28.0` | 内嵌 QuickJS：执行纯 JS 扩展（无 cgo，附 `libquickjs`/`libc`/`mathutil`/`memory` 等纯 Go 间接依赖） | BSD-3-Clause |
 
 `charm.land/*` 是 Charmbracelet v2 的正式模块路径（`github.com/charmbracelet/*/v2` 已归档）；
 v2 的 `go` 指令下限是 1.26，因此 `go.mod` 与 CI 同步升到 1.26。
@@ -32,6 +33,8 @@ v2 的 `go` 指令下限是 1.26，因此 `go.mod` 与 CI 同步升到 1.26。
 > CI 尚未落地：仓库里没有 `.github/workflows/`，上述“CI 强制”项目前靠本地 `make fmt / vet / race / lint` 与发布前手工跑。
 
 不引入：cobra/viper（用标准库 `flag` + 手写路由）、testify（用标准库 + golden 文件）、任何 SDK（HTTP/SSE 用标准库）。
+
+`modernc.org/quickjs` 的理由：README §7.2 要把 `ask_user_question` 这类交互式工具做成**纯 JS 扩展**，Go 只提供通用原语。它是 QuickJS 的纯 Go 翻译（`modernc.org/libc` 系），**不需要 cgo**，因此六平台交叉编译与 `CGO_ENABLED=0` 都成立；备选 `rogchap/v8go` 需要 cgo 与平台二进制，`goja` 纯 Go 但生态与 ESM 支持弱。已知约束：VM 绑定**不能从两个 goroutine 同时进入**，所以 `internal/ext` 用单 goroutine actor（§6.1）。
 
 ### 1.2 语言约定
 
@@ -249,7 +252,7 @@ type Stream interface {
 
 ## 6. 工具层（`internal/tool`）
 
-内置工具只有 `bash`；此外 agent 启动时会把 `mcp.json` 中启用服务器的工具注册进工具表（见下）。`defaultTools` 出现未提供的名字时警告一次。
+内置工具只有 `bash`；交互模式下还会注册内置与用户 JavaScript 扩展的工具（见 §6.1），以及 `mcp.json` 中启用服务器的工具（见下）。`defaultTools` 出现未提供的名字时警告一次。
 
 | 规则 | 规定 |
 |---|---|
@@ -264,6 +267,25 @@ type Stream interface {
 | 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
 | 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
 | hooks | v1 只解析 `ezpi.json` 的 `hooks` 字段，不执行；后续版本再接入 `pre_bash`/`post_bash`/`post_turn`/`on_session_start` |
+
+### 6.1 扩展工具（`internal/ext`）
+
+内置的 `ask_user_question` 与用户放在 `<agent-dir>/extensions/*.js` 的扩展都由 `internal/ext` 加载。Go 侧只提供通用原语，**不含任何某个工具的业务逻辑**：
+
+| 规则 | 规定 |
+|---|---|
+| 执行模型 | 一个 `Host` 独占一个 QuickJS VM 与一个 goroutine；进入 JS（加载、工具执行、组件渲染/按键、事件分发）都是投递到该 goroutine 的命令。QuickJS 绑定跨 goroutine 进入会 panic，因此这条是硬约束 |
+| 超时 | 每次进入 JS 受 `ezpi.json` 的 `extensions.timeout_s`（默认 5s）约束；超时向 VM 发中断，宿主保持可用 |
+| 内存 | 每 VM `SetMemoryLimit(64MB)` |
+| 加载 | 内建模块解析为 `ezpi:ext/builtin/*`（`go:embed`），用户模块为 `ezpi:ext/<id>`；按文件名排序，先内建后用户；单个扩展报错只记 warning，其余继续加载 |
+| 注册 | `pi.registerTool` 产出 `ext.Tool`（实现 `tool.Tool`，另有 `Snippet()` 与 `DescribeCall`）；工具顺序 = bash → 扩展 → MCP |
+| 结果 | JS 的 `execute` 返回 `{text, details?, isError?, display?}`；抛出/reject 变成模型可见的错误结果，宿主级故障才返回 Go error |
+| 转录 | `renderCall`/`renderResult` 返回 `{title, lines}`，写进 `tool.Result.Display`，TUI 画成通用 display 块（§9.1）；扩展不做呈现时退回默认头部 |
+| 事件 | `session_start` / `turn_end` / `tool_call` / `tool_result`；`tool_call` 返回 `{block, reason}` 阻止调用，`tool_result` 可改写 `text`/`isError`/`display`；钩子报错只警告，绝不中断回合 |
+| 组件 | `pi.ui.custom(component)` 挂载通用浮层：`render(width, height)` 返回行数组，`onKey`/`onPaste` 返回 `"consume"`/`"ignore"` 或 `{status: "close", result}`；宿主在 VM 之外等待 promise，所以组件期间工具调用可以挂起而不是阻塞 |
+| 接口层 | `internal/ext` 不 import `internal/tui`/`internal/cli`；主题、键位、markdown、终端尺寸、组件呈现都由 `cli` 以函数值注入（`ext.Options`） |
+| 关闭 | `Host.Close()` 幂等；`agent.Options.Cleanup` 里关闭；运行中关闭会让挂起的 promise 全部 reject |
+| 无头 | `-p`/`--json` 不加载扩展（没有界面，也没有可交互的组件） |
 
 MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.ezpi/mcp.json` 不读取（README §5.8）。
 
@@ -344,10 +366,12 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 资源清单每节横向排列：`[Name]` 标签行 + 2 空格缩进的 `, ` 分隔值行；超宽时按宽度折行，续行保持 2 空格悬挂缩进（`transcript.wrapHeader`）。
 - 块辨识不靠底色：tool 与 thinking 用 `│ ` 导轨、收口 `└ `、正文缩进 2；thinking 头 `◇ Thinking`，note 前缀 `· `，rail 统一 `borderMuted`；bash tool 头用 `$ ` + `toolTitle`（主题取 `border` 蓝），MCP 工具头用 `⚙ ` + 工具名 + 紧凑 JSON 参数 + `accent`（主题取紫）；折叠时按头宽截断 `…`，展开时按内宽折行、续行缩进 2；`dim` 必须比 `muted` 暗一档。
 - tool 收口：非零退出显示 `exit N`，没有退出码的工具失败显示 `error`（不能把 MCP 的 `isError` 写成 `exit 0`）。
+- 扩展工具的 display 块：`tool.Result.Display{Title, Lines}` 非空时整块由扩展提供，TUI 不再画默认的 `$`/`⚙` 头；`Title` 占首行（展开时按头宽折行），`Lines` 是正文（每条在 rail 内、按内宽截断），折叠时保留尾部 3 行（失败 12 行）并提示 `.. (N earlier lines, ctrl+o to expand)`。TUI 里**不允许出现按工具名分支的渲染**。
 - 块间距由 `transcript.go` 的 `gapMatrix` 决定：同类块（连续命令、流式追加）不空行，换类块前插 1 行；上一行已空则不重复插，末尾空行 trim。
 - 鼠标划选复制时，从行首开始的选区剥掉块装饰（`│ ` 及其后 2 空格缩进、`└ `、`· `、`◇ `）；行中开始的选区不变。
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
 - 工作行渲染在输入区上边框（分隔线）内，不再单独占一行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动；耗时是**当前活动**（思考/正文/命令/重试/压缩）的已用时间，活动短语变化或新的工具调用开始时归零（阶段起点取 `Event.At`，由 `Agent.emit` 用 agent 的时钟打点，与工具块的 `0.3s` 同源），按整秒刷新；整轮总耗时只在轮末 `Worked for` 行显示；脱钩时药丸占右端、隐藏耗时，窄终端放弃药丸并恢复耗时。
+- 组件浮层（`pi.ui.custom`）：**停在消息区底部**，上方保留至少 3 行 transcript（`dockedTranscriptRows`），中间用 `── <标题> ───` 标题线分隔；`a.componentBlockBudget()` 只约束「对话框最多能盖住多少输出」，组件返回几行就占几行。挂载期间隐藏编辑器、屏蔽斜杠菜单与普通输入，按键与粘贴转发给组件；`attention` 为真时挂载一次响铃；行数超出预算时保留尾部并追加 `↓ N more lines`；每行按宽度通用截断（宽字符按 2 列）；组件渲染出错时画 `component error: …` 而不是崩溃；本轮结束/取消时关闭浮层并恢复整块 transcript。
 - 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
 - `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
 
@@ -371,6 +395,9 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - action id 与 pi 的 `keybindings.json` 一致（`tui.input.submit`、`app.interrupt` 等），只实现本文件登记的子集。
 - 解析 `ctrl+shift+x`、`alt+enter` 等组合；Windows 上 `ctrl+z` 无默认绑定。
 - 同一个键被多个层绑定是正常的上下文分派：overlay（`tui.select.*`）> 会话滚动（`tui.altScreen.*`）> 应用（`app.*`）> 编辑器（`tui.editor.*`）。只有同一层内重复占用同一个键才记录警告。
+- 组件浮层是最高的 overlay，但**不是全屏**：挂载期间只有 transcript 的滚动类动作（`tui.altScreen.pageUp/pageDown/top/bottom`）先由 App 处理，其余按键归一成 `Keystroke` 字符串直接交给组件的 `onKey`（`enter`/`esc`/`tab`/`shift+tab`/`up`/`down`/`left`/`right`/`space`/`ctrl+]`/单个字符…）；扩展通过 `pi.keys(action)` 读键位来自行展示提示，不在 Go 里枚举。
+- 组件盖住的只是「画面」，不是「输出」：上方 transcript 仍可滚动、可鼠标划选复制、可点块折叠；组件块的屏幕行不参与选区（`a.transcriptRow`）。对话框不能吞掉用户打开它的那段历史。
+- 组件是「状态在 JS、画面在 Go」的：每次 `onKey`/`onPaste` 返回后**必须重新调用 `Render`** 刷新浮层，否则状态推进而画面冻结（`TestComponentKeyUpdatesOverlay` 与 `test/e2e_extension_ui_test.go` 守着这条）；组件关闭时不再重绘。
 
 ### 9.4 编辑器
 
@@ -432,7 +459,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 
 ## 15. 提交、版本与发布
 
-- 提交信息：`<area>: <imperative summary>`，英文，<= 72 字符；`area` 取 `config`、`pi`、`provider`、`agent`、`context`、`tool`、`tui`、`headless`、`keymap`、`mcp`、`cli`、`docs`。
+- 提交信息：`<area>: <imperative summary>`，英文，<= 72 字符；`area` 取 `config`、`pi`、`provider`、`agent`、`context`、`tool`、`ext`、`tui`、`headless`、`keymap`、`mcp`、`cli`、`docs`。
 - 一个提交只做一件事；行为变化必须带测试。
 - 版本单一来源：`internal/version.Version`（ldflags 注入）；`CHANGELOG.md` 按 Keep a Changelog 记录。
 - 标签 `vX.Y.Z`；发布产物：linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64。
@@ -450,3 +477,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - [ ] 技能、模板、主题的发现路径与格式
 - [ ] 键位 action id 与默认绑定
 - [ ] `--json` 事件字段
+- [ ] `ezpi.json` 的 `extensions` 键（默认值、禁用列表、超时、per-extension config）
+- [ ] 扩展工具的注册顺序（bash → 扩展 → MCP）与 `promptSnippet` 在系统提示词里的行
+- [ ] 通用组件协议（`render`/`onKey`/`onPaste` 的返回值）与 `tool.Display` 的转录块形状
+- [ ] 内置 `ask_user_question` 的 schema、错误码、信封文案（与 pi 版逐字一致）

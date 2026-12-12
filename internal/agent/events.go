@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/tool"
 )
 
 // EventType identifies one agent event.
@@ -41,7 +42,9 @@ type SessionInfo struct {
 }
 
 // ToolEvent describes a tool call. Start events fill Name and Args; end events
-// fill Result, ExitCode, IsError, and Duration.
+// fill Result, ExitCode, IsError, and Duration. Display carries the block text a
+// tool rendered for the interface (extension tools only); it never reaches the
+// model or the --json stream.
 type ToolEvent struct {
 	Name     string
 	Args     map[string]any
@@ -51,6 +54,7 @@ type ToolEvent struct {
 	Detached bool
 	LogPath  string
 	Duration time.Duration
+	Display  *tool.Display
 }
 
 // RetryEvent reports one retry attempt.

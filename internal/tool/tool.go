@@ -18,6 +18,25 @@ type Result struct {
 	Detached bool
 	PID      int
 	LogPath  string
+	// Display is the interface receipt an extension tool reports for its block
+	// in the transcript. The model never sees it: it is not part of the tool
+	// result text, the --json schema, or the session file (Standards.md §9.1).
+	Display *Display
+}
+
+// Display is one tool block's interface text, supplied by an extension tool
+// through renderCall/renderResult. Title heads the block; Lines are the body,
+// already wrapped for the width the extension was given.
+type Display struct {
+	Title string
+	Lines []string
+}
+
+// Describer is implemented by tools that render their own transcript block.
+// The agent asks for the call snapshot before the tool runs and keeps the
+// result's Display afterwards, so the render path never waits on a tool.
+type Describer interface {
+	DescribeCall(ctx context.Context, args map[string]any) *Display
 }
 
 // Tool is one callable tool.

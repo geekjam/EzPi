@@ -105,6 +105,16 @@ ezpi/
 │   │       ├── proc_unix.go      # Setpgid/Setsid、进程组杀（!windows）
 │   │       ├── proc_windows.go   # 进程组、taskkill /T、DETACHED_PROCESS
 │   │       └── output.go         # 流式输出、上限截断、detached 日志
+│   ├── ext/                      # JavaScript 扩展宿主（内嵌 QuickJS，单 goroutine actor）
+│   │   ├── host.go               # VM 命令循环、模块加载（ezpi:ext/*）、扩展加载与隔离、超时/内存上限
+│   │   ├── bridge.go             # 注入 JS 的 __ezpi* 全局：registerTool、ui、log、keys、config、context
+│   │   ├── tool.go               # ext.Tool：把 JS 工具适配成 tool.Tool（含 renderCall/renderResult 快照）
+│   │   ├── hooks.go              # session_start / turn_end / tool_call / tool_result 四个扩展事件
+│   │   ├── component.go          # pi.ui.custom 的 promise 生命周期与组件键/粘贴回调
+│   │   ├── text.go               # JS 侧的显示宽度、截断、换行、补齐（CJK 安全）
+│   │   └── builtin/
+│   │       ├── runtime.js        # `pi` 门面（registerTool / ui / on / log / config / keys）
+│   │       └── ask-user-question.js  # 内置 ask_user_question：schema、信封、对话框组件全在 JS 里
 │   ├── prompt/
 │   │   ├── prompt.md             # 内置运行时描述（约 200 词，英文）
 │   │   ├── prompt.go             # 组装 system 消息（sections）
@@ -121,6 +131,8 @@ ezpi/
 │   │   ├── status.go             # 状态行（↑↓ R CH $ + 模型、瞬时提示）与 cwd 行
 │   │   ├── completion.go         # / 命令、@ 文件补全（遵守 .gitignore）
 │   │   ├── commands.go           # 内置斜杠命令与参数解析
+│   │   ├── component.go          # 通用组件浮层：挂载、渲染裁剪、按键/粘贴转发、关闭
+│   │   ├── component_layout.go   # 组件底部停靠：上方留 transcript、标题线、滚动/选区豁免
 │   │   ├── startup.go            # 启动头与 [Context]/[Skills]/[Prompts]/[Compat]
 │   │   ├── resources.go          # 可重载资源包（Meta/启动头/键位/主题）
 │   │   ├── render/
@@ -167,6 +179,8 @@ ezpi/
     ├── e2e_context_test.go
     ├── e2e_mcp_test.go
     ├── e2e_home_dir_test.go    # 默认 ~/.ezpi、会话/状态布局、init --from-pi
+    ├── e2e_extension_test.go   # JS 扩展端到端：ask_user_question 对话框、信封、--json、会话落盘
+    ├── e2e_extension_ui_test.go # 真实 bubbletea 程序 + 扩展宿主：按键后浮层必须重绘
     └── e2e_resources_test.go   # 信任开关、技能清单、模板展开、MCP 调用
 ```
 
@@ -180,6 +194,7 @@ cmd/ezpi
           │                      internal/meter, internal/prompt, internal/pi
           ├── internal/tui ────→ internal/agent（只消费事件）, internal/keymap, internal/pi
           ├── internal/headless→ internal/agent（只消费事件）
+          ├── internal/ext ───→ internal/tool（结构上满足 agent.ExtensionHooks，不 import agent/tui）
           └── internal/mcp ────→ internal/tool（Connect 适配工具；不 import cli/tui）
 ```
 
@@ -208,7 +223,9 @@ ezpi 的配置根是自己的 agent 目录（`EZPI_AGENT_DIR` / `PI_CODING_AGENT
 | `prompts/*.md` | ✅ | ❌ | 提示词模板 |
 | `themes/*.json` | ✅ | ❌ | 主题 |
 | `sessions/--<path>--/<时间戳>_<id>.jsonl` | ✅ | ✅ | pi v3 会话（格式对齐；尚未用真实 pi CLI 做自动化互操作验证） |
-| `extensions/`、`packages`（settings 中） | 探测 | ❌ | 仅警告 |
+| `extensions/*.js` | ✅ | ❌ | 纯 JS 扩展：启动时加载，工具与组件交给 `internal/ext` |
+| `extensions.log` | ❌ | ✅ | 扩展的 `pi.log/warn/error` 输出 |
+| `packages`（settings 中）、`extensions/` 下的 TS/目录 | 探测 | ❌ | 仅警告 |
 
 ### 3.2 ezpi 自己新增的文件（`ezpi.json` 与会话状态目录）
 
@@ -243,4 +260,4 @@ ezpi 的配置根是自己的 agent 目录（`EZPI_AGENT_DIR` / `PI_CODING_AGENT
 - 没有对 `~/.pi/agent` 的默认读写：配置只有一个家（`~/.ezpi`），pi 目录只在 `ezpi init --from-pi` 时作为复制源。
 - 没有 `<agent-dir>/ezpi/` 子目录：会话状态直接放在 `sessions/--<path>--/<session-id>/` 下。
 - 没有 `internal/web`、`internal/rpc`、`internal/desktop`：v1 非目标。
-- 没有 `internal/extension`：不执行 TypeScript。
+- 没有 `internal/extension`：v1 不执行 TypeScript/npm 包；纯 JS 扩展由 `internal/ext` 承载。

@@ -46,12 +46,13 @@ func runInteractive(ctx context.Context, g globalFlags, flags runFlags, streams 
 		askTrust = config.HasProjectResources(host.resources.ProjectRoot) && !host.resources.TrustKnown
 	}
 	opts := tui.Options{
-		Host:     host,
-		Meta:     resources.Meta,
-		Theme:    resources.Theme,
-		Keys:     resources.Keys,
-		Startup:  resources.Startup,
-		AskTrust: askTrust,
+		Host:       host,
+		Meta:       resources.Meta,
+		Theme:      resources.Theme,
+		Keys:       resources.Keys,
+		Startup:    resources.Startup,
+		AskTrust:   askTrust,
+		Components: host.components,
 	}
 	return tui.Run(ctx, opts)
 }
@@ -88,6 +89,13 @@ type tuiHost struct {
 	resources   *resourceSet
 	mcpServers  []tui.MCPServerInfo
 	mcpWarnings []string
+	extWarnings []string
+	// theme and keys are the theme and keymap the running interface uses; the
+	// extension host reads them through pi.ui (README.md §7.2).
+	theme *tui.Theme
+	keys  *keymap.Map
+	// components presents extension components as an overlay (pi.ui.custom).
+	components *tui.Components
 }
 
 func newTUIHost(ctx context.Context, g globalFlags, flags runFlags, streams Streams) (*tuiHost, error) {
@@ -107,6 +115,7 @@ func newTUIHost(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		agentDir:      agentDir,
 		cwd:           cwd,
 		themeOverride: flags.UseTheme,
+		components:    tui.NewComponents(),
 	}
 	if err := host.loadConfig(); err != nil {
 		return nil, err
@@ -114,7 +123,10 @@ func newTUIHost(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	if err := host.loadResources(); err != nil {
 		return nil, err
 	}
-	ag, warnings, err := buildAgent(ctx, g, flags, host.quiet)
+	// Theme and keys arrive with Resources(); extensions read them lazily, so
+	// the host starts with the plain-text fallback (no terminal queries here).
+	host.keys = keymap.New(keymap.Defaults(runtime.GOOS), nil)
+	ag, warnings, err := buildAgent(ctx, g, flags, host.quiet, host.extEnv())
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +252,7 @@ func (h *tuiHost) metaFor(ag *agent.Agent) tui.Meta {
 		HideThinking:      h.settings.HideThinkingBlock,
 		CopyOnSelect:      h.settings.FullscreenCopyOnSelect,
 		Meter:             h.ezpi.Meter,
+		Extensions:        h.ezpi.Extensions.Enabled,
 		CompactionEnabled: h.settings.Compaction.Enabled,
 		StatusLine:        true,
 	}
@@ -308,10 +321,11 @@ func (h *tuiHost) Reload(opts tui.ReloadOptions) (tui.Runner, []pi.Message, tui.
 			flags.ResumeSet = true
 		}
 	}
-	ag, warnings, err := buildAgent(h.ctx, h.g, flags, h.quiet)
+	ag, warnings, err := buildAgent(h.ctx, h.g, flags, h.quiet, h.extEnv())
 	if err != nil {
 		return nil, nil, tui.Meta{}, err
 	}
+	h.extWarnings = warnings
 	h.mcpWarnings = append(h.mcpWarnings, warnings...)
 	// Persist an explicit model/thinking choice so pi and ezpi agree.
 	if opts.Provider != "" || opts.Model != "" || opts.Thinking != "" {
@@ -353,6 +367,9 @@ func (h *tuiHost) SaveSetting(key, value string) error {
 		h.settings.Set("compaction.enabled", value == "on")
 	case "meter":
 		h.ezpi.Set("meter", value == "on")
+		return h.ezpi.Save()
+	case "extensions":
+		h.ezpi.Set("extensions.enabled", value == "on")
 		return h.ezpi.Save()
 	case "model":
 		providerID, modelID := splitModelValue(value)
@@ -634,6 +651,8 @@ func (h *tuiHost) Resources() (tui.Resources, error) {
 	} else {
 		keyWarnings = append(keyWarnings, keys.Warnings()...)
 	}
+	h.theme = theme
+	h.keys = keys
 	startup := h.startup()
 	startup.Warnings = append(startup.Warnings, h.resources.Warnings...)
 	startup.Warnings = append(startup.Warnings, themeWarnings...)
