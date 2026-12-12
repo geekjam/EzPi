@@ -124,11 +124,12 @@ func TestJumpPillLayout(t *testing.T) {
 func TestSeparatorEmbedsSpinner(t *testing.T) {
 	now := time.Unix(0, 0)
 	app := &App{
-		transcript: NewTranscript(nil),
-		spinner:    render.NewSpinner("Reading"),
-		running:    true,
-		now:        func() time.Time { return now },
-		runStart:   now.Add(-12 * time.Second),
+		transcript:    NewTranscript(nil),
+		spinner:       render.NewSpinner("Reading"),
+		running:       true,
+		now:           func() time.Time { return now },
+		runStart:      now.Add(-12 * time.Second),
+		activityStart: now.Add(-12 * time.Second),
 	}
 
 	line, _, _, shown := app.separatorLine(80, false)
@@ -169,6 +170,105 @@ func TestSeparatorEmbedsSpinner(t *testing.T) {
 	text = stripANSI(line)
 	if !strings.Contains(text, "(12s)") || strings.Contains(text, "Jump to latest") {
 		t.Errorf("narrow separator must fall back to the working line: %q", text)
+	}
+}
+
+// workingApp returns an App whose clock the test moves, with the working line
+// already active (Standards.md §9.1).
+func workingApp(now *time.Time) *App {
+	return &App{
+		transcript:    NewTranscript(nil),
+		spinner:       render.NewSpinner(agent.ActivityWorking),
+		running:       true,
+		now:           func() time.Time { return *now },
+		activityStart: *now,
+	}
+}
+
+func workingLine(t *testing.T, app *App) string {
+	t.Helper()
+	line, _, _, _ := app.separatorLine(80, false)
+	return stripANSI(line)
+}
+
+func TestWorkingLineElapsedResetsPerActivity(t *testing.T) {
+	now := time.Unix(0, 0)
+	app := workingApp(&now)
+
+	app.applyEvent(agent.Event{Type: agent.EventModelCall, Activity: agent.ActivityThinking, At: now})
+	now = now.Add(10 * time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(10s)") {
+		t.Fatalf("thinking phase = %q; want (10s)", line)
+	}
+
+	// Deltas inside a phase keep counting instead of restarting.
+	app.applyEvent(agent.Event{Type: agent.EventReasoning, Delta: "hm", Activity: agent.ActivityThinking, At: now})
+	now = now.Add(2 * time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(12s)") {
+		t.Fatalf("a reasoning delta must not restart the phase: %q", line)
+	}
+
+	// A new phrase restarts the timer.
+	app.applyEvent(agent.Event{Type: agent.EventText, Delta: "hi", Activity: agent.ActivityWriting, At: now})
+	now = now.Add(3 * time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(3s)") || strings.Contains(line, "(15s)") {
+		t.Fatalf("writing phase = %q; want (3s)", line)
+	}
+
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Activity: "Running go test ./...", At: now})
+	now = now.Add(2 * time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(2s)") {
+		t.Fatalf("tool phase = %q; want (2s)", line)
+	}
+
+	// The gap after a tool belongs to the next phase, which starts at zero.
+	app.applyEvent(agent.Event{Type: agent.EventToolEnd, Activity: agent.ActivityWorking, At: now})
+	if line := workingLine(t, app); strings.Contains(line, "(2s)") {
+		t.Fatalf("a finished tool must not keep its time: %q", line)
+	}
+	now = now.Add(4 * time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(4s)") {
+		t.Fatalf("working phase = %q; want (4s)", line)
+	}
+}
+
+func TestWorkingLineResetsOnRepeatedToolStart(t *testing.T) {
+	now := time.Unix(0, 0)
+	app := workingApp(&now)
+	tool := &agent.ToolEvent{Name: "bash", Args: map[string]any{"command": "ls"}}
+
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: tool, Activity: "Running ls", At: now})
+	now = now.Add(5 * time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(5s)") {
+		t.Fatalf("first run = %q; want (5s)", line)
+	}
+
+	// The same command again is a new execution although the phrase is equal.
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: tool, Activity: "Running ls", At: now})
+	now = now.Add(time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(1s)") {
+		t.Fatalf("second run = %q; want (1s)", line)
+	}
+}
+
+func TestWorkingLineKeepsTimerAcrossQueuedFollowUp(t *testing.T) {
+	now := time.Unix(0, 0)
+	app := workingApp(&now)
+	app.applyEvent(agent.Event{Type: agent.EventModelCall, Activity: agent.ActivityThinking, At: now})
+	now = now.Add(8 * time.Second)
+
+	message := pi.NewUserMessage("and another thing")
+	app.applyEvent(agent.Event{Type: agent.EventMessage, Message: &message, Queued: true})
+	now = now.Add(time.Second)
+	if line := workingLine(t, app); !strings.Contains(line, "(9s)") {
+		t.Fatalf("a queued follow-up must not restart the phase: %q", line)
+	}
+}
+
+func TestActivityElapsedWithoutStart(t *testing.T) {
+	app := &App{now: func() time.Time { return time.Unix(0, 0) }}
+	if got := app.activityElapsed(); got != 0 {
+		t.Errorf("activityElapsed() = %v; want 0", got)
 	}
 }
 

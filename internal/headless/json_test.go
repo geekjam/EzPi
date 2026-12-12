@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/provider"
@@ -236,5 +237,29 @@ func TestEventPayloadContextAndCompaction(t *testing.T) {
 	}})
 	if failedCompaction["type"] != "compaction_failed" || failedCompaction["error"] != "provider down" {
 		t.Errorf("compaction_failed = %#v", failedCompaction)
+	}
+}
+
+// TestEventPayloadOmitsTimestamp locks schema 1: the agent stamps every event
+// with Event.At for the TUI's working-line timer, but the JSON stream must not
+// grow a new key.
+func TestEventPayloadOmitsTimestamp(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	payloads := []map[string]any{
+		eventPayload(agent.Event{Type: agent.EventText, Delta: "hi", At: at}),
+		eventPayload(agent.Event{Type: agent.EventToolStart, At: at,
+			Tool: &agent.ToolEvent{Name: "bash", Args: map[string]any{"command": "ls"}}}),
+		eventPayload(agent.Event{Type: agent.EventToolEnd, At: at,
+			Tool: &agent.ToolEvent{Name: "bash", Result: "ok", Duration: time.Second}}),
+	}
+	for _, payload := range payloads {
+		if payload == nil {
+			t.Fatal("payload = nil")
+		}
+		for _, key := range []string{"at", "At", "time", "timestamp"} {
+			if _, ok := payload[key]; ok {
+				t.Errorf("payload %v grew key %q", payload["type"], key)
+			}
+		}
 	}
 }

@@ -347,7 +347,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 块间距由 `transcript.go` 的 `gapMatrix` 决定：同类块（连续命令、流式追加）不空行，换类块前插 1 行；上一行已空则不重复插，末尾空行 trim。
 - 鼠标划选复制时，从行首开始的选区剥掉块装饰（`│ ` 及其后 2 空格缩进、`└ `、`· `、`◇ `）；行中开始的选区不变。
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
-- 工作行渲染在输入区上边框（分隔线）内，不再单独占一行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动，耗时按整秒刷新；脱钩时药丸占右端、隐藏耗时，窄终端放弃药丸并恢复耗时。
+- 工作行渲染在输入区上边框（分隔线）内，不再单独占一行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动；耗时是**当前活动**（思考/正文/命令/重试/压缩）的已用时间，活动短语变化或新的工具调用开始时归零（阶段起点取 `Event.At`，由 `Agent.emit` 用 agent 的时钟打点，与工具块的 `0.3s` 同源），按整秒刷新；整轮总耗时只在轮末 `Worked for` 行显示；脱钩时药丸占右端、隐藏耗时，窄终端放弃药丸并恢复耗时。
 - 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
 - `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
 

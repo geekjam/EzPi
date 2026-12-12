@@ -393,3 +393,25 @@ func TestQueueFollowUp(t *testing.T) {
 		t.Errorf("message events = %d, want only the queued follow-up", injected)
 	}
 }
+
+func TestEmitStampsAt(t *testing.T) {
+	fixed := time.UnixMilli(1_700_000_000_000)
+	a, events, _ := newTestAgent(t, fake.New(fake.Step{Text: "hi"}), nil)
+
+	a.emit(Event{Type: EventModelCall, Turn: 1})
+	if len(*events) != 1 || !(*events)[0].At.Equal(fixed) {
+		t.Fatalf("first emit At = %+v; want %v", *events, fixed)
+	}
+
+	// A caller-supplied timestamp is preserved.
+	preset := fixed.Add(-time.Minute)
+	a.emit(Event{Type: EventModelCall, Turn: 2, At: preset})
+	if got := (*events)[1].At; !got.Equal(preset) {
+		t.Errorf("preset At = %v; want %v", got, preset)
+	}
+}
+
+func TestEmitWithoutHandler(t *testing.T) {
+	a, _, _ := newTestAgent(t, fake.New(fake.Step{Text: "hi"}), func(o *Options) { o.OnEvent = nil })
+	a.emit(Event{Type: EventModelCall}) // must not panic
+}

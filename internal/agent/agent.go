@@ -441,7 +441,14 @@ func (a *Agent) SetThinkingLevel(level provider.ThinkingLevel) error {
 	return a.session.SetThinkingLevel(string(level))
 }
 
+// emit stamps the event with the agent's clock and hands it to the handler.
+// The timestamp is filled here, at the single point every event passes
+// through, so consumers can measure phases on the same clock the agent uses
+// for tool durations (Event.At).
 func (a *Agent) emit(event Event) {
+	if event.At.IsZero() {
+		event.At = a.now()
+	}
 	if a.options.OnEvent != nil {
 		a.options.OnEvent(event)
 	}

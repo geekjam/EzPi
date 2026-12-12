@@ -101,6 +101,13 @@ type Event struct {
 	Session *SessionInfo
 	Turn    int
 	Delta   string
+	// At is when the run emitted the event; Agent.emit fills it from the
+	// agent's clock. The TUI restarts the working line's timer when the
+	// activity phrase changes and uses this timestamp as the phase start, so
+	// the displayed elapsed time matches the tool durations the agent
+	// recorded. It never reaches the --json stream: eventPayload builds each
+	// schema-1 object by hand (see internal/headless/json.go).
+	At time.Time
 	// Activity is a short phrase describing what the run is doing
 	// ("Thinking", "Running go test ./..."). The TUI shows it on the working
 	// line; an empty value means "keep the current phrase". Headless output

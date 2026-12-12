@@ -131,6 +131,7 @@ type App struct {
 	running bool
 
 	runStart      time.Time
+	activityStart time.Time
 	bashCalls     int
 	toolCalls     int
 	spinner       *render.Spinner
@@ -556,7 +557,9 @@ func (a *App) View() tea.View {
 // row; when the transcript is scrolled away from the tail the "jump to
 // latest" pill keeps the right edge and the elapsed time is dropped
 // (Standards.md §9.1). A terminal too narrow for both falls back to a
-// full-width working line without the pill.
+// full-width working line without the pill. The elapsed time measures the
+// current activity, not the whole run: activityElapsed resets on every phrase
+// change, so thinking and each command get their own count.
 func (a *App) separatorLine(width int, detached bool) (line string, x, w int, shown bool) {
 	if a.running {
 		if detached {
@@ -567,7 +570,7 @@ func (a *App) separatorLine(width int, detached bool) (line string, x, w int, sh
 				}
 			}
 		}
-		return a.spinner.Line(a.theme, width, a.now().Sub(a.runStart)), 0, 0, false
+		return a.spinner.Line(a.theme, width, a.activityElapsed()), 0, 0, false
 	}
 	if detached {
 		return a.jumpHint(width)
@@ -1159,6 +1162,7 @@ func (a *App) startRun(prompt string, addUser bool) tea.Cmd {
 	a.transcript.ScrollToBottom()
 	a.running = true
 	a.runStart = a.now()
+	a.activityStart = a.runStart
 	a.bashCalls = 0
 	a.toolCalls = 0
 	a.spinner.SetMessage(agent.ActivityWorking)
@@ -1216,9 +1220,34 @@ func (a *App) finishRun(err error) {
 	a.transcript.ScrollToBottom()
 }
 
+// setActivity swaps the working-line phrase and restarts the phase timer when
+// the phrase changes. EventToolStart always restarts it so two consecutive
+// runs of the same command are timed separately. Event.At is stamped by the
+// agent on the same clock it measures tool durations with, so the working line
+// and the tool block agree (Standards.md §9.1).
+func (a *App) setActivity(event agent.Event) {
+	if event.Type == agent.EventToolStart || event.Activity != a.spinner.Message() {
+		a.activityStart = event.At
+		if a.activityStart.IsZero() {
+			a.activityStart = a.currentTime()
+		}
+	}
+	a.spinner.SetMessage(event.Activity)
+}
+
+// activityElapsed reports how long the current activity has been running. A
+// zero start (tests building an App by hand) yields no suffix instead of a
+// huge duration.
+func (a *App) activityElapsed() time.Duration {
+	if a.activityStart.IsZero() {
+		return 0
+	}
+	return a.currentTime().Sub(a.activityStart)
+}
+
 func (a *App) applyEvent(event agent.Event) {
 	if event.Activity != "" {
-		a.spinner.SetMessage(event.Activity)
+		a.setActivity(event)
 	}
 	switch event.Type {
 	case agent.EventText:
