@@ -30,6 +30,7 @@ var builtinCommands = []CommandInfo{
 	{Name: "fork", Description: "fork the session from here", ArgsHint: ""},
 	{Name: "clone", Description: "copy the session", ArgsHint: ""},
 	{Name: "session", Description: "session information", ArgsHint: ""},
+	{Name: "tree", Description: "navigate the session tree", ArgsHint: ""},
 	{Name: "compact", Description: "curate older messages into a memory page", ArgsHint: "[instructions]"},
 	{Name: "memory", Description: "open the memory pages folder", ArgsHint: ""},
 	{Name: "copy", Description: "copy the last reply", ArgsHint: ""},
@@ -141,6 +142,8 @@ func (a *App) executeCommand(name, args string) tea.Cmd {
 	case "session":
 		a.note("session " + a.meta.SessionID + "\nmodel " + a.meta.Provider + "/" + a.meta.Model + " · thinking " + a.meta.Thinking + "\n" + a.meta.SessionPath)
 		return nil
+	case "tree":
+		return a.openTree()
 	case "compact":
 		if args != "" {
 			a.note("note: custom compaction instructions are not supported yet")

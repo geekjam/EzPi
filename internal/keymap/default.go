@@ -62,6 +62,18 @@ const (
 	ActionSessionRename  Action = "app.session.rename"
 	ActionSessionTree    Action = "app.session.tree"
 	ActionSessionFork    Action = "app.session.fork"
+
+	// Tree overlay actions. They never reach the global dispatcher: only the
+	// /tree overlay consumes them (Standards.md §9.3).
+	ActionTreeFoldOrUp           Action = "app.tree.foldOrUp"
+	ActionTreeUnfoldOrDown       Action = "app.tree.unfoldOrDown"
+	ActionTreeEditLabel          Action = "app.tree.editLabel"
+	ActionTreeFilterDefault      Action = "app.tree.filter.default"
+	ActionTreeFilterNoTools      Action = "app.tree.filter.noTools"
+	ActionTreeFilterUserOnly     Action = "app.tree.filter.userOnly"
+	ActionTreeFilterLabeledOnly  Action = "app.tree.filter.labeledOnly"
+	ActionTreeFilterAll          Action = "app.tree.filter.all"
+	ActionTreeFilterCycleForward Action = "app.tree.filter.cycleForward"
 )
 
 // groupOrder is the resolution priority for one keystroke: application
@@ -70,6 +82,9 @@ var groupOrder = []struct {
 	prefix   string
 	priority int
 }{
+	// Tree overlay keys outrank everything: ctrl+d/t/u/l/a/o are also editor,
+	// model, and app actions, and while the tree is open they mean filters.
+	{"app.tree.", -1},
 	{"app.", 0},
 	{"tui.select.", 1},
 	{"tui.altScreen.", 2},
@@ -155,6 +170,16 @@ func Defaults(goos string) []Binding {
 		{ActionToolsExpand, []string{"ctrl+o"}},
 		{ActionMessageCopy, []string{"ctrl+x"}},
 		{ActionMessageFollow, follow},
+
+		{ActionTreeFoldOrUp, []string{"ctrl+left", "alt+left"}},
+		{ActionTreeUnfoldOrDown, []string{"ctrl+right", "alt+right"}},
+		{ActionTreeEditLabel, []string{"shift+l"}},
+		{ActionTreeFilterDefault, []string{"ctrl+d"}},
+		{ActionTreeFilterNoTools, []string{"ctrl+t"}},
+		{ActionTreeFilterUserOnly, []string{"ctrl+u"}},
+		{ActionTreeFilterLabeledOnly, []string{"ctrl+l"}},
+		{ActionTreeFilterAll, []string{"ctrl+a"}},
+		{ActionTreeFilterCycleForward, []string{"ctrl+o"}},
 	}
 	if !windows {
 		bindings = append(bindings, Binding{ActionSuspend, []string{"ctrl+z"}})
@@ -183,6 +208,9 @@ var knownActions = func() map[Action]struct{} {
 		ActionThinkingCycle, ActionThinkingToggle, ActionToolsExpand,
 		ActionMessageCopy, ActionMessageFollow, ActionSessionNew, ActionSessionResume,
 		ActionSessionRename, ActionSessionTree, ActionSessionFork,
+		ActionTreeFoldOrUp, ActionTreeUnfoldOrDown, ActionTreeEditLabel,
+		ActionTreeFilterDefault, ActionTreeFilterNoTools, ActionTreeFilterUserOnly,
+		ActionTreeFilterLabeledOnly, ActionTreeFilterAll, ActionTreeFilterCycleForward,
 	}
 	set := make(map[Action]struct{}, len(actions))
 	for _, action := range actions {

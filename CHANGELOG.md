@@ -14,6 +14,13 @@
   `type`，`memory_curated` 带 `page`）；`config.MemoryDir`；`/memory` 命令打开记忆页目录。
 - `context` 包新增 `Store`、`memory.go`（`Slugify`、`resolveTopic`、`writePage`、
   `appendIndex`、`RebuildIndex`、`buildPointer`）。
+- 会话树导航：`/tree` 浮层（连接线与折叠、五种过滤、打字搜索、`shift+l` 标签、
+  `app.tree.*` 键位）、选中 user 消息回填编辑器、`settings.json` 的 `treeFilterMode`；
+  选择离开分支时可整段策展成记忆页（`Compactor.Offload`），并写一条 `ezpi.branch`
+  指针 `custom_message`。
+- 会话格式新增 `label` 条目与 `ezpi.tree` 位置标记（`custom`）：`Session.Labels/Roots/`
+  `CommonAncestor/BranchEntries/MarkPosition/AnchorPosition/SetLabel`、`Agent.Tree/`
+  `NavigateTree/SetLabel`、`picker.Tree`。
 
 ### 变更
 
@@ -22,6 +29,9 @@
   `memory-archive-<ts>.json`；会话条目仍是 `compaction`，`Summary` 放指针文本 + 页面路径，
   pi resume 照旧可读。
 - 策展提示词要求逐字保留细节，`buildCurationPrompt` 不再把 tool result 截到 2000 字符。
+- `app.session.tree` 从“已注册但无实现”变为可用；`app.tree.*` 拥有最高键位优先级，
+  但只由 `/tree` 浮层消费，全局 `dispatch` 不处理。
+- 会话的 `custom` 条目开始用于 ezpi 私有状态（此前预留未用）。
 
 ### 移除
 
@@ -40,6 +50,10 @@
 
 ### 修复
 
+- `compaction.firstKeptEntryId` 改为沿活动路径从尾部对齐 kept 尾部来定位：此前按 role+文本在整份会话里从尾向前找，遇到重复文本（同一段回复、同一条命令输出）会指到更晚的一轮，甚至指到另一条分支上。后果是 `/tree` 导航或 `-r` 重开时上下文被静默截短，或 `pi.BuildContext` 报 `compaction ... keeps unknown entry`。新增 `pi.ProjectEntriesWithIDs` 暴露投影消息对应的条目 id，`firstKeptEntryID` 只沿 `PathToLeaf` 对齐。
+- 策展替换上下文前先过 `pi.SanitizeForRequest` + `Context.Validate`，再落页 / 写 INDEX：此前 `Compact` 先写页面，agent 的 `Store.Replace` 才校验失败，会留下一个 `INDEX.md` 里存在、`/tree` 里却看不到的孤儿页（同一段内容下次压缩再写一遍）。
+- `Compactor.cutPoint` 在 kept 尾部落到最后一条 tool result 时，把配对的 tool call 一并保留（找不到配对才丢弃），不再产出「孤儿 tool result」；这也修掉了自动阈值压缩在中途 `refreshContext` 时的失败（`message 1: tool result refers to unknown tool call`）。
+- `/tree` 中选中 `ezpi.branch` 记忆指针改为位置移动：编辑器不再被填入内部指针文本，指针也不会从活动路径上被解链。策展后的 `ezpi.tree` 标记改为记录指针自身（`data.leaf` = 指针 id），使 `PositionID`、树的活动路径 `•` 与模型实际收到的上下文一致。
 - 指针 gist 以句号结尾时不再拼出 `..`（`buildPointer` 去掉结尾句点）。
 - 策展返回空正文时，错误信息带上 `stop`、文本/思考块数量、thinking 字符数与输出 token，
   便于定位「思考吃满 maxTokens」这类真实失败（此前只有一句 `memory curation was empty`）。

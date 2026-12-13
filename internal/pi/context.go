@@ -22,6 +22,15 @@ func BuildContext(session *Session) ([]Message, error) {
 // messages. It returns an error when a compaction points at an entry that is
 // not on the branch.
 func ProjectEntries(entries []*Entry) ([]Message, error) {
+	messages, _, err := ProjectEntriesWithIDs(entries)
+	return messages, err
+}
+
+// ProjectEntriesWithIDs is ProjectEntries plus the session entry behind each
+// projected message. Synthesized messages (the compaction summary) carry the
+// compaction entry's id; callers use the ids to map context messages back to
+// the branch without guessing by text.
+func ProjectEntriesWithIDs(entries []*Entry) ([]Message, []string, error) {
 	compactionIndex := -1
 	for i, entry := range entries {
 		if entry.Type == EntryTypeCompaction {
@@ -30,6 +39,7 @@ func ProjectEntries(entries []*Entry) ([]Message, error) {
 	}
 	keepFrom := 0
 	var messages []Message
+	var ids []string
 	if compactionIndex >= 0 {
 		compaction := entries[compactionIndex]
 		keepFrom = compactionIndex
@@ -42,30 +52,34 @@ func ProjectEntries(entries []*Entry) ([]Message, error) {
 				}
 			}
 			if found < 0 {
-				return nil, fmt.Errorf("%w: compaction %s keeps unknown entry %q",
+				return nil, nil, fmt.Errorf("%w: compaction %s keeps unknown entry %q",
 					ErrInvalidSession, compaction.ID, compaction.FirstKeptEntryID)
 			}
 			keepFrom = found
 		}
 		messages = append(messages, NewUserMessage(compactionSummaryPrefix+compaction.Summary))
+		ids = append(ids, compaction.ID)
 		for i := keepFrom; i < compactionIndex; i++ {
 			if message, ok := projectEntry(entries[i]); ok {
 				messages = append(messages, message)
+				ids = append(ids, entries[i].ID)
 			}
 		}
 		for i := compactionIndex + 1; i < len(entries); i++ {
 			if message, ok := projectEntry(entries[i]); ok {
 				messages = append(messages, message)
+				ids = append(ids, entries[i].ID)
 			}
 		}
-		return messages, nil
+		return messages, ids, nil
 	}
 	for _, entry := range entries {
 		if message, ok := projectEntry(entry); ok {
 			messages = append(messages, message)
+			ids = append(ids, entry.ID)
 		}
 	}
-	return messages, nil
+	return messages, ids, nil
 }
 
 func projectEntry(entry *Entry) (Message, bool) {

@@ -112,12 +112,20 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	for _, message := range messages[cut:] {
 		newMessages = append(newMessages, message.Clone())
 	}
+	// The replacement must survive the same request repair as any other
+	// context: a cut can leave a trailing tool result (or an aborted turn)
+	// whose pair was offloaded. Repair first, then validate, so a rejected
+	// replacement never leaves a page or index row behind.
+	newMessages = pi.SanitizeForRequest(newMessages)
 	after := count(newMessages)
 	if after >= before {
 		return nil, fmt.Errorf("%w: %d -> %d tokens", ErrNotShrinking, before, after)
 	}
-	// Only persist the page once the replacement is known to shrink the
-	// context, so a rejected curation leaves no orphan file behind.
+	if err := (&Context{Version: Version, Messages: cloneMessages(newMessages)}).Validate(); err != nil {
+		return nil, fmt.Errorf("curate: replacement context is invalid: %w", err)
+	}
+	// Only persist the page once the replacement is known to be valid and to
+	// shrink the context, so a rejected curation leaves no orphan file behind.
 	pagePath, err := c.writeMemory(name, curation, now, archivePath, len(messages[:cut]))
 	if err != nil {
 		return nil, err
@@ -129,6 +137,56 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 		Pointer:      pointer,
 		TokensBefore: before,
 		TokensAfter:  after,
+		Usage:        usage,
+		ArchivePath:  archivePath,
+	}, nil
+}
+
+// Offload curates a whole branch into a memory page and returns the pointer
+// that replaces it. Unlike Compact there is no recent tail to keep: the
+// pointer stands in for everything the abandoned branch said, so no cut point
+// is computed and the shrinking check does not apply. A failure leaves no page
+// and no index row behind, only the pre-curation archive.
+func (c *Compactor) Offload(ctx context.Context, messages []pi.Message) (*CompactionResult, error) {
+	if len(messages) == 0 {
+		return nil, ErrNothingToCurate
+	}
+	if c.MemoryDir == "" {
+		return nil, errors.New("curate: memory directory is not configured")
+	}
+	count := c.CountTokens
+	if count == nil {
+		count = func([]pi.Message) int { return 0 }
+	}
+	now := time.Now()
+	if c.Now != nil {
+		now = c.Now()
+	}
+	before := count(messages)
+	archived := &Context{Version: Version, Messages: cloneMessages(messages)}
+	archivePath, err := ArchiveContext(c.ArchiveDir, now, archived)
+	if err != nil {
+		return nil, fmt.Errorf("archive context: %w", err)
+	}
+	curation, usage, err := c.Curate(ctx, messages)
+	if err != nil {
+		return nil, err
+	}
+	name, err := resolveTopic(c.MemoryDir, curation.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("curate: %w", err)
+	}
+	pointer := buildPointer(curation.Topic, before, name, curation.Gist)
+	pagePath, err := c.writeMemory(name, curation, now, archivePath, len(messages))
+	if err != nil {
+		return nil, err
+	}
+	return &CompactionResult{
+		Curation:     curation,
+		PagePath:     pagePath,
+		Pointer:      pointer,
+		TokensBefore: before,
+		TokensAfter:  count([]pi.Message{pi.NewUserMessage(pointer)}),
 		Usage:        usage,
 		ArchivePath:  archivePath,
 	}, nil
@@ -172,10 +230,39 @@ func (c *Compactor) cutPoint(messages []pi.Message, count func([]pi.Message) int
 	if cut <= 0 {
 		return 0
 	}
+	// The kept tail must not start with a tool result whose tool call was
+	// offloaded. Skip leading results; if the cut landed on the last message
+	// and that is an in-flight result, keep its tool call instead so the round
+	// survives the curation.
 	for cut < len(messages)-1 && messages[cut].Role == pi.RoleToolResult {
 		cut++
 	}
+	if messages[cut].Role == pi.RoleToolResult {
+		if owner := toolCallOwner(messages, cut); owner >= 0 {
+			cut = owner
+		}
+	}
 	return cut
+}
+
+// toolCallOwner returns the index of the assistant message that issued the
+// tool call answered by messages[result], or -1 when no call is on the branch.
+func toolCallOwner(messages []pi.Message, result int) int {
+	callID := messages[result].ToolCallID
+	if callID == "" {
+		return -1
+	}
+	for i := result - 1; i >= 0; i-- {
+		if messages[i].Role != pi.RoleAssistant {
+			continue
+		}
+		for _, call := range messages[i].ToolCalls() {
+			if call.ID == callID {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func cloneMessages(messages []pi.Message) []pi.Message {

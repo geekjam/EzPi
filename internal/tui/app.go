@@ -35,6 +35,10 @@ type Runner interface {
 	ThinkingLevel() provider.ThinkingLevel
 	Session() agent.SessionInfo
 	Queue() *agent.Queue
+	DisplayHistory() []pi.Message
+	Tree() agent.TreeData
+	NavigateTree(ctx context.Context, targetID string, curate bool) (agent.NavigateResult, error)
+	SetLabel(targetID, label string) error
 	SetSessionName(name string) error
 	Close() error
 }
@@ -56,6 +60,7 @@ type Meta struct {
 	CompactionEnabled bool
 	StatusLine        bool
 	CopyOnSelect      bool
+	TreeFilterMode    string
 
 	Trusted     bool
 	ProjectRoot string
@@ -153,6 +158,10 @@ type App struct {
 	settings           *picker.Settings
 	resume             *picker.Resume
 	trustPick          *picker.List
+	tree               *picker.Tree
+	treeSummary        *picker.List
+	treeTarget         string
+	treeBusy           bool
 	hotkeys            []string
 	pendingTrustReload bool
 
@@ -192,6 +201,8 @@ const (
 	overlayTrust
 	overlayHotkeys
 	overlayComponent
+	overlayTree
+	overlayTreeSummary
 )
 
 type runMsg struct {
@@ -249,6 +260,19 @@ type mcpToolsMsg struct {
 
 type pathDoneMsg struct{ err error }
 type copyDoneMsg struct{ err error }
+
+// treeNavigateMsg reports the result of one /tree navigation.
+type treeNavigateMsg struct {
+	target string
+	result agent.NavigateResult
+	err    error
+}
+
+// treeLabelMsg reports the result of one label write.
+type treeLabelMsg struct {
+	label string
+	err   error
+}
 
 // selectionCopyMsg reports the clipboard result of a mouse selection.
 type selectionCopyMsg struct {
@@ -517,6 +541,40 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.note("copied the last reply")
 		}
 		return a, nil
+	case treeNavigateMsg:
+		a.treeBusy = false
+		if msg.err != nil {
+			if errors.Is(msg.err, agent.ErrAlreadyThere) {
+				a.note("already at this point")
+			} else {
+				a.note("navigate failed: " + msg.err.Error())
+			}
+			return a, nil
+		}
+		a.closeOverlay()
+		if a.runner != nil {
+			a.rebuildTranscript(a.runner.DisplayHistory())
+		}
+		if strings.TrimSpace(a.editor.Text()) == "" && msg.result.EditorText != "" {
+			a.editor.SetText(msg.result.EditorText)
+			a.refreshCompletion()
+		}
+		if msg.result.Curated {
+			a.note("curated the branch into " + filepath.Base(msg.result.Page))
+		} else {
+			a.note("moved to selected point")
+		}
+		a.refreshStatus()
+		return a, nil
+	case treeLabelMsg:
+		if msg.err != nil {
+			a.note("label failed: " + msg.err.Error())
+		} else if msg.label == "" {
+			a.note("label removed")
+		} else {
+			a.note("labeled " + msg.label)
+		}
+		return a, nil
 	}
 	return a, nil
 }
@@ -742,6 +800,17 @@ func (a *App) overlayLines(width, height int) []string {
 		content = a.trustPick.View(a.theme) + "\n" + a.theme.Fg("dim", "  project resources: instructions, skills, prompts, themes")
 	case overlayHotkeys:
 		content = a.hotkeysView()
+	case overlayTree:
+		if a.tree != nil {
+			a.tree.SetSize(min(width-4, 100), height)
+			content = a.tree.View(a.theme)
+		}
+	case overlayTreeSummary:
+		if a.treeSummary != nil {
+			a.treeSummary.Width = min(width-4, 76)
+			a.treeSummary.Height = min(height-4, 4)
+			content = a.treeSummary.View(a.theme)
+		}
 	}
 	lines := strings.Split(content, "\n")
 	if len(lines) > height {
@@ -990,6 +1059,8 @@ func (a *App) dispatch(action keymap.Action, msg tea.KeyPressMsg) (tea.Cmd, bool
 		return a.openResumePicker(), true
 	case keymap.ActionSessionRename:
 		return a.executeCommand("name", ""), true
+	case keymap.ActionSessionTree:
+		return a.openTree(), true
 	}
 	return nil, false
 }
@@ -1039,6 +1110,12 @@ func (a *App) handleOverlay(actions []keymap.Action, msg tea.KeyPressMsg) tea.Cm
 	if a.overlay == overlayHotkeys {
 		a.overlay = overlayNone
 		return nil
+	}
+	if a.overlay == overlayTree {
+		return a.handleTreeKey(actions, msg)
+	}
+	if a.overlay == overlayTreeSummary {
+		return a.handleTreeSummaryKey(actions, msg)
 	}
 	if a.resume != nil && a.resume.Renaming() {
 		switch {
@@ -1165,6 +1242,219 @@ func (a *App) closeOverlay() {
 	a.settings = nil
 	a.resume = nil
 	a.trustPick = nil
+	a.tree = nil
+	a.treeSummary = nil
+	a.treeTarget = ""
+	a.treeBusy = false
+}
+
+// openTree shows the session tree overlay. Running turns refuse to open it:
+// navigation rewrites context.json and would race the active request.
+func (a *App) openTree() tea.Cmd {
+	if a.running {
+		a.note("wait for the current response to finish")
+		return nil
+	}
+	if a.runner == nil {
+		a.note("no agent configured")
+		return nil
+	}
+	data := a.runner.Tree()
+	if len(data.Entries) == 0 {
+		a.note("no session tree yet")
+		return nil
+	}
+	a.tree = picker.NewTree(data.Entries, data.LeafID, data.Labels, a.meta.TreeFilterMode)
+	a.overlay = overlayTree
+	return nil
+}
+
+// handleTreeKey routes keys while the tree overlay is open (Standards.md §9.3:
+// app.tree.* actions are consumed only here, never by the global dispatcher).
+func (a *App) handleTreeKey(actions []keymap.Action, msg tea.KeyPressMsg) tea.Cmd {
+	key := msg.Key()
+	contains := func(want keymap.Action) bool {
+		for _, action := range actions {
+			if action == want {
+				return true
+			}
+		}
+		return false
+	}
+	if a.tree == nil {
+		a.closeOverlay()
+		return nil
+	}
+	if a.treeBusy {
+		return nil
+	}
+	if a.tree.Renaming() {
+		switch {
+		case contains(keymap.ActionSelectCancel) || key.Code == tea.KeyEscape:
+			a.tree.CancelLabel()
+		case contains(keymap.ActionSelectConfirm) || key.Code == tea.KeyEnter:
+			return a.commitTreeLabel()
+		case key.Code == tea.KeyBackspace:
+			text := a.tree.LabelText()
+			if text != "" {
+				runes := []rune(text)
+				a.tree.SetLabelText(string(runes[:len(runes)-1]))
+			}
+		default:
+			if key.Text != "" && !key.Mod.Contains(tea.ModCtrl) {
+				a.tree.SetLabelText(a.tree.LabelText() + key.Text)
+			}
+		}
+		return nil
+	}
+	switch {
+	case contains(keymap.ActionSelectCancel) || key.Code == tea.KeyEscape:
+		if a.tree.ClearSearch() {
+			return nil
+		}
+		a.closeOverlay()
+	case contains(keymap.ActionSelectUp):
+		a.tree.Move(-1)
+	case contains(keymap.ActionSelectDown):
+		a.tree.Move(1)
+	case contains(keymap.ActionSelectPageUp), contains(keymap.ActionTranscriptPageUp), key.Code == tea.KeyPgUp:
+		a.tree.Page(-1)
+	case contains(keymap.ActionSelectPageDown), contains(keymap.ActionTranscriptPageDown), key.Code == tea.KeyPgDown:
+		a.tree.Page(1)
+	case contains(keymap.ActionTreeFoldOrUp), key.Code == tea.KeyLeft:
+		a.tree.FoldOrUp()
+	case contains(keymap.ActionTreeUnfoldOrDown), key.Code == tea.KeyRight:
+		a.tree.UnfoldOrDown()
+	case contains(keymap.ActionTreeFilterDefault):
+		a.tree.SetFilter(picker.TreeFilterDefault)
+	case contains(keymap.ActionTreeFilterNoTools):
+		a.tree.SetFilter(toggleTreeFilter(a.tree.Filter(), picker.TreeFilterNoTools))
+	case contains(keymap.ActionTreeFilterUserOnly):
+		a.tree.SetFilter(toggleTreeFilter(a.tree.Filter(), picker.TreeFilterUserOnly))
+	case contains(keymap.ActionTreeFilterLabeledOnly):
+		a.tree.SetFilter(toggleTreeFilter(a.tree.Filter(), picker.TreeFilterLabeledOnly))
+	case contains(keymap.ActionTreeFilterAll):
+		a.tree.SetFilter(toggleTreeFilter(a.tree.Filter(), picker.TreeFilterAll))
+	case contains(keymap.ActionTreeFilterCycleForward):
+		a.tree.CycleFilter(1)
+	case contains(keymap.ActionTreeEditLabel):
+		a.tree.BeginLabel()
+	case contains(keymap.ActionEditorDeleteCharBack), key.Code == tea.KeyBackspace:
+		a.tree.BackspaceSearch()
+	case contains(keymap.ActionSelectConfirm):
+		return a.confirmTree()
+	default:
+		if key.Text != "" && !key.Mod.Contains(tea.ModCtrl) && !key.Mod.Contains(tea.ModAlt) {
+			a.tree.AppendSearch(key.Text)
+		}
+	}
+	return nil
+}
+
+// handleTreeSummaryKey resolves the second question: keep the abandoned branch
+// as-is or curate it into a memory page. Esc returns to the tree with the
+// selection intact.
+func (a *App) handleTreeSummaryKey(actions []keymap.Action, msg tea.KeyPressMsg) tea.Cmd {
+	key := msg.Key()
+	contains := func(want keymap.Action) bool {
+		for _, action := range actions {
+			if action == want {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case contains(keymap.ActionSelectCancel) || key.Code == tea.KeyEscape:
+		a.overlay = overlayTree
+		return nil
+	case contains(keymap.ActionSelectUp):
+		if a.treeSummary != nil {
+			a.treeSummary.Move(-1)
+		}
+	case contains(keymap.ActionSelectDown):
+		if a.treeSummary != nil {
+			a.treeSummary.Move(1)
+		}
+	case contains(keymap.ActionSelectConfirm), key.Code == tea.KeyEnter:
+		if a.treeSummary == nil {
+			return nil
+		}
+		item, ok := a.treeSummary.Selected()
+		if !ok {
+			return nil
+		}
+		target := a.treeTarget
+		a.treeSummary = nil
+		a.overlay = overlayTree
+		return a.navigateTree(target, item.ID == "curate")
+	}
+	return nil
+}
+
+func (a *App) confirmTree() tea.Cmd {
+	if a.tree == nil {
+		return nil
+	}
+	entry, ok := a.tree.Selected()
+	if !ok {
+		return nil
+	}
+	if entry.ID == a.tree.LeafID() {
+		a.note("already at this point")
+		return nil
+	}
+	list := picker.NewList("Leave this branch?")
+	list.Width = 76
+	list.Height = 3
+	list.SetItems([]picker.Item{
+		{ID: "none", Label: "No summary", Description: "move to the selected point"},
+		{
+			ID: "curate", Label: "Curate the branch into a memory page",
+			Description: "write a memory page and link it with a pointer",
+		},
+	})
+	a.treeSummary = list
+	a.treeTarget = entry.ID
+	a.overlay = overlayTreeSummary
+	return nil
+}
+
+func (a *App) navigateTree(target string, curate bool) tea.Cmd {
+	if a.runner == nil {
+		a.closeOverlay()
+		return nil
+	}
+	if curate {
+		a.note("curating branch…")
+	}
+	a.treeBusy = true
+	runner := a.runner
+	return func() tea.Msg {
+		result, err := runner.NavigateTree(context.Background(), target, curate)
+		return treeNavigateMsg{target: target, result: result, err: err}
+	}
+}
+
+func (a *App) commitTreeLabel() tea.Cmd {
+	if a.tree == nil || a.runner == nil {
+		return nil
+	}
+	id, label := a.tree.CommitLabel()
+	if id == "" {
+		return nil
+	}
+	runner := a.runner
+	return func() tea.Msg {
+		return treeLabelMsg{label: label, err: runner.SetLabel(id, label)}
+	}
+}
+
+func toggleTreeFilter(current, want picker.TreeFilter) picker.TreeFilter {
+	if current == want {
+		return picker.TreeFilterDefault
+	}
+	return want
 }
 
 func (a *App) applySetting(key, value string) tea.Cmd {
@@ -1709,19 +1999,25 @@ func (a *App) applyReload(msg reloadedMsg) tea.Cmd {
 	a.runner = msg.runner
 	a.meta = msg.meta
 	a.copyOnSelect = msg.meta.CopyOnSelect
-	a.sel = selection{}
 	a.status = Status{Cwd: a.meta.Cwd, Provider: a.meta.Provider, Model: a.meta.Model, Thinking: a.meta.Thinking, ContextWindow: a.contextWindow()}
+	a.rebuildTranscript(msg.history)
+	return a.loadResourcesCmd()
+}
+
+// rebuildTranscript replaces the message area with a fresh projection of the
+// session, used by reload and by /tree navigation.
+func (a *App) rebuildTranscript(history []pi.Message) {
+	a.sel = selection{}
 	a.transcript = NewTranscript(a.theme)
 	a.transcript.SetKeyExpand(a.keys.Key(keymap.ActionToolsExpand))
 	a.transcript.SetHideThinking(a.meta.HideThinking)
 	for _, line := range a.startup.Header() {
 		a.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
 	}
-	for _, entry := range historyEntries(msg.history) {
+	for _, entry := range historyEntries(history) {
 		a.transcript.Add(entry)
 	}
 	a.transcript.ScrollToBottom()
-	return a.loadResourcesCmd()
 }
 
 // loadResourcesCmd refreshes settings, discovery, keybindings, and the theme

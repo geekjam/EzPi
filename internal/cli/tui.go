@@ -254,6 +254,7 @@ func (h *tuiHost) metaFor(ag *agent.Agent) tui.Meta {
 		Extensions:        h.ezpi.Extensions.Enabled,
 		CompactionEnabled: h.settings.Compaction.Enabled,
 		StatusLine:        true,
+		TreeFilterMode:    h.settings.TreeFilterMode,
 	}
 	if h.resources != nil {
 		meta.Trusted = h.resources.Trusted

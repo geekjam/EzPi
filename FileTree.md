@@ -17,7 +17,7 @@ ezpi/
 ├── FileTree.md                   # 本文件
 ├── Standards.md                  # 编码与兼容规范
 ├── Makefile                      # build / test / race / vet / fmt / lint
-├── .task/archive/                # 已完成任务的拆分记录（001–015）
+├── .task/archive/                # 已完成任务的拆分记录（001–021）
 ├── cmd/
 │   └── ezpi/
 │       └── main.go               # 唯一 main：解析 os.Args，交给 internal/cli
@@ -83,6 +83,7 @@ ezpi/
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
 │   │   ├── events.go             # 对外事件（TUI 与 --json 共用）
 │   │   ├── activity.go           # 工作行文案（活动短语、bash 命令单行化）
+│   │   ├── navigate.go           # 会话树导航：Tree/NavigateTree/SetLabel、分支策展
 │   │   └── queue.go              # steering / follow-up 消息队列
 │   ├── context/                  # 框架维护的上下文与记忆页
 │   │   ├── context.go            # context.json 读写、规范化
@@ -148,6 +149,7 @@ ezpi/
 │   │       ├── model.go          # 模型选择器（含 thinking level）
 │   │       ├── settings.go       # /settings
 │   │       ├── resume.go         # /resume
+│   │       ├── tree.go           # /tree 会话树：展开/缩进/连接线、五种过滤、折叠、搜索、标签
 │   │       └── slash.go          # 命令菜单（模板/技能/内置）
 │   ├── keymap/                   # pi 键位兼容
 │   │   ├── default.go            # 内置默认表（按平台差异）

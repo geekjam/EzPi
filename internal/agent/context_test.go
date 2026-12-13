@@ -478,3 +478,56 @@ func pricingForTest() meter.Pricing {
 func compactConfigForTest() ctxstore.CompactionConfig {
 	return ctxstore.CompactionConfig{Enabled: false, ReserveTokens: 50, KeepRecentTokens: 100, ContextWindow: 200}
 }
+
+// TestFirstKeptEntryIDAlignsKeptTailSuffix pins the fix for duplicate message
+// text: the kept tail is aligned from the end of the active path, so an
+// identical earlier turn can never move the pointer onto the wrong message.
+func TestFirstKeptEntryIDAlignsKeptTailSuffix(t *testing.T) {
+	dir := t.TempDir()
+	session, err := pi.CreateSession(filepath.Join(dir, "session.jsonl"),
+		pi.NewSessionHeader("kept", dir, time.UnixMilli(1)))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	appendMessage := func(message pi.Message) *pi.Entry {
+		t.Helper()
+		entry, err := session.AppendMessage(message)
+		if err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+		return entry
+	}
+	appendMessage(pi.Message{Role: pi.RoleSystem, Content: []pi.ContentBlock{pi.NewTextBlock("sys")}})
+	appendMessage(pi.NewUserMessage("q1"))
+	a1 := appendMessage(assistantForTest("DUP ANSWER"))
+	u2 := appendMessage(pi.NewUserMessage("q2"))
+	a2 := appendMessage(assistantForTest("DUP ANSWER"))
+	u3 := appendMessage(pi.NewUserMessage("q3"))
+	a3 := appendMessage(assistantForTest("tail"))
+	p := fake.New()
+	ag, _ := contextAgent(t, p, dir, filepath.Join(dir, "context.json"), func(options *Options) {
+		options.SessionFile = session
+	})
+	// A full kept tail must resolve to the first kept message even though its
+	// text repeats later on the same branch.
+	full := []pi.Message{*a1.Message, *u2.Message, *a2.Message, *u3.Message, *a3.Message}
+	if got := ag.firstKeptEntryID(full); got != a1.ID {
+		t.Errorf("full tail = %q, want the first kept entry %q", got, a1.ID)
+	}
+	// A shorter tail anchored later resolves to that anchor, not to the
+	// earliest copy of its text.
+	short := []pi.Message{*a2.Message, *u3.Message, *a3.Message}
+	if got := ag.firstKeptEntryID(short); got != a2.ID {
+		t.Errorf("short tail = %q, want %q", got, a2.ID)
+	}
+	if got := ag.firstKeptEntryID(nil); got != "" {
+		t.Errorf("empty tail = %q, want an empty firstKeptEntryId", got)
+	}
+}
+
+func assistantForTest(text string) pi.Message {
+	message := pi.NewAssistantMessage(pi.NewTextBlock(text))
+	message.StopReason = pi.StopReasonStop
+	return message
+}

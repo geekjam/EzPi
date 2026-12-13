@@ -120,12 +120,48 @@ func TestInvalidKeyWarns(t *testing.T) {
 }
 
 func TestAppBeatsEditor(t *testing.T) {
-	// ctrl+d is bound to app.exit only; deleteCharForward deliberately does not
-	// claim it so the app can decide based on the editor content.
+	// ctrl+d is bound to app.exit and app.tree.filter.default; the tree action
+	// outranks it but only the tree overlay consumes it, so the global
+	// dispatcher still sees app.exit.
 	m := New(Defaults("linux"), nil)
 	got := m.ActionsFor(press('d', tea.ModCtrl))
-	if len(got) != 1 || got[0] != ActionExit {
-		t.Fatalf("ctrl+d = %v; want [%s]", got, ActionExit)
+	if len(got) != 2 || got[0] != ActionTreeFilterDefault || got[1] != ActionExit {
+		t.Fatalf("ctrl+d = %v; want [%s %s]", got, ActionTreeFilterDefault, ActionExit)
+	}
+}
+
+func TestTreeActionsAndPriority(t *testing.T) {
+	m := New(Defaults("linux"), nil)
+	tests := []struct {
+		name string
+		msg  tea.KeyPressMsg
+		want Action
+	}{
+		{"fold", press(tea.KeyLeft, tea.ModCtrl), ActionTreeFoldOrUp},
+		{"fold alt", press(tea.KeyLeft, tea.ModAlt), ActionTreeFoldOrUp},
+		{"unfold", press(tea.KeyRight, tea.ModCtrl), ActionTreeUnfoldOrDown},
+		{"unfold alt", press(tea.KeyRight, tea.ModAlt), ActionTreeUnfoldOrDown},
+		{"label", press('l', tea.ModShift), ActionTreeEditLabel},
+		{"default", press('d', tea.ModCtrl), ActionTreeFilterDefault},
+		{"no tools", press('t', tea.ModCtrl), ActionTreeFilterNoTools},
+		{"user only", press('u', tea.ModCtrl), ActionTreeFilterUserOnly},
+		{"labeled only", press('l', tea.ModCtrl), ActionTreeFilterLabeledOnly},
+		{"all", press('a', tea.ModCtrl), ActionTreeFilterAll},
+		{"cycle", press('o', tea.ModCtrl), ActionTreeFilterCycleForward},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actions := m.ActionsFor(test.msg)
+			if len(actions) == 0 || actions[0] != test.want {
+				t.Fatalf("actions = %v, want %s first", actions, test.want)
+			}
+		})
+	}
+	if m.Bound(ActionSessionTree) {
+		t.Errorf("app.session.tree must stay unbound by default (pi parity)")
+	}
+	if len(m.Warnings()) != 0 {
+		t.Errorf("tree defaults must not warn about conflicts: %v", m.Warnings())
 	}
 }
 

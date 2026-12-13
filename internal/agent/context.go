@@ -122,26 +122,63 @@ func (a *Agent) checkContextAfterTool(result pi.Message) error {
 	return a.appendMessage(result)
 }
 
-// firstKeptEntryID maps the first kept context message back to its session
-// entry, falling back to the current leaf when the model edited that message.
+// firstKeptEntryID maps the first kept context message back to the session
+// entry on the active path. The kept tail is a suffix of the path projection,
+// so it is aligned from the end: matching by role+text alone can hit an
+// earlier or later duplicate on another turn or branch (task 022).
 func (a *Agent) firstKeptEntryID(kept []pi.Message) string {
 	if a.session == nil {
 		return ""
 	}
-	if len(kept) > 0 {
-		target := kept[0]
-		entries := a.session.Entries()
-		for i := len(entries) - 1; i >= 0; i-- {
-			entry := entries[i]
-			if entry.Type != pi.EntryTypeMessage || entry.Message == nil {
-				continue
-			}
-			if entry.Message.Role == target.Role && entry.Message.TextContent() == target.TextContent() {
-				return entry.ID
-			}
+	leaf := a.session.LeafID()
+	if len(kept) == 0 {
+		// Nothing was kept: leave firstKeptEntryId empty so the projection
+		// stops at the compaction entry (pointer only).
+		return ""
+	}
+	path, err := a.session.PathToLeaf()
+	if err != nil {
+		return leaf
+	}
+	projected, ids, err := pi.ProjectEntriesWithIDs(path)
+	if err != nil {
+		return leaf
+	}
+	i, j := len(projected)-1, len(kept)-1
+	firstID := ""
+	for i >= 0 && j >= 0 && sameProjectedMessage(projected[i], kept[j]) {
+		firstID = ids[i]
+		i--
+		j--
+	}
+	if j >= 0 || firstID == "" {
+		// The context no longer matches the branch (for example after an
+		// external edit); anchoring at the leaf is safe, it just keeps less.
+		return leaf
+	}
+	return firstID
+}
+
+// sameProjectedMessage reports whether a context message still projects from
+// the same session entry. Only the fields ProjectEntries preserves are
+// compared; usage and provider metadata are normalized independently.
+func sameProjectedMessage(left, right pi.Message) bool {
+	if left.Role != right.Role || left.TextContent() != right.TextContent() {
+		return false
+	}
+	if left.Role == pi.RoleToolResult && left.ToolCallID != right.ToolCallID {
+		return false
+	}
+	leftCalls, rightCalls := left.ToolCalls(), right.ToolCalls()
+	if len(leftCalls) != len(rightCalls) {
+		return false
+	}
+	for i := range leftCalls {
+		if leftCalls[i].ID != rightCalls[i].ID {
+			return false
 		}
 	}
-	return a.session.LeafID()
+	return true
 }
 
 func (a *Agent) maybeCompact(ctx context.Context, reason string) error {

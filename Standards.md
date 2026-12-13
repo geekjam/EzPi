@@ -148,9 +148,13 @@ ezpi 写入的条目类型：
 | `model_change` | 切换模型 | `provider`、`modelId` |
 | `thinking_level_change` | 切换思考等级 | `thinkingLevel` |
 | `session_info` | `/name` | `name` |
-| `compaction` | 自动或手动压缩 | `summary`、`firstKeptEntryId`、`tokensBefore` |
-| `custom_message` | 框架说明（如上下文校验失败），`display:false` | `customType`、`content`、`display` |
-| `custom` | ezpi 私有状态（预留，暂不使用） | `customType`、`data` |
+| `compaction` | 自动或手动压缩 | `summary`、`firstKeptEntryId`、`tokensBefore` || `custom_message` | 框架说明（如上下文校验失败），`display:false` | `customType`、`content`、`display` |
+| `custom` | ezpi 私有状态（会话树位置标记 `ezpi.tree`） | `customType`、`data` |
+| `label` | `/tree` 给条目打标签；省略 `label` 字段即清除 | `targetId`、`label`（可选） |
+
+`ezpi.tree` 标记是 ezpi 的会话树位置锚点：`data.leaf` 记录逻辑位置（空串表示“第一条消息之前”），重开会话时按它恢复位置。它不进 `context.json`，也不出现在树视图的任何过滤下；导航后它是文件最后一条，因此 pi resume 会把它当作叶子（投影时自然跳过）。策展离开的分支时，标记挂在指针 `custom_message`（`customType: ezpi.branch`，`display:false`）之下，`data.leaf` 记录的是**指针自己的 id**：指针留在活动路径上，树的活动路径 `•` 与模型实际收到的上下文因此一致（`PositionID` 与 `PathToLeaf` 同源）。在 `/tree` 里选中指针是**位置移动**，不回填编辑器、不解链（指针不是用户消息）。
+
+`label` 条目由 `Session.SetLabel` 写入：先追加标签条目，再用一个 `ezpi.tree` 标记把位置指回原叶子，所以打标签不会像 pi 那样把 leaf 漂到 label 节点上。
 
 禁止写 `stopReason: "pending"` 的 assistant 消息（流式过程中的部分消息只存在内存里）。
 
@@ -372,6 +376,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 状态行左：`↑<in> ↓<out> R<cache> CH<pct>% $<cost>`；右：`(<provider>) <model> • <thinking>`；上方一行是 cwd。
 - 工作行渲染在输入区上边框（分隔线）内，不再单独占一行：`─── ✳  <活动>... ─── (12s)`；活动来自 `agent.Event.Activity`（英文短句，默认 `Working`，bash 显示命令），星形单独按 `render.FrameInterval` 转动；耗时是**当前活动**（思考/正文/命令/重试/压缩）的已用时间，活动短语变化或新的工具调用开始时归零（阶段起点取 `Event.At`，由 `Agent.emit` 用 agent 的时钟打点，与工具块的 `0.3s` 同源），按整秒刷新；整轮总耗时只在轮末 `Worked for` 行显示；脱钩时药丸占右端、隐藏耗时，窄终端放弃药丸并恢复耗时。
 - 组件浮层（`pi.ui.custom`）：**停在消息区底部**，上方保留至少 3 行 transcript（`dockedTranscriptRows`），中间用 `── <标题> ───` 标题线分隔；`a.componentBlockBudget()` 只约束「对话框最多能盖住多少输出」，组件返回几行就占几行。挂载期间隐藏编辑器、屏蔽斜杠菜单与普通输入，按键与粘贴转发给组件；`attention` 为真时挂载一次响铃；行数超出预算时保留尾部并追加 `↓ N more lines`；每行按宽度通用截断（宽字符按 2 列）；组件渲染出错时画 `component error: …` 而不是崩溃；本轮结束/取消时关闭浮层并恢复整块 transcript。
+- 会话树浮层（`/tree`）：`├─`/`└─` 连接线与 `│` gutter，单子链不缩进，分支点及其后第一代 +1；活动路径前缀 `•`，可折叠的段起点画 `⊟`（折叠时为 `⊞`）。五种过滤 default / no-tools / user-only / labeled-only / all；`ezpi.tree` 标记在所有过滤下隐藏，仅含 toolCall 的 assistant 也隐藏（当前叶子除外）。行文本为 `user: …`、`assistant: …`、工具摘要（如 `[bash: …]`、`[read: …]`）、`[compaction: Nk tokens]`、`[title: …]`、`[label: x]`、`[custom: …]`，正文压成单行；顶部一行搜索提示，底部一行 `(i/n) [filter]`；标签编辑在同一浮层内完成（`label: …`）。
 - 主题从 `settings.theme` 与 `themes/*.json` 读取；支持十六进制、256 色索引、变量引用、`okhsl()`/`oklch()`（与 pi 同一套 OKLab 算法）；其他形式解析失败时回退到内置 dark 主题并警告。
 - `NO_COLOR`、`TERM=dumb` 时退化为无色输出。
 
@@ -394,7 +399,8 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 
 - action id 与 pi 的 `keybindings.json` 一致（`tui.input.submit`、`app.interrupt` 等），只实现本文件登记的子集。
 - 解析 `ctrl+shift+x`、`alt+enter` 等组合；Windows 上 `ctrl+z` 无默认绑定。
-- 同一个键被多个层绑定是正常的上下文分派：overlay（`tui.select.*`）> 会话滚动（`tui.altScreen.*`）> 应用（`app.*`）> 编辑器（`tui.editor.*`）。只有同一层内重复占用同一个键才记录警告。
+- 同一个键被多个层绑定是正常的上下文分派：树浮层（`app.tree.*`，优先级 -1）> overlay（`tui.select.*`）> 会话滚动（`tui.altScreen.*`）> 应用（`app.*`）> 编辑器（`tui.editor.*`）。只有同一层内重复占用同一个键才记录警告。
+- `app.tree.*` 只由 `/tree` 浮层消费，全局 `dispatch` 不处理：`ctrl+d/t/u/l/a/o` 与退出、thinking、编辑器等动作同键，但不在树里时依次落到后面的层。`app.session.tree` 默认保持不绑定（与 pi 一致），可通过 `keybindings.json` 绑定。树浮层内的具体键位：`↑`/`↓` 移动、`pgup`/`pgdn` 翻页、`←`/`→` 与 `ctrl+left`/`ctrl+right` 折叠/展开或跳到相邻分支段、`ctrl+d`/`ctrl+t`/`ctrl+u`/`ctrl+l`/`ctrl+a` 切换过滤、`ctrl+o` 循环、`shift+l` 编辑标签、`enter` 选择、`esc` 先清搜索再关闭（标签输入中则取消输入）。
 - 组件浮层是最高的 overlay，但**不是全屏**：挂载期间只有 transcript 的滚动类动作（`tui.altScreen.pageUp/pageDown/top/bottom`）先由 App 处理，其余按键归一成 `Keystroke` 字符串直接交给组件的 `onKey`（`enter`/`esc`/`tab`/`shift+tab`/`up`/`down`/`left`/`right`/`space`/`ctrl+]`/单个字符…）；扩展通过 `pi.keys(action)` 读键位来自行展示提示，不在 Go 里枚举。
 - 组件盖住的只是「画面」，不是「输出」：上方 transcript 仍可滚动、可鼠标划选复制、可点块折叠；组件块的屏幕行不参与选区（`a.transcriptRow`）。对话框不能吞掉用户打开它的那段历史。
 - 组件是「状态在 JS、画面在 Go」的：每次 `onKey`/`onPaste` 返回后**必须重新调用 `Render`** 刷新浮层，否则状态推进而画面冻结（`TestComponentKeyUpdatesOverlay` 与 `test/e2e_extension_ui_test.go` 守着这条）；组件关闭时不再重绘。
@@ -473,7 +479,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - [ ] `models.json` 的解析字段与 `compat` 子集
 - [ ] `auth.json` 的密钥形式与优先级
 - [ ] 会话目录/文件命名、状态目录布局、条目类型、消息字段
-- [ ] 会话 resume / fork / clone 语义
+- [ ] 会话 resume / fork / clone 语义（含 `ezpi.tree` 位置标记与 `label` 条目的恢复）
 - [ ] 技能、模板、主题的发现路径与格式
 - [ ] 键位 action id 与默认绑定
 - [ ] `--json` 事件字段

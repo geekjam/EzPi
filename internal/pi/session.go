@@ -28,6 +28,18 @@ const (
 	EntryTypeCompaction          = "compaction"
 	EntryTypeCustomMessage       = "custom_message"
 	EntryTypeCustom              = "custom"
+	EntryTypeLabel               = "label"
+)
+
+// Custom entry types written by ezpi.
+const (
+	// CustomTypeTreePosition marks the active position in the session tree.
+	// The marker is internal bookkeeping: it never reaches the model context
+	// (projectEntry ignores custom entries) and the tree view hides it.
+	CustomTypeTreePosition = "ezpi.tree"
+	// CustomTypeBranchPointer carries a curated branch pointer when navigation
+	// leaves a branch behind (`custom_message`, display:false).
+	CustomTypeBranchPointer = "ezpi.branch"
 )
 
 const (
@@ -141,6 +153,10 @@ type Entry struct {
 	// session_info
 	Name string
 
+	// label
+	TargetID string
+	Label    *string
+
 	// compaction
 	Summary          string
 	FirstKeptEntryID string
@@ -196,6 +212,11 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 		known["thinkingLevel"] = e.ThinkingLevel
 	case EntryTypeSessionInfo:
 		known["name"] = e.Name
+	case EntryTypeLabel:
+		known["targetId"] = e.TargetID
+		if e.Label != nil {
+			known["label"] = *e.Label
+		}
 	case EntryTypeCompaction:
 		known["summary"] = e.Summary
 		known["firstKeptEntryId"] = e.FirstKeptEntryID
@@ -291,6 +312,16 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 			switch key {
 			case "name":
 				err = json.Unmarshal(value, &e.Name)
+			default:
+				setExtra(e.extra, key, value)
+			}
+		case EntryTypeLabel:
+			switch key {
+			case "targetId":
+				err = json.Unmarshal(value, &e.TargetID)
+			case "label":
+				e.Label = new(string)
+				err = json.Unmarshal(value, e.Label)
 			default:
 				setExtra(e.extra, key, value)
 			}
@@ -607,6 +638,182 @@ func (s *Session) Path(leafID string) ([]*Entry, error) {
 		path[len(reversed)-1-i] = entry
 	}
 	return path, nil
+}
+
+// Labels returns the current labels keyed by target entry id. Later label
+// entries win; a label without text clears the previous one (pi semantics).
+func (s *Session) Labels() map[string]string {
+	labels := map[string]string{}
+	for _, entry := range s.entries {
+		if entry.Type != EntryTypeLabel || entry.TargetID == "" {
+			continue
+		}
+		if entry.Label == nil || *entry.Label == "" {
+			delete(labels, entry.TargetID)
+			continue
+		}
+		labels[entry.TargetID] = *entry.Label
+	}
+	return labels
+}
+
+// Roots returns the tree roots in file order: entries without a parent plus
+// orphans whose parentId is missing from the file (pi tolerates both).
+func (s *Session) Roots() []*Entry {
+	var roots []*Entry
+	for _, entry := range s.entries {
+		if entry.ParentID == nil {
+			roots = append(roots, entry)
+			continue
+		}
+		if _, ok := s.byID[*entry.ParentID]; !ok {
+			roots = append(roots, entry)
+		}
+	}
+	return roots
+}
+
+// CommonAncestor returns the deepest entry id on both branches, or "" when
+// either branch is empty or the two share no ancestor.
+func (s *Session) CommonAncestor(aID, bID string) string {
+	if aID == "" || bID == "" {
+		return ""
+	}
+	onPath := map[string]bool{}
+	for id, steps := aID, 0; id != "" && steps <= len(s.entries); steps++ {
+		if onPath[id] {
+			break
+		}
+		onPath[id] = true
+		entry := s.byID[id]
+		if entry == nil || entry.ParentID == nil {
+			break
+		}
+		id = *entry.ParentID
+	}
+	for id, steps := bID, 0; id != "" && steps <= len(s.entries); steps++ {
+		if onPath[id] {
+			return id
+		}
+		entry := s.byID[id]
+		if entry == nil || entry.ParentID == nil {
+			break
+		}
+		id = *entry.ParentID
+	}
+	return ""
+}
+
+// BranchEntries returns the entries between fromID and the common ancestor
+// with toID, in chronological order, excluding the ancestor. It feeds branch
+// curation when navigation abandons a branch.
+func (s *Session) BranchEntries(fromID, toID string) ([]*Entry, error) {
+	if fromID == "" {
+		return nil, nil
+	}
+	if _, ok := s.byID[fromID]; !ok {
+		return nil, fmt.Errorf("%w: missing entry %s", ErrInvalidSession, fromID)
+	}
+	if toID != "" {
+		if _, ok := s.byID[toID]; !ok {
+			return nil, fmt.Errorf("%w: missing entry %s", ErrInvalidSession, toID)
+		}
+	}
+	common := s.CommonAncestor(fromID, toID)
+	var reversed []*Entry
+	for id, steps := fromID, 0; id != "" && id != common && steps <= len(s.entries); steps++ {
+		entry := s.byID[id]
+		if entry == nil {
+			break
+		}
+		reversed = append(reversed, entry)
+		if entry.ParentID == nil {
+			break
+		}
+		id = *entry.ParentID
+	}
+	entries := make([]*Entry, len(reversed))
+	for i, entry := range reversed {
+		entries[len(reversed)-1-i] = entry
+	}
+	return entries, nil
+}
+
+// PositionID returns the logical position of the session: the leaf id, or the
+// leaf recorded by an ezpi.tree marker when the marker is the last entry. The
+// marker keeps a navigated position durable across restarts without putting a
+// bookkeeping entry on the model's path.
+func (s *Session) PositionID() string {
+	leaf := s.Leaf()
+	if leaf == nil {
+		return ""
+	}
+	if leaf.Type == EntryTypeCustom && leaf.CustomType == CustomTypeTreePosition {
+		if leaf.Data == nil {
+			return ""
+		}
+		if position, ok := leaf.Data["leaf"].(string); ok {
+			return position
+		}
+		return ""
+	}
+	return leaf.ID
+}
+
+// MarkPosition moves the leaf to position and appends an ezpi.tree marker as
+// its child, so reopening the file restores the same position. An empty
+// position anchors a new root branch. Hidden from context and tree views.
+func (s *Session) MarkPosition(position string) error {
+	if err := s.SetLeaf(position); err != nil {
+		return err
+	}
+	marker := positionMarker(position)
+	if position != "" {
+		parent := position
+		marker.ParentID = &parent
+	}
+	return s.Append(marker)
+}
+
+// AnchorPosition appends the position marker under the current leaf without
+// moving the file tail. Navigation uses it after a curated pointer so the
+// marker hangs off the pointer: PathToLeaf still includes the pointer text and
+// the model can read the memory page back (task 021 deviation).
+func (s *Session) AnchorPosition(position string) error {
+	if position != "" {
+		if _, ok := s.byID[position]; !ok {
+			return fmt.Errorf("%w: no entry %s", ErrInvalidSession, position)
+		}
+	}
+	return s.Append(positionMarker(position))
+}
+
+// SetLabel appends a label entry for targetID and restores the previous
+// position with an ezpi.tree marker, so labelling never moves the session's
+// active point (pi leaves the leaf on the label entry). An empty label clears
+// the existing one (pi's label semantics).
+func (s *Session) SetLabel(targetID, label string) error {
+	if _, ok := s.byID[targetID]; !ok {
+		return fmt.Errorf("%w: no entry %s", ErrInvalidSession, targetID)
+	}
+	position := s.PositionID()
+	entry := &Entry{Type: EntryTypeLabel, TargetID: targetID}
+	if label != "" {
+		value := label
+		entry.Label = &value
+	}
+	if err := s.Append(entry); err != nil {
+		return err
+	}
+	return s.AnchorPosition(position)
+}
+
+func positionMarker(position string) *Entry {
+	return &Entry{
+		Type:       EntryTypeCustom,
+		CustomType: CustomTypeTreePosition,
+		Data:       map[string]any{"leaf": position},
+	}
 }
 
 // Append writes one entry and advances the leaf. Empty ids and timestamps are

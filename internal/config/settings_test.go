@@ -245,3 +245,36 @@ func cloneMap(m map[string]any) map[string]any {
 	}
 	return out
 }
+
+func TestTreeFilterMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.TreeFilterMode != "default" {
+		t.Errorf("default treeFilterMode = %q", s.TreeFilterMode)
+	}
+	for _, value := range []string{"default", "no-tools", "user-only", "labeled-only", "all"} {
+		if err := os.WriteFile(path, []byte(`{"treeFilterMode": "`+value+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadSettings(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.TreeFilterMode != value {
+			t.Errorf("treeFilterMode %q = %q", value, loaded.TreeFilterMode)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"treeFilterMode": "banana"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.TreeFilterMode != "default" {
+		t.Errorf("invalid treeFilterMode fell back to %q", loaded.TreeFilterMode)
+	}
+}

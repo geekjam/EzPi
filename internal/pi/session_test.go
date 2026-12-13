@@ -360,3 +360,237 @@ func TestSessionRejectsNewerVersion(t *testing.T) {
 }
 
 func boolPtr(value bool) *bool { return &value }
+
+func TestLabelEntryJSONRoundTrip(t *testing.T) {
+	label := "checkpoint"
+	entry := Entry{
+		Type: EntryTypeLabel, ID: "aaaa0001", Timestamp: "2026-12-11T00:00:00.000Z",
+		TargetID: "aaaa0000", Label: &label,
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatalf("marshal label: %v", err)
+	}
+	var restored Entry
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatalf("unmarshal label: %v", err)
+	}
+	if restored.Type != EntryTypeLabel || restored.TargetID != "aaaa0000" {
+		t.Errorf("restored = %+v", restored)
+	}
+	if restored.Label == nil || *restored.Label != "checkpoint" {
+		t.Errorf("label = %v", restored.Label)
+	}
+
+	// Clearing a label omits the field (pi's appendLabelChange with undefined).
+	cleared := Entry{Type: EntryTypeLabel, ID: "aaaa0002", TargetID: "aaaa0000"}
+	data, err = json.Marshal(cleared)
+	if err != nil {
+		t.Fatalf("marshal cleared label: %v", err)
+	}
+	if strings.Contains(string(data), `"label":`) {
+		t.Errorf("cleared label must omit the field: %s", data)
+	}
+	restored = Entry{Type: EntryTypeLabel}
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatalf("unmarshal cleared label: %v", err)
+	}
+	if restored.Label != nil {
+		t.Errorf("cleared label = %v, want nil", *restored.Label)
+	}
+}
+
+func TestSessionLabelsLastWriteWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "labels.jsonl")
+	session, err := CreateSession(path, NewSessionHeader("s", "/p", testTimestamp()))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	first, _ := session.AppendMessage(NewUserMessage("one"))
+	second, _ := session.AppendMessage(NewAssistantMessage(NewTextBlock("two")))
+	if err := session.SetLabel(first.ID, "start"); err != nil {
+		t.Fatalf("SetLabel first: %v", err)
+	}
+	if err := session.SetLabel(second.ID, "end"); err != nil {
+		t.Fatalf("SetLabel second: %v", err)
+	}
+	if err := session.SetLabel(first.ID, "renamed"); err != nil {
+		t.Fatalf("SetLabel rename: %v", err)
+	}
+	labels := session.Labels()
+	if labels[first.ID] != "renamed" || labels[second.ID] != "end" {
+		t.Errorf("labels = %v", labels)
+	}
+	if err := session.SetLabel(first.ID, ""); err != nil {
+		t.Fatalf("SetLabel clear: %v", err)
+	}
+	if _, ok := session.Labels()[first.ID]; ok {
+		t.Errorf("cleared label survived: %v", session.Labels())
+	}
+}
+
+func TestMarkPositionRestoresLeaf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "position.jsonl")
+	session, err := CreateSession(path, NewSessionHeader("s", "/p", testTimestamp()))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	root, _ := session.AppendMessage(NewUserMessage("one"))
+	if _, err := session.AppendMessage(NewAssistantMessage(NewTextBlock("two"))); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+	abandoned, _ := session.AppendMessage(NewUserMessage("three"))
+	if err := session.MarkPosition(root.ID); err != nil {
+		t.Fatalf("MarkPosition: %v", err)
+	}
+	if session.LeafID() == root.ID || session.LeafID() == abandoned.ID {
+		t.Errorf("leaf = %q, want the marker entry", session.LeafID())
+	}
+	leaf := session.Leaf()
+	if leaf == nil || leaf.Type != EntryTypeCustom || leaf.CustomType != CustomTypeTreePosition {
+		t.Fatalf("leaf = %+v", leaf)
+	}
+	if leaf.ParentID == nil || *leaf.ParentID != root.ID {
+		t.Errorf("marker parent = %v, want %s", leaf.ParentID, root.ID)
+	}
+	if got := session.PositionID(); got != root.ID {
+		t.Errorf("position = %q, want %q", got, root.ID)
+	}
+	active, err := session.PathToLeaf()
+	if err != nil {
+		t.Fatalf("PathToLeaf: %v", err)
+	}
+	if len(active) != 2 || active[0].ID != root.ID || active[1].ID != leaf.ID {
+		t.Errorf("active path = %v", active)
+	}
+	messages, err := BuildContext(session)
+	if err != nil {
+		t.Fatalf("BuildContext: %v", err)
+	}
+	if len(messages) != 1 || messages[0].TextContent() != "one" {
+		t.Errorf("context = %+v", messages)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := ReadSession(path)
+	if err != nil {
+		t.Fatalf("ReadSession: %v", err)
+	}
+	if reopened.Leaf() == nil || reopened.Leaf().Type != EntryTypeCustom {
+		t.Fatalf("reopened leaf = %+v", reopened.Leaf())
+	}
+	if got := reopened.PositionID(); got != root.ID {
+		t.Errorf("reopened position = %q, want %q", got, root.ID)
+	}
+}
+
+func TestMarkPositionEmptyAnchorsRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.jsonl")
+	session, err := CreateSession(path, NewSessionHeader("s", "/p", testTimestamp()))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	root, _ := session.AppendMessage(NewUserMessage("one"))
+	if _, err := session.AppendMessage(NewAssistantMessage(NewTextBlock("two"))); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+	if err := session.MarkPosition(""); err != nil {
+		t.Fatalf("MarkPosition: %v", err)
+	}
+	if got := session.PositionID(); got != "" {
+		t.Errorf("position = %q, want empty", got)
+	}
+	messages, err := BuildContext(session)
+	if err != nil {
+		t.Fatalf("BuildContext: %v", err)
+	}
+	if len(messages) != 0 {
+		t.Errorf("context = %+v, want empty", messages)
+	}
+	roots := session.Roots()
+	if len(roots) != 2 || roots[0].ID != root.ID {
+		t.Fatalf("roots = %v", roots)
+	}
+	// The next append starts a new root branch.
+	fresh, err := session.AppendMessage(NewUserMessage("new root"))
+	if err != nil {
+		t.Fatalf("append after reset: %v", err)
+	}
+	// Append links an empty parentId to the current leaf, which after a reset
+	// marker is the marker itself; the new branch therefore roots at "one".
+	if fresh.ParentID == nil {
+		t.Errorf("new branch hangs off the reset marker, got a root")
+	}
+}
+
+func TestCommonAncestorAndBranchEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "branches.jsonl")
+	session, err := CreateSession(path, NewSessionHeader("s", "/p", testTimestamp()))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
+	root, _ := session.AppendMessage(NewUserMessage("root"))
+	left, _ := session.AppendMessage(NewAssistantMessage(NewTextBlock("left")))
+	if err := session.SetLeaf(root.ID); err != nil {
+		t.Fatalf("SetLeaf: %v", err)
+	}
+	right, _ := session.AppendMessage(NewAssistantMessage(NewTextBlock("right")))
+
+	if got := session.CommonAncestor(left.ID, right.ID); got != root.ID {
+		t.Errorf("common ancestor = %q, want %q", got, root.ID)
+	}
+	if got := session.CommonAncestor(left.ID, ""); got != "" {
+		t.Errorf("common ancestor with an empty branch = %q", got)
+	}
+	leftBranch, err := session.BranchEntries(left.ID, right.ID)
+	if err != nil {
+		t.Fatalf("BranchEntries: %v", err)
+	}
+	if len(leftBranch) != 1 || leftBranch[0].ID != left.ID {
+		t.Errorf("left branch = %v", leftBranch)
+	}
+	rightBranch, err := session.BranchEntries(right.ID, left.ID)
+	if err != nil {
+		t.Fatalf("BranchEntries: %v", err)
+	}
+	if len(rightBranch) != 1 || rightBranch[0].ID != right.ID {
+		t.Errorf("right branch = %v", rightBranch)
+	}
+	// A single chain has no entries above its ancestor.
+	if entries, err := session.BranchEntries(root.ID, left.ID); err != nil || len(entries) != 0 {
+		t.Errorf("BranchEntries at the ancestor = %v, %v", entries, err)
+	}
+	if entries, err := session.BranchEntries(right.ID, ""); err != nil || len(entries) != 2 {
+		t.Errorf("BranchEntries to the root = %v, %v", entries, err)
+	}
+	if _, err := session.BranchEntries("missing", left.ID); err == nil {
+		t.Error("expected an error for an unknown source entry")
+	}
+	if _, err := session.BranchEntries(left.ID, "missing"); err == nil {
+		t.Error("expected an error for an unknown target entry")
+	}
+}
+
+func TestRootsIncludesOrphans(t *testing.T) {
+	path := writeSessionFile(t,
+		`{"type":"session","version":3,"id":"s","timestamp":"2026-12-11T00:00:00.000Z","cwd":"/p"}`,
+		`{"type":"message","id":"aaaa0001","parentId":"ffff9999","timestamp":"2026-12-11T00:00:01.000Z","message":{"role":"user","content":"orphan","timestamp":1}}`,
+		`{"type":"message","id":"aaaa0002","parentId":null,"timestamp":"2026-12-11T00:00:02.000Z","message":{"role":"user","content":"root","timestamp":2}}`,
+	)
+	session, err := ReadSession(path)
+	if err != nil {
+		t.Fatalf("ReadSession: %v", err)
+	}
+	roots := session.Roots()
+	if len(roots) != 2 {
+		t.Fatalf("roots = %d", len(roots))
+	}
+	if roots[0].ID != "aaaa0001" || roots[1].ID != "aaaa0002" {
+		t.Errorf("roots = %q, %q", roots[0].ID, roots[1].ID)
+	}
+}

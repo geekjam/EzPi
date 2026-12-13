@@ -61,9 +61,9 @@ ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人
 - 不执行 pi 的 TypeScript 扩展和 packages；能识别、会列出、给警告，但不加载。
 - 不做 OAuth 登录、Web UI、RPC/ACP；v1 只支持 API key（含 `$ENV` 与 `!命令` 两种取值方式）。
 - 不实现 `google-generative-ai`、`bedrock-converse-stream`、`mistral-conversations` 等协议；`models.json` 里配了会给出清晰报错。
-- 不含图片输入、`/undo` 快照、`/tree` 树导航——见[路线图](#8-路线里程碑)。
+- 不含图片输入、`/undo` 快照与 RPC——见[路线图](#8-路线里程碑)。
 
-> **当前状态**：v1 主体已完成（M0–M5、M7）。M6 可选打磨未开始。
+> **当前状态**：v1 主体已完成（M0–M5、M7）；M6 里的 `/tree` 树导航已完成，剩余 `/undo` 快照、图片输入与 RPC。
 
 ## 2. 安装
 
@@ -227,6 +227,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
 | `httpProxy` / `httpIdleTimeoutMs` | 网络 |
 | `hideThinkingBlock` / `fullscreenCopyOnSelect` | 界面 |
+| `treeFilterMode` | `/tree` 初始过滤：`default` / `no-tools` / `user-only` / `labeled-only` / `all`（默认 `default`，非法值回退 `default`） |
 | `defaultTools` | 只支持 `bash` + MCP 工具；其他条目 `ezpi doctor` 会警告 |
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
@@ -350,6 +351,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | 鼠标 | 消息区拖拽划选并自动复制（双击选词、三击选行）；单击折叠块展开 / 收起（`hideThinkingBlock=true` 时 thinking 忽略点击） |
 | `Ctrl+Home` / `Ctrl+End` | 跳到对话顶部 / 底部（到底恢复自动跟随） |
 | `Ctrl+R` | 搜索输入历史 |
+| 树浮层内 | `↑`/`↓` 移动、`PgUp`/`PgDn` 翻页、`Ctrl+←`/`Ctrl+→` 折叠或跳到相邻分支段、`Ctrl+D/T/U/L/A` 过滤、`Ctrl+O` 循环过滤、`Shift+L` 标签、`Enter` 选择、`Esc` 先清搜索再关闭 |
 | `?` | 快捷键列表（同 `/hotkeys`） |
 
 ### 5.3 斜杠命令
@@ -364,6 +366,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `/name [name]` | 会话命名（写 `session_info` 条目） |
 | `/fork` / `/clone` | 把当前分支复制成新会话（`parentSession` 指向原会话；v1 两者行为相同） |
 | `/session` | 当前会话信息与统计 |
+| `/tree` | 打开会话树浮层：连接线与折叠、五种过滤、打字搜索、`shift+l` 标签；选中 user 消息可把正文回填编辑器改后重发（新分支）；切换分支时询问是否把离开的分支整段策展成记忆页 |
 | `/compact` | 手动把较早的回合策展成记忆页 |
 | `/memory` | 打开记忆页目录（`$EDITOR` / 文件管理器） |
 | `/copy` | 复制最近回复（Markdown） |
@@ -492,7 +495,8 @@ cmd/ezpi
 
 - **页面正文不占上下文窗口**，所以可以逐字保留命令输出、diff、报错原文与决策理由；指针只带主题、token 量与一行 gist，模型按需再读页面。主题由模型给出、框架 slug 化成 `[a-z0-9-]`，重名追加 `-2`、`-3`。
 - `memory/INDEX.md` 是页面的总索引（`| page | source | gist |`）；索引写失败不影响策展，下次可由页面重建。外置前的完整 `context.json` 归档到 `outputs/memory-archive-<ts>.json`。
-- 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。
+- 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。替换结果在落页**之前**先过 `pi.SanitizeForRequest` 与 `Context.Validate`：被裁区间以 tool result 收尾时，cut 会把配对的 tool call 一并留在尾部（找不到配对则整轮保留），所以不会产生「孤儿 tool result」。
+- **离开分支**：在 `/tree` 里把位置移到别的分支时，选择 `No summary` 只移动；选择 `Curate the branch into a memory page` 会把离开的整段分支策展成一页记忆（同一套页面 / INDEX / 归档规则），并在**原分支点**下追加一条 `custom_message` 指针（`customType: ezpi.branch`，`display:false`），模型看得到指针、读得到页面。位置本身由隐藏的 `ezpi.tree` `custom` 标记持久化：重开会话仍在原处，标记不进 `context.json`、也不显示在树里。
 - 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即策展阈值 229376（87.5%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
 
 ### 6.5 与 FreeHand / pi 的取舍
@@ -641,9 +645,9 @@ const result = await pi.ui.custom({
 | M4 上下文与用量 | `context.json` 校验/归档、记忆页策展、状态行用量、费用表、兜底策展 | ✅ |
 | M5 资源 | skills、prompts、themes、`mcp.json` + MCP 工具注册、trust | ✅ |
 | M7 自有配置根 | 默认 `~/.ezpi`、统一会话与状态目录、`ezpi init --from-pi` | ✅ |
-| M6 打磨（可选） | `/undo` 快照、图片输入、`/tree`、RPC | ⏳ 未开始 |
+| M6 打磨（可选） | `/undo` 快照、图片输入、RPC（`/tree` 已完成） | ⏳ 部分完成 |
 
-任务拆分与完成记录在 [.task/archive/](.task/archive/)（001–015）。
+任务拆分与完成记录在 [.task/archive/](.task/archive/)（001–021）。
 
 ## 9. 文档索引
 
@@ -652,7 +656,7 @@ const result = await pi.ui.custom({
 | [README.md](README.md) | 本文件：介绍、安装、快速开始、配置、使用、架构 |
 | [FileTree.md](FileTree.md) | 实际仓库树与运行时文件，每个文件/目录的职责 |
 | [Standards.md](Standards.md) | 编码规范、pi 兼容契约、协议适配、TUI 与测试规范 |
-| [.task/archive/](.task/archive/) | 001–015 任务的拆分、决策与完成记录 |
+| [.task/archive/](.task/archive/) | 001–021 任务的拆分、决策与完成记录 |
 | [LICENSE](LICENSE) | MIT 许可 |
 
 **上游参考**

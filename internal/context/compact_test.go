@@ -244,3 +244,186 @@ func TestCompactNothingToCurate(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestOffloadWritesPageAndIndex(t *testing.T) {
+	dir := t.TempDir()
+	memoryDir := filepath.Join(dir, "memory")
+	messages := compactMessages()
+	compactor := &Compactor{
+		CountTokens: testCount,
+		ArchiveDir:  filepath.Join(dir, "outputs"),
+		MemoryDir:   memoryDir,
+		Now:         func() time.Time { return time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC) },
+		Curate:      testCuration,
+	}
+	result, err := compactor.Offload(context.Background(), messages)
+	if err != nil {
+		t.Fatalf("Offload: %v", err)
+	}
+	if result.Messages != nil {
+		t.Errorf("Offload must not return replacement messages: %+v", result.Messages)
+	}
+	if filepath.Base(result.PagePath) != "session-start.md" {
+		t.Errorf("page = %q", result.PagePath)
+	}
+	if !strings.Contains(result.Pointer, "session-start.md") {
+		t.Errorf("pointer = %q", result.Pointer)
+	}
+	if !strings.Contains(result.Pointer, "the older messages said a lot") {
+		t.Errorf("pointer dropped the gist: %q", result.Pointer)
+	}
+	page, err := os.ReadFile(result.PagePath)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if !strings.Contains(string(page), "verbatim detail") {
+		t.Errorf("page body = %s", page)
+	}
+	index, err := os.ReadFile(filepath.Join(memoryDir, IndexName))
+	if err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	if !strings.Contains(string(index), "[session-start](session-start.md)") {
+		t.Errorf("index = %s", index)
+	}
+	archived, err := Parse(mustReadFile(t, result.ArchivePath))
+	if err != nil {
+		t.Fatalf("parse archive: %v", err)
+	}
+	if len(archived.Messages) != len(messages) {
+		t.Errorf("archived messages = %d", len(archived.Messages))
+	}
+	if result.Usage.Output != 5 {
+		t.Errorf("usage = %+v", result.Usage)
+	}
+}
+
+func TestOffloadFailureWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	memoryDir := filepath.Join(dir, "memory")
+	compactor := &Compactor{
+		CountTokens: testCount,
+		ArchiveDir:  filepath.Join(dir, "outputs"),
+		MemoryDir:   memoryDir,
+		Curate: func(context.Context, []pi.Message) (Curation, pi.Usage, error) {
+			return Curation{}, pi.Usage{}, errors.New("model exploded")
+		},
+	}
+	if _, err := compactor.Offload(context.Background(), compactMessages()); err == nil {
+		t.Fatal("expected the curation error")
+	}
+	if _, err := os.Stat(filepath.Join(memoryDir, IndexName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("INDEX.md should not exist: %v", err)
+	}
+	entries, err := os.ReadDir(memoryDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read memory dir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".md") {
+			t.Errorf("orphan memory page: %s", entry.Name())
+		}
+	}
+}
+
+func TestOffloadMissingMemoryDirFails(t *testing.T) {
+	called := false
+	compactor := &Compactor{
+		CountTokens: testCount,
+		ArchiveDir:  t.TempDir(),
+		Curate: func(context.Context, []pi.Message) (Curation, pi.Usage, error) {
+			called = true
+			return Curation{}, pi.Usage{}, nil
+		},
+	}
+	if _, err := compactor.Offload(context.Background(), compactMessages()); err == nil {
+		t.Fatal("expected a missing memory directory error")
+	}
+	if called {
+		t.Error("curation must not run without a memory directory")
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
+// TestCompactTrailingToolResultStaysValid pins the fix for a cut that lands on
+// the last message when it is a tool result: the replacement must not start
+// with an unpaired result, and the page is only written for a valid context.
+func TestCompactTrailingToolResultStaysValid(t *testing.T) {
+	dir := t.TempDir()
+	memoryDir := filepath.Join(dir, "memory")
+	messages := []pi.Message{
+		pi.NewUserMessage(strings.Repeat("x", 400)),
+		pi.NewAssistantMessage(pi.NewToolCallBlock("call_1", "bash", nil)),
+		pi.NewToolResultMessage("call_1", "bash", strings.Repeat("y", 400), false),
+	}
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 10},
+		CountTokens: testCount,
+		ArchiveDir:  filepath.Join(dir, "outputs"),
+		MemoryDir:   memoryDir,
+		Curate:      testCuration,
+	}
+	result, err := compactor.Compact(context.Background(), messages)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if len(result.Messages) != 3 || result.Messages[0].Role != pi.RoleUser {
+		t.Fatalf("replacement = %+v, want the pointer plus the in-flight round", result.Messages)
+	}
+	if result.Messages[1].Role != pi.RoleAssistant || result.Messages[2].Role != pi.RoleToolResult {
+		t.Errorf("tool round was split: %+v", result.Messages[1:])
+	}
+	if calls := result.Messages[1].ToolCalls(); len(calls) != 1 || calls[0].ID != "call_1" {
+		t.Errorf("tool call = %+v", calls)
+	}
+	replacement := &Context{Version: Version, Messages: result.Messages}
+	if err := replacement.Validate(); err != nil {
+		t.Errorf("replacement does not validate: %v", err)
+	}
+	if _, err := os.Stat(result.PagePath); err != nil {
+		t.Errorf("page: %v", err)
+	}
+}
+
+// TestCompactInvalidReplacementWritesNothing pins the invariant that a
+// replacement which fails context validation never leaves a page or index row.
+func TestCompactInvalidReplacementWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	memoryDir := filepath.Join(dir, "memory")
+	messages := []pi.Message{
+		pi.NewUserMessage(strings.Repeat("x", 400)),
+		{Role: pi.RoleCustom, Content: []pi.ContentBlock{pi.NewTextBlock(strings.Repeat("y", 400))}},
+		pi.NewUserMessage("recent"),
+	}
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 8},
+		CountTokens: testCount,
+		ArchiveDir:  filepath.Join(dir, "outputs"),
+		MemoryDir:   memoryDir,
+		Curate:      testCuration,
+	}
+	_, err := compactor.Compact(context.Background(), messages)
+	if err == nil || !strings.Contains(err.Error(), "replacement context is invalid") {
+		t.Fatalf("err = %v, want the replacement validation error", err)
+	}
+	if _, err := os.Stat(filepath.Join(memoryDir, IndexName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("INDEX.md should not exist: %v", err)
+	}
+	entries, err := os.ReadDir(memoryDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read memory dir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".md") {
+			t.Errorf("invalid replacement left an orphan page: %s", entry.Name())
+		}
+	}
+}

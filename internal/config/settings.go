@@ -27,6 +27,7 @@ type Settings struct {
 	HideThinkingBlock      bool
 	FullscreenCopyOnSelect bool
 	Theme                  string
+	TreeFilterMode         string
 	Compaction             Compaction
 	Retry                  Retry
 	SessionDir             string
@@ -72,6 +73,7 @@ type Retry struct {
 const (
 	defaultThinkingLevel     = "medium"
 	defaultTheme             = "system"
+	defaultTreeFilterMode    = "default"
 	defaultReserveTokens     = 32768
 	defaultKeepRecentTokens  = 40000
 	defaultHTTPIdleTimeoutMs = 300000
@@ -152,6 +154,11 @@ func (s *Settings) decode() {
 	s.Theme = defaultTheme
 	if v := asString(s.raw["theme"]); v != "" {
 		s.Theme = v
+	}
+	s.TreeFilterMode = defaultTreeFilterMode
+	switch v := asString(s.raw["treeFilterMode"]); v {
+	case "default", "no-tools", "user-only", "labeled-only", "all":
+		s.TreeFilterMode = v
 	}
 
 	s.Compaction = Compaction{
