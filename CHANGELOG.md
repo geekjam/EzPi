@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### 新增
 
 - 仪表盘行补上 `msgs <N>`（当前 `context.json` 的消息条数）；上下文窗口利用率超过 76% 时
@@ -19,6 +21,17 @@
   编辑回报、仪表盘字段与 76% 精简提醒；实测 preamble 259 → 382 token，system 总计 427，
   加 bash 工具描述 537。
 
+### 回撤
+
+- 上一版 [0.4.0] 整体回撤（见其 [YANKED] 标记）：实现未进入 `main`，本版不包含 v0.4.0 的
+  压缩阈值校准（`internal/agent/usage.go`）、`journal.jsonl` 的 `context_edit`/`compaction`
+  审计行、bash 大输出落盘与摘要重试；其中仪表盘 `msgs`、上下文改写回执已按新实现重新落地。
+
+### 修复
+
+- TUI 的 Markdown 列表不再因主题只覆盖颜色而丢掉圆点与序号（glamour 的 `Item`/`Enumeration`
+  显式保留 `BlockPrefix`）。
+
 ### 文档
 
 - README §1/§5.7/§6.3/§6.4 与 Standards §7.1/§7.2/§7.3/§8.1 同步新的仪表盘字段、编辑回报、
@@ -28,7 +41,7 @@
 
 > 该版本已回撤：实现未进入 `main`（主线基于 v0.3.0 重做），tag `v0.4.0`
 > 仅作历史保留，下列条目不再代表当前代码；仍在计划内的能力已在
-> [Unreleased] 中按新实现重新记录。版本号不复用，后续发布从 0.5.0 继续。
+> [0.5.0] 中按新实现重新记录。版本号不复用，后续发布从 0.5.0 继续。
 
 ### 新增
 
@@ -136,7 +149,8 @@
 - Windows 剪贴板写入改为 UTF-16，修复中文粘贴乱码。
 - 加固 agent 循环，长会话下不再因单轮异常中断。
 
-[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.5.0
 [0.4.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/geekjam/EzPi/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/geekjam/EzPi/compare/v0.1.0...v0.2.0
