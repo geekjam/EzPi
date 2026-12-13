@@ -106,7 +106,7 @@ func TestAgentRunsMCPTool(t *testing.T) {
 		t.Fatalf("bash.New: %v", err)
 	}
 	sections, err := prompt.Build(prompt.Options{
-		AgentDir: dir, Cwd: dir, ContextPath: filepath.Join(dir, "context.json"),
+		AgentDir: dir, Cwd: dir, MemoryDir: filepath.Join(dir, "memory"),
 		MCP: []prompt.MCPServerInfo{{Name: "fake", Prefix: "fake", Tools: 1}},
 	})
 	if err != nil {

@@ -38,7 +38,7 @@ func TestBuiltinCommandsAreUnique(t *testing.T) {
 		seen[command.Name] = true
 	}
 	for _, required := range []string{"model", "thinking", "settings", "resume", "name", "fork",
-		"compact", "context", "skills", "mcp", "trust", "init", "reload", "quit"} {
+		"compact", "memory", "skills", "mcp", "trust", "init", "reload", "quit"} {
 		if !seen[required] {
 			t.Errorf("command /%s is missing", required)
 		}

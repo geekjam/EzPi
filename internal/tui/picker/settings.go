@@ -14,20 +14,19 @@ type SettingsItem struct {
 }
 
 // Settings is the /settings menu: theme, thinking, compaction, status line,
-// meter, and the extension host switch (README.md §5.3).
+// and the extension host switch (README.md §5.3).
 type Settings struct {
 	list  *List
 	items []*SettingsItem
 }
 
 // NewSettings builds the settings menu from current values.
-func NewSettings(themes, thinking []string, theme, thinkingLevel string, compaction, statusLine, meter, extensions bool) *Settings {
+func NewSettings(themes, thinking []string, theme, thinkingLevel string, compaction, statusLine, extensions bool) *Settings {
 	items := []*SettingsItem{
 		{Key: "theme", Label: "Theme", Values: themes, Value: theme},
 		{Key: "thinking", Label: "Thinking", Values: thinking, Value: thinkingLevel},
 		{Key: "compaction", Label: "Auto compaction", Values: []string{"off", "on"}, Value: onOff(compaction)},
 		{Key: "statusLine", Label: "Status line", Values: []string{"on", "off"}, Value: onOff(statusLine)},
-		{Key: "meter", Label: "Meter", Values: []string{"on", "off"}, Value: onOff(meter)},
 		{Key: "extensions", Label: "Extensions", Values: []string{"off", "on"}, Value: onOff(extensions)},
 	}
 	s := &Settings{list: NewList("Settings"), items: items}

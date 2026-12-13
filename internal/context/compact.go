@@ -4,16 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cnjam/ezpi/internal/pi"
 )
 
-// Compaction sentinel errors.
+// Memory curation sentinel errors.
 var (
-	ErrNoCompactionNeeded = errors.New("context does not need compaction")
-	ErrNothingToSummarize = errors.New("nothing to summarize")
-	ErrNotShrinking       = errors.New("compaction did not shrink the context")
+	ErrNoCompactionNeeded = errors.New("context does not need curation")
+	ErrNothingToCurate    = errors.New("nothing to curate")
+	ErrNotShrinking       = errors.New("curation did not shrink the context")
 )
 
 // CompactionConfig mirrors settings.compaction plus the model window.
@@ -24,7 +26,7 @@ type CompactionConfig struct {
 	ContextWindow    int
 }
 
-// Threshold returns the token count above which compaction starts.
+// Threshold returns the token count above which curation starts.
 func (c CompactionConfig) Threshold() int {
 	if c.ContextWindow <= 0 {
 		return 0
@@ -44,32 +46,37 @@ func (c CompactionConfig) Needed(tokens int) bool {
 	return tokens > c.Threshold()
 }
 
-// SummaryFunc generates a summary of the given messages. It must not use
+// CurateFunc writes a memory page for the given messages. It must not use
 // tools (Standards.md §7.3).
-type SummaryFunc func(ctx context.Context, messages []pi.Message) (string, pi.Usage, error)
+type CurateFunc func(ctx context.Context, messages []pi.Message) (Curation, pi.Usage, error)
 
-// CompactionResult is the outcome of one successful compaction.
+// CompactionResult is the outcome of one successful curation.
 type CompactionResult struct {
 	Messages     []pi.Message
-	Summary      string
+	Curation     Curation
+	PagePath     string
+	Pointer      string
 	TokensBefore int
 	TokensAfter  int
 	Usage        pi.Usage
 	ArchivePath  string
 }
 
-// Compactor applies rolling summarization.
+// Compactor turns older messages into a memory page, keeping the recent tail.
+// The original context is archived before the curation request; a failed or
+// non-shrinking result is returned as an error and must not replace the live
+// context.
 type Compactor struct {
 	Config      CompactionConfig
 	CountTokens func([]pi.Message) int
-	Summarize   SummaryFunc
+	Curate      CurateFunc
 	ArchiveDir  string
+	MemoryDir   string
 	Now         func() time.Time
 }
 
-// Compact summarizes older messages, keeping the recent tail. The original
-// context is archived before the summary request; a failed or non-shrinking
-// result is returned as an error and must not replace the live context.
+// Compact curates messages[:cut] into a memory page and replaces them with a
+// pointer message.
 func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*CompactionResult, error) {
 	count := c.CountTokens
 	if count == nil {
@@ -78,7 +85,7 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	before := count(messages)
 	cut := c.cutPoint(messages, count)
 	if cut <= 0 {
-		return nil, ErrNothingToSummarize
+		return nil, ErrNothingToCurate
 	}
 	now := time.Now()
 	if c.Now != nil {
@@ -89,14 +96,19 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	if err != nil {
 		return nil, fmt.Errorf("archive context: %w", err)
 	}
-	summary, usage, err := c.Summarize(ctx, messages[:cut])
+	curation, usage, err := c.Curate(ctx, messages[:cut])
 	if err != nil {
 		return nil, err
 	}
+	name, err := resolveTopic(c.MemoryDir, curation.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("curate: %w", err)
+	}
+	pointer := buildPointer(curation.Topic, count(messages[:cut]), name, curation.Gist)
+	head := pi.NewUserMessage(pointer)
+	head.Timestamp = now.UnixMilli()
 	newMessages := make([]pi.Message, 0, len(messages)-cut+1)
-	summaryMessage := pi.NewUserMessage(summaryPrefix(summary))
-	summaryMessage.Timestamp = now.UnixMilli()
-	newMessages = append(newMessages, summaryMessage)
+	newMessages = append(newMessages, head)
 	for _, message := range messages[cut:] {
 		newMessages = append(newMessages, message.Clone())
 	}
@@ -104,14 +116,39 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	if after >= before {
 		return nil, fmt.Errorf("%w: %d -> %d tokens", ErrNotShrinking, before, after)
 	}
+	// Only persist the page once the replacement is known to shrink the
+	// context, so a rejected curation leaves no orphan file behind.
+	pagePath, err := c.writeMemory(name, curation, now, archivePath, len(messages[:cut]))
+	if err != nil {
+		return nil, err
+	}
 	return &CompactionResult{
 		Messages:     newMessages,
-		Summary:      summary,
+		Curation:     curation,
+		PagePath:     pagePath,
+		Pointer:      pointer,
 		TokensBefore: before,
 		TokensAfter:  after,
 		Usage:        usage,
 		ArchivePath:  archivePath,
 	}, nil
+}
+
+// writeMemory persists the curation as a memory page and adds its index row.
+func (c *Compactor) writeMemory(name string, curation Curation, now time.Time, archivePath string, offloaded int) (string, error) {
+	if c.MemoryDir == "" {
+		return "", errors.New("curate: memory directory is not configured")
+	}
+	scope := fmt.Sprintf("%d messages", offloaded)
+	meta := PageMeta{Scope: scope, Archived: filepath.Base(archivePath), Now: now}
+	pagePath, err := writePage(c.MemoryDir, name, curation, meta)
+	if err != nil {
+		return "", fmt.Errorf("curate: %w", err)
+	}
+	// The page is the source of truth: a failed index append only costs a
+	// lookup, and RebuildIndex can repair it.
+	_ = appendIndex(c.MemoryDir, indexRow{Name: strings.TrimSuffix(name, ".md"), Scope: scope, Gist: curation.Gist})
+	return pagePath, nil
 }
 
 // cutPoint walks backwards until keepRecentTokens is reached and returns the
@@ -139,10 +176,6 @@ func (c *Compactor) cutPoint(messages []pi.Message, count func([]pi.Message) int
 		cut++
 	}
 	return cut
-}
-
-func summaryPrefix(summary string) string {
-	return "[Summary of earlier conversation]\n\n" + summary
 }
 
 func cloneMessages(messages []pi.Message) []pi.Message {

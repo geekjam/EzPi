@@ -30,8 +30,8 @@ var builtinCommands = []CommandInfo{
 	{Name: "fork", Description: "fork the session from here", ArgsHint: ""},
 	{Name: "clone", Description: "copy the session", ArgsHint: ""},
 	{Name: "session", Description: "session information", ArgsHint: ""},
-	{Name: "compact", Description: "compact the context", ArgsHint: "[instructions]"},
-	{Name: "context", Description: "edit context.json in $EDITOR", ArgsHint: ""},
+	{Name: "compact", Description: "curate older messages into a memory page", ArgsHint: "[instructions]"},
+	{Name: "memory", Description: "open the memory pages folder", ArgsHint: ""},
 	{Name: "copy", Description: "copy the last reply", ArgsHint: ""},
 	{Name: "export", Description: "export the session", ArgsHint: "[path]"},
 	{Name: "trust", Description: "save the trust decision for this directory", ArgsHint: ""},
@@ -146,8 +146,8 @@ func (a *App) executeCommand(name, args string) tea.Cmd {
 			a.note("note: custom compaction instructions are not supported yet")
 		}
 		return a.compact()
-	case "context":
-		path := a.meta.ContextPath
+	case "memory":
+		path := a.meta.MemoryDir
 		host := a.host
 		return func() tea.Msg { return pathDoneMsg{err: host.OpenPath(path)} }
 	case "copy":

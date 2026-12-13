@@ -144,7 +144,7 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 		if writeErr := probeWritable(stateDir); writeErr != nil {
 			rep.line("state dir", fmt.Sprintf("%s (%v)", stateDir, writeErr), "error")
 		} else {
-			rep.line("state dir", stateDir+" (writable, context.json and journal.jsonl)", "ok")
+			rep.line("state dir", stateDir+" (writable, context.json, memory/ and journal.jsonl)", "ok")
 		}
 	}
 

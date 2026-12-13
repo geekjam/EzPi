@@ -17,8 +17,10 @@ import (
 //go:embed prompt.md
 var builtinPrompt string
 
-// ContextPathPlaceholder is replaced with the session's editable context path.
-const ContextPathPlaceholder = "{{CONTEXT_PATH}}"
+// MemoryDirPlaceholder is replaced with the session's memory page directory.
+// The pages live in the session state directory, so the placeholder carries an
+// absolute path the model can open from any working directory.
+const MemoryDirPlaceholder = "{{MEMORY_DIR}}"
 
 // ToolsNotePlaceholder is replaced with the tool description of the session.
 const ToolsNotePlaceholder = "{{TOOLS_NOTE}}"
@@ -39,9 +41,9 @@ type SkillLine struct {
 
 // Options configure Build.
 type Options struct {
-	AgentDir    string
-	Cwd         string
-	ContextPath string
+	AgentDir  string
+	Cwd       string
+	MemoryDir string
 	// Trusted loads project instruction files. Non-interactive runs pass
 	// false until the trust store is wired up (task 006).
 	Trusted bool
@@ -70,7 +72,7 @@ type Sections struct {
 
 // Build assembles the prompt sections.
 func Build(opts Options) (*Sections, error) {
-	preamble, err := loadPreamble(opts.AgentDir, opts.ContextPath, toolsNote(opts.MCP, opts.Extensions))
+	preamble, err := loadPreamble(opts.AgentDir, opts.MemoryDir, toolsNote(opts.MCP, opts.Extensions))
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +125,7 @@ func (s *Sections) System() string {
 	return strings.Join(parts, "\n\n")
 }
 
-func loadPreamble(agentDir, contextPath, toolsNote string) (string, error) {
+func loadPreamble(agentDir, memoryDir, toolsNote string) (string, error) {
 	text := builtinPrompt
 	if agentDir != "" {
 		if data, err := os.ReadFile(filepath.Join(agentDir, "SYSTEM.md")); err == nil {
@@ -132,7 +134,7 @@ func loadPreamble(agentDir, contextPath, toolsNote string) (string, error) {
 			return "", fmt.Errorf("read SYSTEM.md: %w", err)
 		}
 	}
-	text = strings.ReplaceAll(text, ContextPathPlaceholder, contextPath)
+	text = strings.ReplaceAll(text, MemoryDirPlaceholder, memoryDir)
 	text = strings.TrimSpace(text)
 
 	if agentDir != "" {

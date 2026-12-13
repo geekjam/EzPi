@@ -14,19 +14,18 @@ type EventType string
 
 // Event types shared by the TUI and --json output.
 const (
-	EventSession          EventType = "session"
-	EventModelCall        EventType = "model_call"
-	EventText             EventType = "text"
-	EventReasoning        EventType = "reasoning"
-	EventToolStart        EventType = "tool_start"
-	EventToolEnd          EventType = "tool_end"
-	EventUsage            EventType = "usage"
-	EventRetry            EventType = "retry"
-	EventContextEdit      EventType = "context_edit"
-	EventCompactionStart  EventType = "compaction_start"
-	EventCompaction       EventType = "compaction"
-	EventCompactionFailed EventType = "compaction_failed"
-	EventResult           EventType = "result"
+	EventSession           EventType = "session"
+	EventModelCall         EventType = "model_call"
+	EventText              EventType = "text"
+	EventReasoning         EventType = "reasoning"
+	EventToolStart         EventType = "tool_start"
+	EventToolEnd           EventType = "tool_end"
+	EventUsage             EventType = "usage"
+	EventRetry             EventType = "retry"
+	EventMemoryCurateStart EventType = "memory_curate_start"
+	EventMemoryCurated     EventType = "memory_curated"
+	EventMemoryCurateFail  EventType = "memory_curate_failed"
+	EventResult            EventType = "result"
 	// EventMessage reports a message injected from the queue (a follow-up).
 	EventMessage EventType = "message"
 )
@@ -65,31 +64,21 @@ type RetryEvent struct {
 	Attempt int
 }
 
-// ContextEditEvent reports that context.json changed on disk. Failed marks an
-// edit that did not validate; the framework kept the last valid version and
-// appended a note.
-type ContextEditEvent struct {
-	BeforeTokens int
-	AfterTokens  int
-	BeforeCount  int
-	AfterCount   int
-	When         string
-	Failed       bool
-	Error        string
-}
-
-// CompactionEvent reports compaction progress. Start events fill Reason and
-// EstimatedTokens; success fills TokensBefore/TokensAfter/Summary/Archive/Usage;
-// failure fills Reason and Error.
+// CompactionEvent reports memory curation progress. Start events fill Reason
+// and EstimatedTokens; success fills TokensBefore/TokensAfter/Summary/Page/
+// Archive/Usage; failure fills Reason and Error.
 type CompactionEvent struct {
 	Reason          string
 	EstimatedTokens int
 	TokensBefore    int
 	TokensAfter     int
-	Summary         string
-	Archive         string
-	Usage           *pi.Usage
-	Error           string
+	// Summary is the pointer text left in context.json.
+	Summary string
+	// Page is the memory page that received the offloaded messages.
+	Page    string
+	Archive string
+	Usage   *pi.Usage
+	Error   string
 }
 
 // ResultEvent is the final event of a run.
@@ -118,13 +107,12 @@ type Event struct {
 	// ("Thinking", "Running go test ./..."). The TUI shows it on the working
 	// line; an empty value means "keep the current phrase". Headless output
 	// ignores it. See activity.go.
-	Activity    string
-	Tool        *ToolEvent
-	Retry       *RetryEvent
-	Usage       *pi.Usage
-	ContextEdit *ContextEditEvent
-	Compaction  *CompactionEvent
-	Result      *ResultEvent
+	Activity   string
+	Tool       *ToolEvent
+	Retry      *RetryEvent
+	Usage      *pi.Usage
+	Compaction *CompactionEvent
+	Result     *ResultEvent
 	// Message carries a message injected from the queue; Queued marks it as
 	// such. The initial prompt is not reported this way.
 	Message *pi.Message

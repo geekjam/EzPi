@@ -44,7 +44,7 @@ ezpi/
 │   ├── config/                   # pi 配置的读取/写回（含 JSONC）
 │   │   ├── jsonc.go              # 与 pi 的 stripJsonComments 行为完全一致的解析前处理
 │   │   ├── paths.go              # agent dir、session dir、会话目录/文件名规则
-│   │   ├── state.go              # 每会话状态目录：context.json、journal、outputs
+│   │   ├── state.go              # 每会话状态目录：context.json、memory、journal、outputs
 │   │   ├── settings.go           # settings.json 子集 + 未知键保留写回
 │   │   ├── models.go             # models.json（providers/models/modelOverrides/compat 子集）
 │   │   ├── auth.go               # auth.json（api_key；$ENV 与 !命令 取值；0600）
@@ -77,22 +77,22 @@ ezpi/
 │   │   └── fake/                 # 测试用假 provider（脚本化响应）
 │   ├── agent/                    # agent 循环（不认识界面）
 │   │   ├── agent.go              # 会话级状态：模型、上下文、工具、限额
-│   │   ├── context.go            # 上下文接线、变更检查、压缩、仪表盘事件
+│   │   ├── context.go            # 上下文接线、记忆页策展
 │   │   ├── turn.go               # 单轮：组装请求 → 流式 → 工具 → 落盘
 │   │   ├── retry.go              # 退避、Retry-After、中断流重试
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
 │   │   ├── events.go             # 对外事件（TUI 与 --json 共用）
 │   │   ├── activity.go           # 工作行文案（活动短语、bash 命令单行化）
 │   │   └── queue.go              # steering / follow-up 消息队列
-│   ├── context/                  # 模型可编辑上下文
-│   │   ├── context.go            # context.json 读写、规范化、备份
+│   ├── context/                  # 框架维护的上下文与记忆页
+│   │   ├── context.go            # context.json 读写、规范化
 │   │   ├── validate.go           # 角色/工具配对/图片裁剪校验
-│   │   ├── watch.go              # mtime+size+hash 变更检测
-│   │   ├── edit.go               # 变更应用、before/after token 统计、事件
-│   │   ├── compact.go            # 自动压缩与最后兜底压缩
-│   │   └── archive.go            # outputs/compaction-*.json 归档
-│   ├── meter/                    # 仪表盘
-│   │   ├── meter.go              # 累计 token/费用/耗时，生成仪表盘行
+│   │   ├── store.go              # Store：Append/Replace/备份（框架是唯一写入者）
+│   │   ├── memory.go             # 记忆页、INDEX.md 索引、指针生成
+│   │   ├── compact.go            # 阈值策展、cutPoint、ErrNotShrinking 保护
+│   │   └── archive.go            # outputs/memory-archive-*.json 归档
+│   ├── meter/                    # 用量与费用（只给界面）
+│   │   ├── meter.go              # 累计 token/费用；不生成给模型的文本
 │   │   ├── pricing.go            # models.json cost + 内置价格表
 │   │   └── tokens.go             # 粗略 token 估算（窗口兜底判断用）
 │   ├── tool/                     # 工具层
@@ -160,7 +160,7 @@ ezpi/
 │   │   ├── print.go              # -p：过程到 stderr，总结到 stdout
 │   │   └── json.go               # --json：schema 1 事件流
 │   ├── log/
-│   │   ├── journal.go            # journal.jsonl（模型调用、重试、压缩）
+│   │   ├── journal.go            # journal.jsonl（模型调用、重试、策展）
 │   │   └── redact.go             # 密钥脱敏（日志与导出的唯一出口）
 │   └── version/
 │       └── version.go            # 版本号（ldflags 注入，单一来源）
@@ -231,14 +231,15 @@ ezpi 的配置根是自己的 agent 目录（`EZPI_AGENT_DIR` / `PI_CODING_AGENT
 
 ```text
 <agent-dir>/
-├── ezpi.json                    可选，ezpi 自己的设置（bash 超时、限额、meter；hooks 已解析但 v1 不执行）
+├── ezpi.json                    可选，ezpi 自己的设置（bash 超时、限额；hooks 已解析但 v1 不执行）
 └── sessions/--<path>--/
     ├── <时间戳>_<session-id>.jsonl   会话 JSONL（权威记录）
     └── <session-id>/                运行期辅助数据，与 JSONL 并排
-        ├── context.json             模型可编辑的上下文（权威版本）
+        ├── context.json             框架维护的上下文（权威版本）
         ├── context.bak.json         上一份通过校验的版本
-        ├── journal.jsonl            模型调用日志（token/费用/耗时/重试/压缩）
-        └── outputs/                 detached 命令日志、压缩归档
+        ├── memory/                  记忆页：INDEX.md 索引 + <主题>.md
+        ├── journal.jsonl            模型调用日志（token/费用/耗时/重试/策展）
+        └── outputs/                 detached 命令日志、外置前归档
 ```
 
 会话的**权威记录**始终是 JSONL；`<session-id>/` 只是运行期辅助数据，删除它不影响会话能 resume（上下文会从 JSONL 重建）。`ezpi sessions rm` 与 TUI 删除会话时两半一起进 `.trash/`。

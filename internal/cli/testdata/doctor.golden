@@ -7,7 +7,7 @@ models.json    ok    2 provider(s), 2 model(s)
 auth.json      ok    1 credential(s)
 shell          ok    $TMP/bin/bash (settings.shellPath)
 session dir    ok    $TMP/sessions (writable)
-state dir      ok    $TMP/sessions/--$CWD-- (writable, context.json and journal.jsonl)
+state dir      ok    $TMP/sessions/--$CWD-- (writable, context.json, memory/ and journal.jsonl)
 trust          ok    no project resources
 skills         ok    0 user, 0 project
 prompts        ok    0 template(s)

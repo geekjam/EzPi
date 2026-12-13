@@ -20,19 +20,19 @@ func testCount(messages []pi.Message) int {
 	return total
 }
 
-func openTestManager(t *testing.T, dir string) (*Manager, string, string) {
+func openTestStore(t *testing.T, dir string) (*Store, string, string) {
 	t.Helper()
 	path := filepath.Join(dir, "context.json")
 	backup := filepath.Join(dir, "context.bak.json")
-	manager, err := OpenManager(path, backup, testCount, NormalizeOptions{
+	store, err := OpenStore(path, backup, NormalizeOptions{
 		API: "anthropic-messages", Provider: "anthropic", Model: "claude-sonnet-5",
 		ModelInput: []string{"text", "image"},
 		Now:        time.UnixMilli(1_700_000_000_000),
 	})
 	if err != nil {
-		t.Fatalf("OpenManager: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
-	return manager, path, backup
+	return store, path, backup
 }
 
 func TestContextRoundTrip(t *testing.T) {
@@ -63,11 +63,11 @@ func TestContextRoundTrip(t *testing.T) {
 	}
 }
 
-func TestOpenManagerCreatesMissingFile(t *testing.T) {
+func TestOpenStoreCreatesMissingFile(t *testing.T) {
 	dir := t.TempDir()
-	manager, path, backup := openTestManager(t, dir)
-	if len(manager.Current.Messages) != 0 {
-		t.Errorf("messages = %d", len(manager.Current.Messages))
+	store, path, backup := openTestStore(t, dir)
+	if len(store.Current.Messages) != 0 {
+		t.Errorf("messages = %d", len(store.Current.Messages))
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -82,89 +82,14 @@ func TestOpenManagerCreatesMissingFile(t *testing.T) {
 	}
 }
 
-func TestManagerDetectsModelEdit(t *testing.T) {
-	manager, path, _ := openTestManager(t, t.TempDir())
-	if err := manager.Append(pi.NewUserMessage("original question")); err != nil {
+func TestStoreReplaceWritesBackup(t *testing.T) {
+	store, path, backup := openTestStore(t, t.TempDir())
+	if err := store.Append(pi.NewUserMessage("previous")); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
-	// The model rewrites context.json through bash.
-	edited := &Context{Version: Version, Messages: []pi.Message{pi.NewUserMessage("short")}}
-	edited.Messages[0].Timestamp = 123
-	data, _ := edited.Marshal()
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatalf("write edit: %v", err)
-	}
-	result, err := manager.Check("before_request")
-	if err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-	if !result.Changed || result.Failed {
-		t.Fatalf("result = %+v", result)
-	}
-	if result.When != "before_request" || result.BeforeTokens <= result.AfterTokens {
-		t.Errorf("result = %+v", result)
-	}
-	if result.BeforeCount != 1 || result.AfterCount != 1 {
-		t.Errorf("counts = %d → %d, want 1 → 1", result.BeforeCount, result.AfterCount)
-	}
-	if len(manager.Current.Messages) != 1 || manager.Current.Messages[0].TextContent() != "short" {
-		t.Errorf("current = %+v", manager.Current.Messages)
-	}
-}
-
-func TestManagerFailedEditKeepsLastValidVersion(t *testing.T) {
-	manager, path, backup := openTestManager(t, t.TempDir())
-	if err := manager.Append(pi.NewUserMessage("valid")); err != nil {
-		t.Fatalf("Append: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
-		t.Fatalf("write broken: %v", err)
-	}
-	result, err := manager.Check("after_tool")
-	if err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-	if !result.Changed || !result.Failed || result.Err == nil {
-		t.Fatalf("result = %+v", result)
-	}
-	if len(manager.Current.Messages) != 1 || manager.Current.Messages[0].TextContent() != "valid" {
-		t.Fatalf("last valid version changed: %+v", manager.Current.Messages)
-	}
-	if !strings.HasPrefix(result.Note, NotePrefix) || !strings.Contains(result.Note, "using the last valid version") {
-		t.Errorf("note = %q", result.Note)
-	}
-	if result.AfterTokens <= result.BeforeTokens {
-		t.Errorf("note tokens were not counted: %+v", result)
-	}
-	// The agent appends the note in protocol order; that saves the file.
-	if err := manager.Append(pi.NewUserMessage(result.Note)); err != nil {
-		t.Fatalf("Append note: %v", err)
-	}
-	reloaded, err := Load(path)
-	if err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	if len(reloaded.Messages) != 2 || reloaded.Messages[0].TextContent() != "valid" {
-		t.Errorf("reloaded = %+v", reloaded.Messages)
-	}
-	// A failed edit does not overwrite the backup.
-	if _, err := os.Stat(backup); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("backup should not exist after a failed edit: %v", err)
-	}
-}
-
-func TestManagerSuccessfulEditWritesBackup(t *testing.T) {
-	manager, path, backup := openTestManager(t, t.TempDir())
-	if err := manager.Append(pi.NewUserMessage("previous")); err != nil {
-		t.Fatalf("Append: %v", err)
-	}
-	edited := &Context{Version: Version, Messages: []pi.Message{pi.NewUserMessage("next")}}
-	data, _ := edited.Marshal()
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatalf("write edit: %v", err)
-	}
-	if _, err := manager.Check("before_request"); err != nil {
-		t.Fatalf("Check: %v", err)
+	next := &Context{Version: Version, Messages: []pi.Message{pi.NewUserMessage("next")}}
+	if err := store.Replace(next); err != nil {
+		t.Fatalf("Replace: %v", err)
 	}
 	previous, err := Load(backup)
 	if err != nil {
@@ -173,27 +98,53 @@ func TestManagerSuccessfulEditWritesBackup(t *testing.T) {
 	if len(previous.Messages) != 1 || previous.Messages[0].TextContent() != "previous" {
 		t.Errorf("backup = %+v", previous.Messages)
 	}
+	current, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(current.Messages) != 1 || current.Messages[0].TextContent() != "next" {
+		t.Errorf("current = %+v", current.Messages)
+	}
 }
 
-func TestManagerIgnoresIdenticalRewrite(t *testing.T) {
-	manager, path, _ := openTestManager(t, t.TempDir())
-	if err := manager.Append(pi.NewUserMessage("stable")); err != nil {
+func TestStoreReplaceRejectsInvalidContext(t *testing.T) {
+	store, _, backup := openTestStore(t, t.TempDir())
+	if err := store.Append(pi.NewUserMessage("keep")); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
-	data, err := os.ReadFile(path)
+	broken := &Context{Version: Version, Messages: []pi.Message{
+		{Role: pi.RoleToolResult, ToolCallID: "missing"},
+	}}
+	if err := store.Replace(broken); err == nil {
+		t.Fatal("Replace accepted an invalid context")
+	}
+	if len(store.Current.Messages) != 1 || store.Current.Messages[0].TextContent() != "keep" {
+		t.Errorf("live context changed: %+v", store.Current.Messages)
+	}
+	if _, err := os.Stat(backup); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("backup should not exist after a rejected replace: %v", err)
+	}
+}
+
+func TestStoreIgnoresExternalRewrite(t *testing.T) {
+	store, path, _ := openTestStore(t, t.TempDir())
+	if err := store.Append(pi.NewUserMessage("stable")); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	// The framework is the only writer: an outside rewrite is overwritten by
+	// the next save instead of being picked up.
+	if err := os.WriteFile(path, []byte(`{"version":1,"messages":[]}`), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := Load(path)
 	if err != nil {
-		t.Fatalf("read: %v", err)
+		t.Fatalf("reload: %v", err)
 	}
-	// Same bytes, possibly a new timestamp on the filesystem.
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatalf("rewrite: %v", err)
-	}
-	result, err := manager.Check("before_request")
-	if err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-	if result.Changed {
-		t.Errorf("identical content reported as changed: %+v", result)
+	if len(reloaded.Messages) != 1 || reloaded.Messages[0].TextContent() != "stable" {
+		t.Errorf("reloaded = %+v", reloaded.Messages)
 	}
 }
 

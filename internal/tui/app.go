@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -47,11 +48,10 @@ type Meta struct {
 	AgentDir    string
 	SessionID   string
 	SessionPath string
-	ContextPath string
+	MemoryDir   string
 	ThemeName   string
 
 	HideThinking      bool
-	Meter             bool
 	Extensions        bool
 	CompactionEnabled bool
 	StatusLine        bool
@@ -1180,8 +1180,6 @@ func (a *App) applySetting(key, value string) tea.Cmd {
 		}
 	case "statusLine":
 		a.showStatus = value == "on"
-	case "meter":
-		a.meta.Meter = value == "on"
 	case "extensions":
 		a.meta.Extensions = value == "on"
 	case "compaction":
@@ -1386,25 +1384,16 @@ func (a *App) applyEvent(event agent.Event) {
 		if event.Retry != nil {
 			a.note(fmt.Sprintf("retrying (%s, attempt %d, wait %.0fs)", event.Retry.Reason, event.Retry.Attempt, event.Retry.WaitS))
 		}
-	case agent.EventContextEdit:
-		if event.ContextEdit != nil {
-			if event.ContextEdit.Failed {
-				a.note("context edit rejected: " + event.ContextEdit.Error)
-			} else {
-				a.note(fmt.Sprintf("context edited: %d → %d messages, %d → %d tokens",
-					event.ContextEdit.BeforeCount, event.ContextEdit.AfterCount,
-					event.ContextEdit.BeforeTokens, event.ContextEdit.AfterTokens))
-			}
-		}
-	case agent.EventCompactionStart:
-		a.note("compacting context…")
-	case agent.EventCompaction:
+	case agent.EventMemoryCurateStart:
+		a.note("curating memory page…")
+	case agent.EventMemoryCurated:
 		if event.Compaction != nil {
-			a.note(fmt.Sprintf("context compacted: %d → %d tokens", event.Compaction.TokensBefore, event.Compaction.TokensAfter))
+			a.note(fmt.Sprintf("memory page written: %d → %d tokens · %s",
+				event.Compaction.TokensBefore, event.Compaction.TokensAfter, filepath.Base(event.Compaction.Page)))
 		}
-	case agent.EventCompactionFailed:
+	case agent.EventMemoryCurateFail:
 		if event.Compaction != nil {
-			a.note("compaction failed: " + event.Compaction.Error)
+			a.note("memory curation failed: " + event.Compaction.Error)
 		}
 	case agent.EventResult:
 		if event.Result != nil {
@@ -1640,7 +1629,7 @@ func (a *App) openSettings() {
 		themes = BuiltinNames()
 	}
 	a.settings = picker.NewSettings(themes, a.thinkingLevels, a.meta.ThemeName, a.meta.Thinking,
-		a.meta.CompactionEnabled, a.showStatus, a.meta.Meter, a.meta.Extensions)
+		a.meta.CompactionEnabled, a.showStatus, a.meta.Extensions)
 	a.overlay = overlaySettings
 }
 

@@ -133,9 +133,10 @@ func TestE2ESessionsContinueResumeFork(t *testing.T) {
 	if first.Session["resumed"] != false {
 		t.Errorf("first run resumed = %v", first.Session["resumed"])
 	}
-	// system + user + assistant + the hidden meter dashboard line
-	if entries := readSessionEntries(t, firstPath); len(entries) != 4 {
-		t.Fatalf("first run entries = %d, want 4", len(entries))
+	// system + user + assistant (usage is reported to the interface, not
+	// written into the session or the context).
+	if entries := readSessionEntries(t, firstPath); len(entries) != 3 {
+		t.Fatalf("first run entries = %d, want 3", len(entries))
 	}
 
 	// -c continues the most recent session for this directory.
@@ -144,10 +145,10 @@ func TestE2ESessionsContinueResumeFork(t *testing.T) {
 		t.Errorf("continue session = %#v", continued.Session)
 	}
 	entries := readSessionEntries(t, firstPath)
-	if len(entries) != 7 {
-		t.Fatalf("continued entries = %d, want 7", len(entries))
+	if len(entries) != 5 {
+		t.Fatalf("continued entries = %d, want 5", len(entries))
 	}
-	if entries[4].Message.Role != pi.RoleUser || entries[5].Message.Role != pi.RoleAssistant {
+	if entries[3].Message.Role != pi.RoleUser || entries[4].Message.Role != pi.RoleAssistant {
 		t.Errorf("continued entry roles = %s/%s", entries[4].Message.Role, entries[5].Message.Role)
 	}
 
@@ -161,8 +162,8 @@ func TestE2ESessionsContinueResumeFork(t *testing.T) {
 	if resumed.Session["path"] != firstPath || resumed.Session["resumed"] != true {
 		t.Errorf("resume session = %#v", resumed.Session)
 	}
-	if entries := readSessionEntries(t, firstPath); len(entries) != 10 {
-		t.Fatalf("resumed entries = %d, want 10", len(entries))
+	if entries := readSessionEntries(t, firstPath); len(entries) != 7 {
+		t.Fatalf("resumed entries = %d, want 7", len(entries))
 	}
 
 	// --fork copies the branch into a new session with parentSession set.
@@ -178,10 +179,10 @@ func TestE2ESessionsContinueResumeFork(t *testing.T) {
 	if fork.Header().ParentSession != firstPath {
 		t.Errorf("parentSession = %q, want %q", fork.Header().ParentSession, firstPath)
 	}
-	if entries := fork.Entries(); len(entries) != 13 {
-		t.Errorf("fork entries = %d, want 13 (10 copied + user + assistant + meter)", len(entries))
+	if entries := fork.Entries(); len(entries) != 9 {
+		t.Errorf("fork entries = %d, want 9 (7 copied + user + assistant)", len(entries))
 	}
-	if entries := readSessionEntries(t, firstPath); len(entries) != 10 {
+	if entries := readSessionEntries(t, firstPath); len(entries) != 7 {
 		t.Errorf("original session changed: %d entries", len(entries))
 	}
 

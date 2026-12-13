@@ -26,7 +26,6 @@ type EzpiConfig struct {
 	ToolOutputMaxChars     int
 	MaxCostUSD             *float64
 	MaxTurns               *int
-	Meter                  bool
 	PricingPerToken        *Pricing
 	ShellEnvironmentPolicy *ShellEnvPolicy
 	Hooks                  *Hooks
@@ -136,11 +135,6 @@ func (c *EzpiConfig) decode() {
 	c.MaxTurns = nil
 	if v := asInt(c.raw["max_turns"]); v > 0 {
 		c.MaxTurns = &v
-	}
-
-	c.Meter = true
-	if v, ok := c.raw["meter"].(bool); ok {
-		c.Meter = v
 	}
 
 	c.PricingPerToken = nil

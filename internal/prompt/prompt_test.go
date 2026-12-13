@@ -21,25 +21,32 @@ func writeFile(t *testing.T, path, content string) {
 func TestBuildPreambleAndEnvironment(t *testing.T) {
 	agentDir := t.TempDir()
 	cwd := t.TempDir()
-	contextPath := filepath.Join(agentDir, "sessions", "--E--MyWork-foo--", "s1", "context.json")
+	memoryDir := filepath.Join(agentDir, "sessions", "--E--MyWork-foo--", "s1", "memory")
 
 	sections, err := Build(Options{
-		AgentDir:    agentDir,
-		Cwd:         cwd,
-		ContextPath: contextPath,
-		Shell:       "/bin/bash",
-		Now:         time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
-		GOOS:        "linux",
-		GitRoot:     cwd,
+		AgentDir:  agentDir,
+		Cwd:       cwd,
+		MemoryDir: memoryDir,
+		Shell:     "/bin/bash",
+		Now:       time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+		GOOS:      "linux",
+		GitRoot:   cwd,
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !strings.Contains(sections.Preamble, contextPath) {
-		t.Errorf("preamble does not mention the context path:\n%s", sections.Preamble)
+	if !strings.Contains(sections.Preamble, memoryDir) {
+		t.Errorf("preamble does not mention the memory directory:\n%s", sections.Preamble)
 	}
-	if strings.Contains(sections.Preamble, ContextPathPlaceholder) {
+	if strings.Contains(sections.Preamble, MemoryDirPlaceholder) {
 		t.Error("placeholder was not replaced")
+	}
+	// The model no longer manages context.json: the prompt must not mention it.
+	if strings.Contains(sections.Preamble, "context.json") {
+		t.Errorf("preamble still describes context.json:\n%s", sections.Preamble)
+	}
+	if !strings.Contains(sections.Preamble, "INDEX.md") {
+		t.Errorf("preamble does not point at the memory index:\n%s", sections.Preamble)
 	}
 	if !strings.Contains(sections.Preamble, "You have one tool: bash.") {
 		t.Errorf("preamble does not describe the default tool set:\n%s", sections.Preamble)
@@ -60,17 +67,17 @@ func TestBuildPreambleAndEnvironment(t *testing.T) {
 
 func TestBuildSystemAndAppendFiles(t *testing.T) {
 	agentDir := t.TempDir()
-	writeFile(t, filepath.Join(agentDir, "SYSTEM.md"), "Custom system for {{CONTEXT_PATH}}")
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.md"), "Custom system for {{MEMORY_DIR}}")
 	writeFile(t, filepath.Join(agentDir, "APPEND_SYSTEM.md"), "Extra rules")
 
 	sections, err := Build(Options{
-		AgentDir: agentDir, Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		AgentDir: agentDir, Cwd: t.TempDir(), MemoryDir: "/memory",
 		GOOS: "linux", Now: time.Unix(0, 0),
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !strings.HasPrefix(sections.Preamble, "Custom system for /ctx.json") {
+	if !strings.HasPrefix(sections.Preamble, "Custom system for /memory") {
 		t.Errorf("preamble = %q", sections.Preamble)
 	}
 	if !strings.HasSuffix(sections.Preamble, "Extra rules") {
@@ -80,7 +87,7 @@ func TestBuildSystemAndAppendFiles(t *testing.T) {
 
 func TestBuildToolsNote(t *testing.T) {
 	sections, err := Build(Options{
-		AgentDir: t.TempDir(), Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		AgentDir: t.TempDir(), Cwd: t.TempDir(), MemoryDir: "/memory",
 		GOOS: "linux", Now: time.Unix(0, 0),
 		MCP: []MCPServerInfo{
 			{Name: "zword", Prefix: "zword", Tools: 2},
@@ -110,7 +117,7 @@ func TestBuildToolsNoteInAppendOnly(t *testing.T) {
 	writeFile(t, filepath.Join(agentDir, "APPEND_SYSTEM.md"), "{{TOOLS_NOTE}}")
 
 	sections, err := Build(Options{
-		AgentDir: agentDir, Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		AgentDir: agentDir, Cwd: t.TempDir(), MemoryDir: "/memory",
 		GOOS: "linux", Now: time.Unix(0, 0),
 		MCP: []MCPServerInfo{{Name: "zword", Prefix: "zword", Tools: 3}},
 	})
@@ -208,7 +215,7 @@ func TestSkillListFormatting(t *testing.T) {
 
 func TestBuildToolsNoteWithExtensions(t *testing.T) {
 	sections, err := Build(Options{
-		AgentDir: t.TempDir(), Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		AgentDir: t.TempDir(), Cwd: t.TempDir(), MemoryDir: "/memory",
 		GOOS: "linux", Now: time.Unix(0, 0),
 		Extensions: []ToolLine{
 			{Name: "ask_user_question", Snippet: "Ask the user 1-4 structured questions"},
@@ -233,7 +240,7 @@ func TestBuildToolsNoteWithExtensions(t *testing.T) {
 
 func TestBuildToolsNoteExtensionsOnly(t *testing.T) {
 	sections, err := Build(Options{
-		AgentDir: t.TempDir(), Cwd: t.TempDir(), ContextPath: "/ctx.json",
+		AgentDir: t.TempDir(), Cwd: t.TempDir(), MemoryDir: "/memory",
 		GOOS: "linux", Now: time.Unix(0, 0),
 		Extensions: []ToolLine{{Name: "ask_user_question", Snippet: "Ask the user"}},
 	})

@@ -205,39 +205,31 @@ func TestPrintDiscardsPartialTextOnRetry(t *testing.T) {
 	}
 }
 
-func TestEventPayloadContextAndCompaction(t *testing.T) {
-	contextEdit := eventPayload(agent.Event{Type: agent.EventContextEdit, ContextEdit: &agent.ContextEditEvent{
-		BeforeTokens: 4200, AfterTokens: 2800, BeforeCount: 12, AfterCount: 5, When: "after_tool",
-	}})
-	if contextEdit["type"] != "context_edit" || contextEdit["before_tokens"] != 4200 ||
-		contextEdit["after_tokens"] != 2800 || contextEdit["before_msgs"] != 12 ||
-		contextEdit["after_msgs"] != 5 || contextEdit["when"] != "after_tool" {
-		t.Errorf("context_edit = %#v", contextEdit)
-	}
-	failed := eventPayload(agent.Event{Type: agent.EventContextEdit, ContextEdit: &agent.ContextEditEvent{
-		BeforeTokens: 10, AfterTokens: 12, When: "before_request", Failed: true, Error: "bad json",
-	}})
-	if failed["failed"] != true || failed["error"] != "bad json" {
-		t.Errorf("failed context_edit = %#v", failed)
-	}
-	start := eventPayload(agent.Event{Type: agent.EventCompactionStart, Compaction: &agent.CompactionEvent{
+func TestEventPayloadMemoryCuration(t *testing.T) {
+	start := eventPayload(agent.Event{Type: agent.EventMemoryCurateStart, Compaction: &agent.CompactionEvent{
 		Reason: "threshold", EstimatedTokens: 50000,
 	}})
-	if start["type"] != "compaction_start" || start["reason"] != "threshold" || start["estimated_tokens"] != 50000 {
-		t.Errorf("compaction_start = %#v", start)
+	if start["type"] != "memory_curate_start" || start["reason"] != "threshold" || start["estimated_tokens"] != 50000 {
+		t.Errorf("memory_curate_start = %#v", start)
 	}
-	done := eventPayload(agent.Event{Type: agent.EventCompaction, Compaction: &agent.CompactionEvent{
-		Reason: "overflow", TokensBefore: 50000, TokensAfter: 12000, Archive: "/tmp/out.json",
+	done := eventPayload(agent.Event{Type: agent.EventMemoryCurated, Compaction: &agent.CompactionEvent{
+		Reason: "overflow", TokensBefore: 50000, TokensAfter: 12000,
+		Page: "/tmp/memory/topic.md", Archive: "/tmp/out.json",
 	}})
-	if done["type"] != "compaction" || done["tokens_before"] != 50000 ||
-		done["tokens_after"] != 12000 || done["archive"] != "/tmp/out.json" {
-		t.Errorf("compaction = %#v", done)
+	if done["type"] != "memory_curated" || done["tokens_before"] != 50000 ||
+		done["tokens_after"] != 12000 || done["page"] != "/tmp/memory/topic.md" ||
+		done["archive"] != "/tmp/out.json" {
+		t.Errorf("memory_curated = %#v", done)
 	}
-	failedCompaction := eventPayload(agent.Event{Type: agent.EventCompactionFailed, Compaction: &agent.CompactionEvent{
+	failed := eventPayload(agent.Event{Type: agent.EventMemoryCurateFail, Compaction: &agent.CompactionEvent{
 		Reason: "overflow", Error: "provider down",
 	}})
-	if failedCompaction["type"] != "compaction_failed" || failedCompaction["error"] != "provider down" {
-		t.Errorf("compaction_failed = %#v", failedCompaction)
+	if failed["type"] != "memory_curate_failed" || failed["error"] != "provider down" {
+		t.Errorf("memory_curate_failed = %#v", failed)
+	}
+	// context_edit is gone: the model no longer rewrites context.json.
+	if payload := eventPayload(agent.Event{Type: agent.EventType("context_edit")}); payload != nil {
+		t.Errorf("context_edit still produces a payload: %#v", payload)
 	}
 }
 

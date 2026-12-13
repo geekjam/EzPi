@@ -102,53 +102,37 @@ func eventPayload(event agent.Event) map[string]any {
 			"wait_s":  event.Retry.WaitS,
 			"attempt": event.Retry.Attempt,
 		}
-	case agent.EventContextEdit:
-		if event.ContextEdit == nil {
-			return nil
-		}
-		payload := map[string]any{
-			"type":          "context_edit",
-			"before_tokens": event.ContextEdit.BeforeTokens,
-			"after_tokens":  event.ContextEdit.AfterTokens,
-			"before_msgs":   event.ContextEdit.BeforeCount,
-			"after_msgs":    event.ContextEdit.AfterCount,
-			"when":          event.ContextEdit.When,
-		}
-		if event.ContextEdit.Failed {
-			payload["failed"] = true
-			payload["error"] = event.ContextEdit.Error
-		}
-		return payload
-	case agent.EventCompactionStart:
+	case agent.EventMemoryCurateStart:
 		if event.Compaction == nil {
 			return nil
 		}
 		return map[string]any{
-			"type":             "compaction_start",
+			"type":             "memory_curate_start",
 			"reason":           event.Compaction.Reason,
 			"estimated_tokens": event.Compaction.EstimatedTokens,
 		}
-	case agent.EventCompaction:
+	case agent.EventMemoryCurated:
 		if event.Compaction == nil {
 			return nil
 		}
 		payload := map[string]any{
-			"type":          "compaction",
+			"type":          "memory_curated",
 			"reason":        event.Compaction.Reason,
 			"tokens_before": event.Compaction.TokensBefore,
 			"tokens_after":  event.Compaction.TokensAfter,
+			"page":          event.Compaction.Page,
 			"archive":       event.Compaction.Archive,
 		}
 		if event.Compaction.Usage != nil {
 			payload["usage"] = event.Compaction.Usage
 		}
 		return payload
-	case agent.EventCompactionFailed:
+	case agent.EventMemoryCurateFail:
 		if event.Compaction == nil {
 			return nil
 		}
 		return map[string]any{
-			"type":   "compaction_failed",
+			"type":   "memory_curate_failed",
 			"reason": event.Compaction.Reason,
 			"error":  event.Compaction.Error,
 		}

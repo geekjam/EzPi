@@ -38,16 +38,17 @@ type Options struct {
 	// first error is returned.
 	Cleanup []func() error
 
-	// ContextPath enables model-managed context (README.md §6.4). When empty the
-	// agent keeps history in memory as before.
+	// ContextPath enables file-backed context (README.md §6.4). When empty the
+	// agent keeps history in memory as before. The framework is the only
+	// writer; the model no longer edits this file.
 	ContextPath       string
 	ContextBackupPath string
 	ContextInput      []string
 	ContextWindow     int
-	MeterEnabled      bool
 	MeterPricing      meter.Pricing
 	Compaction        ctxstore.CompactionConfig
 	ArchiveDir        string
+	MemoryDir         string
 
 	MaxTurns   int
 	MaxCostUSD *float64
@@ -78,7 +79,7 @@ type Agent struct {
 	session    *pi.Session
 	journal    *log.Journal
 
-	ctx             *ctxstore.Manager
+	ctx             *ctxstore.Store
 	ctxMeter        *meter.Meter
 	compactor       *ctxstore.Compactor
 	compacted       bool
@@ -157,8 +158,12 @@ func (a *Agent) ContextWindow() int { return a.options.ContextWindow }
 // Cwd returns the working directory this run uses.
 func (a *Agent) Cwd() string { return a.options.Cwd }
 
-// ContextPath returns the model-managed context.json path ("" when disabled).
+// ContextPath returns the framework-owned context.json path ("" when
+// disabled).
 func (a *Agent) ContextPath() string { return a.options.ContextPath }
+
+// MemoryDir returns the curated memory page directory ("" when disabled).
+func (a *Agent) MemoryDir() string { return a.options.MemoryDir }
 
 // Cost returns the accumulated cost and whether the pricing is known.
 func (a *Agent) Cost() (float64, bool) {
@@ -232,9 +237,9 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			}
 			return a.finish(status, summary, err)
 		}
-		// Apply model edits from disk and compact when the threshold is
+		// Curate older turns into a memory page when the threshold is
 		// crossed before every request.
-		if err := a.refreshContext(ctx, "before_request"); err != nil {
+		if err := a.refreshContext(ctx); err != nil {
 			return a.finish("error", summary, err)
 		}
 		a.turn++
@@ -277,9 +282,6 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 
 		calls := assistant.ToolCalls()
 		if len(calls) == 0 && a.queue.Len() == 0 {
-			if err := a.appendMeterLine(a.turn, assistant.Usage, duration); err != nil {
-				return a.finish("error", summary, err)
-			}
 			a.endTurn(ctx)
 			return a.finish("ok", summary, nil)
 		}
@@ -294,21 +296,18 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 			} else {
 				result = a.runTool(ctx, call)
 			}
-			if err := a.checkContextAfterTool(ctx, call, result); err != nil {
+			if err := a.checkContextAfterTool(result); err != nil {
 				return a.finish("error", summary, err)
 			}
 			if ctx.Err() != nil {
 				return a.finish("aborted", summary, ctx.Err())
 			}
 		}
-		if err := a.appendMeterLine(a.turn, assistant.Usage, duration); err != nil {
-			return a.finish("error", summary, err)
-		}
 		a.endTurn(ctx)
 	}
 }
 
-// endTurn runs the turn_end hook after the meter line of a completed turn.
+// endTurn runs the turn_end hook after a completed turn.
 func (a *Agent) endTurn(ctx context.Context) {
 	a.runHook(ctx, "turn_end", func() error {
 		if a.options.ExtensionHooks == nil {
@@ -414,6 +413,12 @@ func (a *Agent) appendMessage(message pi.Message) error {
 }
 
 func (a *Agent) recordJournal(assistant *pi.Message, retries int, duration time.Duration, runErr error) {
+	// Accumulate session usage here, before the journal early return: cost and
+	// output totals feed the TUI status line and max_cost_usd even when no
+	// journal is configured.
+	if a.ctxMeter != nil && assistant != nil && assistant.Usage != nil {
+		a.ctxMeter.Record(*assistant.Usage)
+	}
 	if a.journal == nil {
 		return
 	}

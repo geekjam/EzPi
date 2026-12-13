@@ -40,17 +40,18 @@ func (a *Agent) initContext() error {
 			return err
 		}
 	}
-	manager, err := ctxstore.OpenManager(a.options.ContextPath, a.options.ContextBackupPath, meter.CountMessages, normalize)
+	store, err := ctxstore.OpenStore(a.options.ContextPath, a.options.ContextBackupPath, normalize)
 	if err != nil {
 		return err
 	}
-	a.ctx = manager
+	a.ctx = store
 	a.ctxMeter = meter.New(a.options.Model.ID, a.options.MeterPricing)
 	a.compactor = &ctxstore.Compactor{
 		Config:      a.options.Compaction,
 		CountTokens: meter.CountMessages,
-		Summarize:   a.summarize,
+		Curate:      a.curate,
 		ArchiveDir:  a.options.ArchiveDir,
+		MemoryDir:   a.options.MemoryDir,
 		Now:         a.now,
 	}
 	a.seedMeter()
@@ -93,131 +94,32 @@ func (a *Agent) addMessage(message pi.Message) error {
 	return nil
 }
 
-// refreshContext applies model edits from disk and compacts when the context
-// crosses the configured threshold. A failed automatic compaction is not
-// fatal: compact() already emitted compaction_failed and wrote the journal,
-// and the run continues with the uncompacted context (Standards.md §7.3).
-func (a *Agent) refreshContext(ctx context.Context, when string) error {
+// refreshContext curates the context when it crosses the configured threshold.
+// A failed automatic curation is not fatal: compact() already emitted
+// memory_curate_failed and wrote the journal, and the run continues with the
+// uncurated context (Standards.md §7.3).
+func (a *Agent) refreshContext(ctx context.Context) error {
 	if a.ctx == nil {
 		return nil
-	}
-	result, err := a.ctx.Check(when)
-	if err != nil {
-		return err
-	}
-	a.emitContextEdit(result, when)
-	if result.Failed {
-		if err := a.appendContextNote(result.Note); err != nil {
-			return err
-		}
-	} else if result.Changed {
-		if err := a.appendContextEditNote(result); err != nil {
-			return err
-		}
 	}
 	_ = a.maybeCompact(ctx, "threshold")
 	return nil
 }
 
-func (a *Agent) emitContextEdit(result ctxstore.EditResult, when string) {
-	if !result.Changed {
-		return
-	}
-	a.emit(Event{Type: EventContextEdit, ContextEdit: &ContextEditEvent{
-		BeforeTokens: result.BeforeTokens,
-		AfterTokens:  result.AfterTokens,
-		BeforeCount:  result.BeforeCount,
-		AfterCount:   result.AfterCount,
-		When:         when,
-		Failed:       result.Failed,
-		Error:        errorString(result.Err),
-	}})
-}
-
-// contextEditNote reports an applied edit back to the model, which would
-// otherwise only see the tool result of the command that rewrote the file
-// (prompt.md: "After each edit, the framework reports the updated message
-// count and token usage").
-func contextEditNote(result ctxstore.EditResult) string {
-	return fmt.Sprintf("%scontext.json updated: %d → %d messages, %s → %s tokens.",
-		ctxstore.NotePrefix, result.BeforeCount, result.AfterCount,
-		meter.FormatTokens(result.BeforeTokens), meter.FormatTokens(result.AfterTokens))
-}
-
-// appendContextEditNote appends the success report to the live context and
-// records it in the session under its own custom type.
-func (a *Agent) appendContextEditNote(result ctxstore.EditResult) error {
-	note := contextEditNote(result)
-	message := pi.NewUserMessage(note)
-	message.Timestamp = a.now().UnixMilli()
-	if err := a.ctx.Append(message); err != nil {
-		return err
-	}
-	return a.recordContextNote(note, "ezpi.context_edit")
-}
-
-func (a *Agent) appendContextNote(note string) error {
-	if note == "" {
-		return nil
-	}
-	message := pi.NewUserMessage(note)
-	message.Timestamp = a.now().UnixMilli()
-	if err := a.ctx.Append(message); err != nil {
-		return err
-	}
-	return a.recordContextNote(note, "ezpi.context_error")
-}
-
-// recordContextNote mirrors a framework note into the session as a hidden
-// custom_message so a resumed session still shows what happened.
-func (a *Agent) recordContextNote(note, customType string) error {
-	if a.session == nil {
-		return nil
-	}
-	display := false
-	return a.session.Append(&pi.Entry{
-		Type:       pi.EntryTypeCustomMessage,
-		CustomType: customType,
-		Content:    []pi.ContentBlock{pi.NewTextBlock(note)},
-		Display:    &display,
-	})
-}
-
-// checkContextAfterTool applies a model rewrite made by a command, then
-// appends the tool result in protocol order (result before the failure note).
-func (a *Agent) checkContextAfterTool(ctx context.Context, call pi.ContentBlock, result pi.Message) error {
+// checkContextAfterTool appends the tool result in protocol order. Curation
+// waits for the turn boundary: batching it now would cut the batch in half and
+// drop results the model has not seen yet (Standards.md §7.3).
+func (a *Agent) checkContextAfterTool(result pi.Message) error {
 	if a.ctx == nil {
 		if err := a.addMessage(result); err != nil {
 			return err
 		}
 		return a.appendMessage(result)
 	}
-	edit, err := a.ctx.Check("after_tool")
-	if err != nil {
+	if err := a.ctx.Append(result); err != nil {
 		return err
 	}
-	a.emitContextEdit(edit, "after_tool")
-	if a.contextHasToolCall(call.ID) {
-		if err := a.ctx.Append(result); err != nil {
-			return err
-		}
-	}
-	if err := a.appendMessage(result); err != nil {
-		return err
-	}
-	if edit.Failed {
-		if err := a.appendContextNote(edit.Note); err != nil {
-			return err
-		}
-	} else if edit.Changed {
-		if err := a.appendContextEditNote(edit); err != nil {
-			return err
-		}
-	}
-	// Compaction waits for the turn boundary: summarizing now would cut the
-	// batch in half and drop results the model has not seen yet. The next
-	// request compacts the whole batch (Standards.md §7.3).
-	return nil
+	return a.appendMessage(result)
 }
 
 // firstKeptEntryID maps the first kept context message back to its session
@@ -242,20 +144,6 @@ func (a *Agent) firstKeptEntryID(kept []pi.Message) string {
 	return a.session.LeafID()
 }
 
-func (a *Agent) contextHasToolCall(id string) bool {
-	if a.ctx == nil {
-		return true
-	}
-	for _, message := range a.ctx.Current.Messages {
-		for _, block := range message.Content {
-			if block.Type == pi.BlockToolCall && block.ID == id {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 	if a.ctx == nil || a.compactor == nil {
 		return nil
@@ -272,29 +160,29 @@ func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 	return a.compact(ctx, reason)
 }
 
-// compact summarizes and replaces the live context. On any failure the live
-// context is left untouched.
+// compact curates older messages into a memory page and replaces them with a
+// pointer. On any failure the live context is left untouched.
 func (a *Agent) compact(ctx context.Context, reason string) error {
 	if a.ctx == nil || a.compactor == nil {
 		return ctxstore.ErrNoCompactionNeeded
 	}
 	messages := append([]pi.Message(nil), a.ctx.Current.Messages...)
 	estimated := meter.CountMessages(messages)
-	a.emit(Event{Type: EventCompactionStart, Compaction: &CompactionEvent{
+	a.emit(Event{Type: EventMemoryCurateStart, Compaction: &CompactionEvent{
 		Reason: reason, EstimatedTokens: estimated,
 	}, Activity: ActivityCompacting})
 	start := a.now()
 	result, err := a.compactor.Compact(ctx, messages)
 	duration := a.now().Sub(start)
 	if err != nil {
-		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
+		a.emit(Event{Type: EventMemoryCurateFail, Compaction: &CompactionEvent{
 			Reason: reason, EstimatedTokens: estimated, Error: err.Error(),
 		}, Activity: ActivityWorking})
 		a.recordCompactionJournal(nil, duration, err)
 		return err
 	}
 	if err := a.ctx.Replace(&ctxstore.Context{Version: ctxstore.Version, Messages: result.Messages}); err != nil {
-		a.emit(Event{Type: EventCompactionFailed, Compaction: &CompactionEvent{
+		a.emit(Event{Type: EventMemoryCurateFail, Compaction: &CompactionEvent{
 			Reason: reason, TokensBefore: result.TokensBefore, TokensAfter: result.TokensAfter, Error: err.Error(),
 		}, Activity: ActivityWorking})
 		a.recordCompactionJournal(&result.Usage, duration, err)
@@ -312,8 +200,10 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 			kept = result.Messages[1:]
 		}
 		entry := &pi.Entry{
-			Type:             pi.EntryTypeCompaction,
-			Summary:          result.Summary,
+			Type: pi.EntryTypeCompaction,
+			// pi has no memory-page field, so the pointer text and the page
+			// path travel in Summary: pi resume renders it as readable text.
+			Summary:          fmt.Sprintf("%s (%s)", result.Pointer, result.PagePath),
 			FirstKeptEntryID: a.firstKeptEntryID(kept),
 			TokensBefore:     result.TokensBefore,
 			Usage:            &result.Usage,
@@ -324,11 +214,12 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 	}
 	a.compacted = true
 	a.recordCompactionJournal(&result.Usage, duration, nil)
-	a.emit(Event{Type: EventCompaction, Compaction: &CompactionEvent{
+	a.emit(Event{Type: EventMemoryCurated, Compaction: &CompactionEvent{
 		Reason:       reason,
 		TokensBefore: result.TokensBefore,
 		TokensAfter:  result.TokensAfter,
-		Summary:      result.Summary,
+		Summary:      result.Pointer,
+		Page:         result.PagePath,
 		Archive:      result.ArchivePath,
 		Usage:        &result.Usage,
 	}, Activity: ActivityWorking})
@@ -382,72 +273,84 @@ func (a *Agent) recordCompactionJournal(usage *pi.Usage, duration time.Duration,
 	_ = a.journal.Append(entry)
 }
 
-// appendMeterLine appends the dashboard line to context.json and mirrors it
-// into the session as a hidden custom_message (Standards.md §7.2).
-func (a *Agent) appendMeterLine(turn int, usage *pi.Usage, elapsed time.Duration) error {
-	if !a.options.MeterEnabled || a.ctxMeter == nil || a.ctx == nil {
-		return nil
-	}
-	var turnUsage pi.Usage
-	if usage != nil {
-		turnUsage = *usage
-	}
-	a.ctxMeter.Record(turnUsage)
-	contextTokens := turnUsage.Input + turnUsage.CacheRead + turnUsage.CacheWrite
-	// Count the messages the next request will carry: the edit already
-	// applied, before this dashboard line joins them.
-	messages := len(a.ctx.Current.Messages)
-	line := a.ctxMeter.Line(turn, contextTokens, a.options.ContextWindow, messages, turnUsage.CacheRead, elapsed)
-	message := pi.NewUserMessage(line)
-	message.Timestamp = a.now().UnixMilli()
-	if err := a.ctx.Append(message); err != nil {
-		return err
-	}
-	if a.session == nil {
-		return nil
-	}
-	display := false
-	return a.session.Append(&pi.Entry{
-		Type:       pi.EntryTypeCustomMessage,
-		CustomType: "ezpi.meter",
-		Content:    []pi.ContentBlock{pi.NewTextBlock(line)},
-		Display:    &display,
-	})
-}
-
-// summarize calls the current model without tools to compact history.
-func (a *Agent) summarize(ctx context.Context, messages []pi.Message) (string, pi.Usage, error) {
+// curate calls the current model without tools to write one memory page for
+// the messages that are about to leave the context window.
+func (a *Agent) curate(ctx context.Context, messages []pi.Message) (ctxstore.Curation, pi.Usage, error) {
 	request := provider.Request{
 		Model:     a.options.Model,
-		System:    compactionSystemPrompt,
-		Messages:  []pi.Message{pi.NewUserMessage(buildSummaryPrompt(messages))},
+		System:    curationSystemPrompt,
+		Messages:  []pi.Message{pi.NewUserMessage(buildCurationPrompt(messages))},
 		Thinking:  provider.ThinkingOff,
 		MaxTokens: a.options.Model.MaxTokens,
 	}
 	assistant, err := a.streamOnce(ctx, request, false)
 	if err != nil {
-		return "", pi.Usage{}, err
+		return ctxstore.Curation{}, pi.Usage{}, err
 	}
 	text := strings.TrimSpace(assistant.TextContent())
 	if text == "" {
-		return "", pi.Usage{}, errors.New("compaction summary was empty")
+		// Reasoning models sometimes put the whole reply into thinking blocks
+		// (observed against anthropic-messages proxies). Report what actually
+		// came back so the failure is diagnosable instead of silent.
+		detail := fmt.Sprintf("stop=%s text_blocks=%d thinking_blocks=%d",
+			assistant.StopReason, countBlocks(assistant, pi.BlockText), countBlocks(assistant, pi.BlockThinking))
+		if thinking := thinkingContent(assistant); thinking != "" {
+			detail += fmt.Sprintf(" thinking_chars=%d", len(thinking))
+		}
+		if assistant.Usage != nil {
+			detail += fmt.Sprintf(" out_tokens=%d", assistant.Usage.Output)
+		}
+		return ctxstore.Curation{}, pi.Usage{}, fmt.Errorf("memory curation was empty (%s)", detail)
+	}
+	curation, err := parseCuration(text)
+	if err != nil {
+		return ctxstore.Curation{}, pi.Usage{}, err
 	}
 	usage := pi.Usage{}
 	if assistant.Usage != nil {
 		usage = *assistant.Usage
 	}
-	return text, usage, nil
+	return curation, usage, nil
 }
 
-const compactionSystemPrompt = `You summarize a coding session so work can continue with a smaller context. ` +
-	`Write concise Markdown with the headings Goal, Constraints & Preferences, Progress (Done/In Progress/Blocked), ` +
-	`Key Decisions, Next Steps, and Critical Context. Do not call tools and do not continue the conversation.`
+// curationSystemPrompt asks for a memory page instead of a summary. The page
+// is not bound by the context window, so the model is told to preserve detail
+// verbatim rather than compress it (README.md §6.4).
+const curationSystemPrompt = `You turn part of a coding session into one memory page so the work can continue ` +
+	`with a smaller context. The page is stored on disk and can be read back later, so preserve detail ` +
+	`verbatim instead of summarizing it: exact commands and their output, error messages, diffs, file ` +
+	`paths, values, and the reasoning behind decisions. Do not call tools and do not continue the conversation. ` +
+	`Reply in exactly this format, with no extra prose:\n\n` +
+	`<!-- topic: <short kebab-case subject> -->\n` +
+	`<!-- gist: <one line, at most 200 characters> -->\n` +
+	`<page body in Markdown>`
 
-// buildSummaryPrompt serializes messages as a transcript and asks for the
-// structured summary (compaction.md).
-func buildSummaryPrompt(messages []pi.Message) string {
+// thinkingContent concatenates the thinking blocks of a message.
+func thinkingContent(message pi.Message) string {
 	var b strings.Builder
-	b.WriteString("Summarize this conversation:\n\n")
+	for _, block := range message.Content {
+		if block.Type == pi.BlockThinking {
+			b.WriteString(block.Thinking)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// countBlocks counts content blocks of one type.
+func countBlocks(message pi.Message, blockType string) int {
+	n := 0
+	for _, block := range message.Content {
+		if block.Type == blockType {
+			n++
+		}
+	}
+	return n
+}
+
+// buildCurationPrompt serializes the offloaded messages as a transcript.
+func buildCurationPrompt(messages []pi.Message) string {
+	var b strings.Builder
+	b.WriteString("Write one memory page for this part of the session:\n\n")
 	for _, message := range messages {
 		switch message.Role {
 		case pi.RoleUser:
@@ -464,10 +367,57 @@ func buildSummaryPrompt(messages []pi.Message) string {
 				fmt.Fprintf(&b, "[Assistant tool calls]: %s\n", strings.Join(parts, "; "))
 			}
 		case pi.RoleToolResult:
-			fmt.Fprintf(&b, "[Tool result]: %s\n", truncateText(message.TextContent(), 2000))
+			// Memory pages are not bound by the context window: keep the
+			// whole result instead of a summary excerpt.
+			fmt.Fprintf(&b, "[Tool result]: %s\n", message.TextContent())
 		}
 	}
 	return b.String()
+}
+
+// parseCuration extracts the topic, gist, and body from a curation reply. A
+// reply without the markers still works: the first body line becomes the gist
+// and the topic falls back to "memory".
+func parseCuration(text string) (ctxstore.Curation, error) {
+	curation := ctxstore.Curation{}
+	body := text
+	for {
+		body = strings.TrimLeft(body, " \t\r\n")
+		if !strings.HasPrefix(body, "<!--") {
+			break
+		}
+		end := strings.Index(body, "-->")
+		if end < 0 {
+			break
+		}
+		header := body[len("<!--"):end]
+		body = body[end+len("-->"):]
+		for _, line := range strings.Split(header, "\n") {
+			line = strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(line, "topic:"):
+				curation.Topic = strings.TrimSpace(strings.TrimPrefix(line, "topic:"))
+			case strings.HasPrefix(line, "gist:"):
+				curation.Gist = strings.TrimSpace(strings.TrimPrefix(line, "gist:"))
+			}
+		}
+	}
+	curation.Body = strings.TrimSpace(body)
+	if curation.Body == "" {
+		return ctxstore.Curation{}, errors.New("memory curation had no body")
+	}
+	if curation.Gist == "" {
+		for _, line := range strings.Split(curation.Body, "\n") {
+			if line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#")); line != "" {
+				curation.Gist = line
+				break
+			}
+		}
+	}
+	if curation.Topic == "" {
+		curation.Topic = "memory"
+	}
+	return curation, nil
 }
 
 func formatCallArguments(arguments map[string]any) string {
@@ -492,11 +442,4 @@ func truncateText(text string, limit int) string {
 		return text
 	}
 	return string(runes[:limit]) + fmt.Sprintf(" … (%d chars truncated)", len(runes)-limit)
-}
-
-func errorString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }

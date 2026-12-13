@@ -14,9 +14,6 @@ func TestLoadEzpiDefaults(t *testing.T) {
 	if c.BashTimeoutS != 120 || c.ToolOutputMaxChars != 65536 {
 		t.Errorf("defaults = %d %d", c.BashTimeoutS, c.ToolOutputMaxChars)
 	}
-	if !c.Meter {
-		t.Error("meter should default to true")
-	}
 	if c.MaxCostUSD != nil || c.MaxTurns != nil || c.PricingPerToken != nil || c.Hooks != nil {
 		t.Errorf("optional defaults = %+v", c)
 	}
@@ -66,9 +63,6 @@ func TestLoadEzpiFull(t *testing.T) {
 	if c.MaxTurns == nil || *c.MaxTurns != 7 {
 		t.Errorf("max_turns = %v", c.MaxTurns)
 	}
-	if c.Meter {
-		t.Error("meter should be false")
-	}
 	if c.PricingPerToken == nil || c.PricingPerToken.Input != 0.000003 || c.PricingPerToken.CacheWrite != 0.00000375 {
 		t.Errorf("pricing = %+v", c.PricingPerToken)
 	}
@@ -93,16 +87,13 @@ func TestSaveEzpiPreservesUnknownKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Set("meter", false)
+	c.Set("bash_timeout_s", 200)
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := LoadEzpi(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if reloaded.Meter {
-		t.Error("meter should be false after save")
 	}
 	if _, ok := reloaded.raw["future_knob"]; !ok {
 		t.Error("unknown key was dropped")

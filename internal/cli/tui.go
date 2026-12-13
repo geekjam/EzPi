@@ -251,7 +251,6 @@ func (h *tuiHost) metaFor(ag *agent.Agent) tui.Meta {
 		ThemeName:         h.settings.Theme,
 		HideThinking:      h.settings.HideThinkingBlock,
 		CopyOnSelect:      h.settings.FullscreenCopyOnSelect,
-		Meter:             h.ezpi.Meter,
 		Extensions:        h.ezpi.Extensions.Enabled,
 		CompactionEnabled: h.settings.Compaction.Enabled,
 		StatusLine:        true,
@@ -292,7 +291,7 @@ func (h *tuiHost) metaFor(ag *agent.Agent) tui.Meta {
 	session := ag.Session()
 	meta.SessionID = session.ID
 	meta.SessionPath = session.Path
-	meta.ContextPath = ag.ContextPath()
+	meta.MemoryDir = ag.MemoryDir()
 	meta.Cwd = ag.Cwd()
 	return meta
 }

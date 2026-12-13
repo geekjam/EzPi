@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,34 +12,47 @@ import (
 	"time"
 
 	"github.com/cnjam/ezpi/internal/agent"
+	ctxstore "github.com/cnjam/ezpi/internal/context"
 	"github.com/cnjam/ezpi/internal/headless"
+	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/provider"
 	"github.com/cnjam/ezpi/internal/provider/fake"
 	"github.com/cnjam/ezpi/internal/tool"
 	"github.com/cnjam/ezpi/internal/tool/bash"
 )
 
-// TestE2EContextEditing drives a full agent run in which the model uses bash
-// to shrink context.json, then asserts the next request really is smaller and
-// that --json reported the edit.
-func TestE2EContextEditing(t *testing.T) {
+// TestE2EMemoryOffload drives a full agent run that crosses the curation
+// threshold, then asserts the offloaded turns became a memory page, that
+// context.json only keeps the pointer, and that --json reported the curation.
+func TestE2EMemoryOffload(t *testing.T) {
 	shell := resolveTestShell(t)
 	dir := t.TempDir()
 	contextPath := filepath.Join(dir, "context.json")
+	memoryDir := filepath.Join(dir, "memory")
+	history := []pi.Message{}
+	for i := 0; i < 4; i++ {
+		history = append(history,
+			pi.NewUserMessage(fmt.Sprintf("early-%d %s", i, strings.Repeat("a", 400))),
+			pi.NewAssistantMessage(pi.NewTextBlock(fmt.Sprintf("early-%d %s", i, strings.Repeat("b", 400)))),
+		)
+	}
 	bashTool, err := bash.New(bash.Config{
 		ShellPath:      shell,
 		Dir:            dir,
 		DefaultTimeout: 30 * time.Second,
 		MaxOutputChars: 65536,
 		OutputsDir:     filepath.Join(dir, "outputs"),
-		Inject:         map[string]string{"PI_CONTEXT_FILE": contextPath},
 	})
 	if err != nil {
 		t.Fatalf("bash.New: %v", err)
 	}
-	command := `printf '%s' '{"version":1,"messages":[{"role":"user","content":"short","timestamp":1}]}' > "$PI_CONTEXT_FILE"`
+	// First step: the curation call (no tools). Second: the real turn.
 	p := fake.New(
-		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": command}}}},
+		fake.Step{
+			Text:  "<!-- topic: Early Work -->\n<!-- gist: the first half of the session -->\n## Body\n\nverbatim early detail",
+			Usage: &pi.Usage{Input: 2000, Output: 100, TotalTokens: 2100},
+		},
+		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": "echo alive"}}}},
 		fake.Step{Text: "done"},
 	)
 	ag, err := agent.New(agent.Options{
@@ -46,76 +60,100 @@ func TestE2EContextEditing(t *testing.T) {
 		Tools:    tool.NewRegistry(bashTool),
 		Model:    provider.Model{ID: "fake-model", API: "fake", MaxTokens: 4096},
 		Session: agent.SessionInfo{
-			Schema: 1, ID: "e2e-context", Path: filepath.Join(dir, "session.jsonl"), Version: 3,
+			Schema: 1, ID: "e2e-memory", Path: filepath.Join(dir, "session.jsonl"), Version: 3,
 		},
+		InitialHistory:    history,
 		ContextPath:       contextPath,
 		ContextBackupPath: filepath.Join(dir, "context.bak.json"),
 		ArchiveDir:        filepath.Join(dir, "outputs"),
+		MemoryDir:         memoryDir,
 		ContextWindow:     100_000,
-		MeterEnabled:      false,
 		Retry:             agent.RetryPolicy{Enabled: false},
+		Compaction: ctxstore.CompactionConfig{
+			Enabled: true, ContextWindow: 700, ReserveTokens: 100, KeepRecentTokens: 450,
+		},
 	})
 	if err != nil {
 		t.Fatalf("agent.New: %v", err)
 	}
 	var out bytes.Buffer
-	if err := headless.JSON(context.Background(), ag, "a long original prompt", &out); err != nil {
+	if err := headless.JSON(context.Background(), ag, "continue the work", &out); err != nil {
 		t.Fatalf("JSON: %v", err)
 	}
 
-	var edit map[string]any
+	var curated map[string]any
 	for _, line := range nonEmptyLines(out.String()) {
 		var event map[string]any
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatalf("event %q: %v", line, err)
 		}
+		if event["type"] == "memory_curated" {
+			curated = event
+		}
 		if event["type"] == "context_edit" {
-			edit = event
+			t.Errorf("--json still reports context_edit: %s", line)
 		}
 	}
-	if edit == nil {
-		t.Fatalf("no context_edit event:\n%s", out.String())
+	if curated == nil {
+		t.Fatalf("no memory_curated event:\n%s", out.String())
 	}
-	before, _ := edit["before_tokens"].(float64)
-	after, _ := edit["after_tokens"].(float64)
-	if before <= after || edit["when"] != "after_tool" {
-		t.Errorf("context_edit = %#v", edit)
+	if page, _ := curated["page"].(string); !strings.HasSuffix(page, "early-work.md") {
+		t.Errorf("memory_curated = %#v", curated)
 	}
-	if edit["failed"] == true {
-		t.Errorf("edit was reported as failed: %#v", edit)
-	}
-
-	// The second request uses the model's shortened context.
-	requests := p.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("requests = %d", len(requests))
-	}
-	second := requests[1].Messages
-	if len(second) != 2 || second[0].TextContent() != "short" {
-		t.Fatalf("second request = %+v", second)
-	}
-	if note := second[1].TextContent(); !strings.Contains(note, "context.json updated:") || !strings.Contains(note, "messages") {
-		t.Errorf("edit report = %q", note)
-	}
-	if len(requests[0].Messages[0].TextContent()) <= len(second[0].TextContent()) {
-		t.Errorf("request content did not shrink: %q -> %q",
-			requests[0].Messages[0].TextContent(), second[0].TextContent())
+	before, _ := curated["tokens_before"].(float64)
+	after, _ := curated["tokens_after"].(float64)
+	if before <= after {
+		t.Errorf("curation did not shrink the context: %#v", curated)
 	}
 
-	// context.json on disk holds the model's version, with a backup of the
-	// previous one.
+	// The offloaded detail lives in the page, not in the context.
+	page, err := os.ReadFile(filepath.Join(memoryDir, "early-work.md"))
+	if err != nil {
+		t.Fatalf("memory page: %v", err)
+	}
+	if !strings.Contains(string(page), "verbatim early detail") {
+		t.Errorf("page = %s", page)
+	}
+	index, err := os.ReadFile(filepath.Join(memoryDir, ctxstore.IndexName))
+	if err != nil {
+		t.Fatalf("memory index: %v", err)
+	}
+	if !strings.Contains(string(index), "[early-work](early-work.md)") {
+		t.Errorf("index = %s", index)
+	}
+
+	// context.json keeps the pointer and the recent tail only.
 	data, err := os.ReadFile(contextPath)
 	if err != nil {
 		t.Fatalf("read context: %v", err)
 	}
-	if !strings.Contains(string(data), `"short"`) || strings.Contains(string(data), "original") {
-		t.Errorf("context.json = %s", data)
+	text := string(data)
+	if !strings.Contains(text, "[memory]") || !strings.Contains(text, "early-work.md") {
+		t.Errorf("context.json has no pointer: %s", text)
 	}
-	backup, err := os.ReadFile(filepath.Join(dir, "context.bak.json"))
-	if err != nil {
-		t.Fatalf("read backup: %v", err)
+	for _, gone := range []string{"early-0 ", "early-0 a"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("context.json still holds offloaded turn %q:\n%s", gone, text)
+		}
 	}
-	if !strings.Contains(string(backup), "original") {
-		t.Errorf("backup = %s", backup)
+	if !strings.Contains(text, "the first half of the session") {
+		t.Errorf("pointer gist was not parsed:\n%s", text)
+	}
+	// The request the model actually saw carries the pointer too.
+	requests := p.Requests()
+	if len(requests) < 2 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	found := false
+	for _, message := range requests[len(requests)-1].Messages {
+		if strings.Contains(message.TextContent(), "[memory]") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the model never saw the pointer: %+v", requests[len(requests)-1].Messages)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "outputs")); err != nil {
+		t.Errorf("outputs dir missing: %v", err)
 	}
 }

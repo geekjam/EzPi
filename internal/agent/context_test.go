@@ -51,7 +51,7 @@ func contextAgent(t *testing.T, p *fake.Provider, dir, contextPath string, mutat
 		ContextPath:       contextPath,
 		ContextBackupPath: filepath.Join(dir, "context.bak.json"),
 		ArchiveDir:        filepath.Join(dir, "outputs"),
-		MeterEnabled:      false,
+		MemoryDir:         filepath.Join(dir, "memory"),
 		Retry:             RetryPolicy{Enabled: false},
 		Now:               func() time.Time { return time.UnixMilli(1_700_000_000_000) },
 		OnEvent:           func(event Event) { *events = append(*events, event) },
@@ -66,247 +66,53 @@ func contextAgent(t *testing.T, p *fake.Provider, dir, contextPath string, mutat
 	return agent, events
 }
 
-func TestRunModelRewritesContext(t *testing.T) {
+// TestRunKeepsUsageOutOfContext pins the rule that usage reporting never
+// enters the conversation: context.json holds only the real user and assistant
+// messages, and the totals stay available to the interface.
+func TestRunKeepsUsageOutOfContext(t *testing.T) {
 	dir := t.TempDir()
 	contextPath := filepath.Join(dir, "context.json")
-	bashTool := bashToolForTest(t, dir, contextPath)
-	command := `printf '%s' '{"version":1,"messages":[{"role":"user","content":"short","timestamp":1}]}' > "$PI_CONTEXT_FILE"`
-	p := fake.New(
-		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": command}}}},
-		fake.Step{Text: "done"},
-	)
 	session, err := pi.CreateSession(filepath.Join(dir, "session.jsonl"), pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	defer session.Close()
-	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
-		options.Tools = tool.NewRegistry(bashTool)
-		options.SessionFile = session
-	})
-	if _, err := ag.Run(context.Background(), "a much longer original question that should be replaced"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	requests := p.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("requests = %d", len(requests))
-	}
-	if len(requests[0].Messages) != 1 || !strings.Contains(requests[0].Messages[0].TextContent(), "much longer") {
-		t.Fatalf("first request = %+v", requests[0].Messages)
-	}
-	if len(requests[1].Messages) != 2 || requests[1].Messages[0].TextContent() != "short" {
-		t.Fatalf("second request = %+v", requests[1].Messages)
-	}
-	// The applied edit is reported back to the model with counts and tokens.
-	if note := requests[1].Messages[1].TextContent(); note != "[ezpi] context.json updated: 2 → 1 messages, 58 → 6 tokens." {
-		t.Errorf("edit note = %q", note)
-	}
-	var edit *ContextEditEvent
-	for _, event := range *events {
-		if event.Type == EventContextEdit {
-			edit = event.ContextEdit
-		}
-	}
-	if edit == nil {
-		t.Fatalf("no context_edit event")
-	}
-	if edit.Failed || edit.BeforeTokens <= edit.AfterTokens {
-		t.Errorf("edit = %+v", edit)
-	}
-	if edit.BeforeCount != 2 || edit.AfterCount != 1 {
-		t.Errorf("edit counts = %d → %d", edit.BeforeCount, edit.AfterCount)
-	}
-	// The previous valid version was backed up.
-	backup, err := os.ReadFile(filepath.Join(dir, "context.bak.json"))
-	if err != nil {
-		t.Fatalf("backup: %v", err)
-	}
-	if !strings.Contains(string(backup), "much longer") {
-		t.Errorf("backup does not contain the previous context: %s", backup)
-	}
-	// The success report is mirrored into the session under its own type.
-	recorded := false
-	for _, entry := range session.Entries() {
-		if entry.Type == pi.EntryTypeCustomMessage && entry.CustomType == "ezpi.context_edit" {
-			recorded = true
-			if entry.Display == nil || *entry.Display {
-				t.Errorf("context_edit entry is not hidden: %+v", entry)
-			}
-		}
-	}
-	if !recorded {
-		t.Errorf("no ezpi.context_edit session entry: %+v", session.Entries())
-	}
-}
-
-func TestRunRejectsBrokenContextEdit(t *testing.T) {
-	dir := t.TempDir()
-	contextPath := filepath.Join(dir, "context.json")
-	bashTool := bashToolForTest(t, dir, contextPath)
-	command := `printf '%s' '{not json' > "$PI_CONTEXT_FILE"`
-	p := fake.New(
-		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": command}}}},
-		fake.Step{Text: "done"},
-	)
-	session, err := pi.CreateSession(filepath.Join(dir, "session.jsonl"), pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
-	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-	defer session.Close()
-	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
-		options.Tools = tool.NewRegistry(bashTool)
-		options.SessionFile = session
-	})
-	if _, err := ag.Run(context.Background(), "original"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	requests := p.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("requests = %d", len(requests))
-	}
-	second := requests[1].Messages
-	if second[0].TextContent() != "original" {
-		t.Fatalf("second request = %+v", second)
-	}
-	note := ""
-	for _, message := range second {
-		if strings.Contains(message.TextContent(), "using the last valid version") {
-			note = message.TextContent()
-		}
-	}
-	if note == "" {
-		t.Errorf("second request has no failure note: %+v", second)
-	}
-	failed := false
-	for _, event := range *events {
-		if event.Type == EventContextEdit && event.ContextEdit != nil && event.ContextEdit.Failed {
-			failed = true
-		}
-	}
-	if !failed {
-		t.Errorf("no failed context_edit event: %+v", *events)
-	}
-	// The framework mirrors the note into the session as a hidden message.
-	recorded := false
-	for _, entry := range session.Entries() {
-		if entry.Type == pi.EntryTypeCustomMessage && entry.CustomType == "ezpi.context_error" {
-			recorded = true
-			if entry.Display == nil || *entry.Display {
-				t.Errorf("context_error entry is not hidden: %+v", entry)
-			}
-		}
-	}
-	if !recorded {
-		t.Errorf("no ezpi.context_error session entry: %+v", session.Entries())
-	}
-}
-
-func TestRunAppendsMeterLine(t *testing.T) {
-	dir := t.TempDir()
-	contextPath := filepath.Join(dir, "context.json")
 	p := fake.New(fake.Step{
 		Text:  "hello",
 		Usage: &pi.Usage{Input: 1200, Output: 34, CacheRead: 100, TotalTokens: 1334},
 	})
-	sessionPath := filepath.Join(dir, "session.jsonl")
-	session, err := pi.CreateSession(sessionPath, pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
-	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-	defer session.Close()
 	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
 		options.SessionFile = session
-		options.MeterEnabled = true
 		options.MeterPricing = pricingForTest()
+		options.ContextWindow = 262_144
 	})
 	if _, err := ag.Run(context.Background(), "hi"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	messages := ag.History()
-	if len(messages) != 3 {
-		t.Fatalf("messages = %d", len(messages))
+	if len(messages) != 2 {
+		t.Fatalf("messages = %d, want user+assistant only", len(messages))
 	}
-	line := messages[2].TextContent()
-	want := "[turn 1 · ctx 1.3k (cached 100) · msgs 2 · out 34 · $0.0013 · elapsed 0s]"
-	if line != want {
-		t.Errorf("meter line = %q, want %q", line, want)
-	}
-	var meterEntry *pi.Entry
-	for _, entry := range session.Entries() {
-		if entry.Type == pi.EntryTypeCustomMessage && entry.CustomType == "ezpi.meter" {
-			meterEntry = entry
+	for _, message := range messages {
+		if strings.Contains(message.TextContent(), "[turn ") || strings.Contains(message.TextContent(), "ctx ") {
+			t.Errorf("usage leaked into context: %q", message.TextContent())
 		}
 	}
-	if meterEntry == nil || meterEntry.Display == nil || *meterEntry.Display {
-		t.Fatalf("meter custom_message = %+v", meterEntry)
+	// The totals are still reported to the interface.
+	if ag.Usage().Output != 34 {
+		t.Errorf("usage = %+v", ag.Usage())
 	}
-	if meterEntry.ContentText() != want {
-		t.Errorf("custom message = %q", meterEntry.ContentText())
+	if cost, known := ag.Cost(); !known || cost <= 0 {
+		t.Errorf("cost = %v (known %v)", cost, known)
 	}
-}
-
-func TestRunAppendsMeterLineWithWindow(t *testing.T) {
-	dir := t.TempDir()
-	contextPath := filepath.Join(dir, "context.json")
-	p := fake.New(fake.Step{
-		Text:  "hello",
-		Usage: &pi.Usage{Input: 100_000, Output: 34, TotalTokens: 100_034},
-	})
-	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
-		options.MeterEnabled = true
-		options.MeterPricing = pricingForTest()
-		options.ContextWindow = 262_144
-	})
-	if _, err := ag.Run(context.Background(), "hi"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	messages := ag.History()
-	if len(messages) != 3 {
-		t.Fatalf("messages = %d", len(messages))
-	}
-	line := messages[2].TextContent()
-	want := "[turn 1 · ctx 100.0k/262k (38%, 162k left) · msgs 2 · out 34 · $0.10 · elapsed 0s]"
-	if line != want {
-		t.Errorf("meter line = %q, want %q", line, want)
+	for _, entry := range session.Entries() {
+		if entry.Type == pi.EntryTypeCustomMessage && entry.CustomType == "ezpi.meter" {
+			t.Errorf("meter custom_message should not be written: %+v", entry)
+		}
 	}
 }
 
-// TestRunMeterLineAsksToTrim pins the prompt's 76% rule: the dashboard line
-// tells the model to trim once utilization passes the threshold.
-func TestRunMeterLineAsksToTrim(t *testing.T) {
-	dir := t.TempDir()
-	contextPath := filepath.Join(dir, "context.json")
-	p := fake.New(fake.Step{
-		Text:  "hello",
-		Usage: &pi.Usage{Input: 210_000, Output: 34, TotalTokens: 210_034},
-	})
-	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
-		options.MeterEnabled = true
-		options.MeterPricing = pricingForTest()
-		options.ContextWindow = 262_144
-	})
-	if _, err := ag.Run(context.Background(), "hi"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	line := ag.History()[2].TextContent()
-	if !strings.Contains(line, "(80%, 52k left, trim context.json)") {
-		t.Errorf("meter line = %q", line)
-	}
-}
-
-func TestRunMeterDisabledAppendsNothing(t *testing.T) {
-	dir := t.TempDir()
-	contextPath := filepath.Join(dir, "context.json")
-	ag, _ := contextAgent(t, fake.New(fake.Step{Text: "hello"}), dir, contextPath, nil)
-	if _, err := ag.Run(context.Background(), "hi"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if messages := ag.History(); len(messages) != 2 {
-		t.Errorf("messages = %d, want user+assistant only", len(messages))
-	}
-}
-
-func TestRunCompactsAtThreshold(t *testing.T) {
+func TestRunCuratesToMemoryAtThreshold(t *testing.T) {
 	dir := t.TempDir()
 	contextPath := filepath.Join(dir, "context.json")
 	history := []pi.Message{}
@@ -316,9 +122,10 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 			pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))),
 		)
 	}
+	curationReply := "<!-- topic: Session Start -->\n<!-- gist: the older work said a lot -->\n## Body\n\nverbatim detail"
 	p := fake.New(
 		fake.Step{
-			Text:  "summary of the older work",
+			Text:  curationReply,
 			Usage: &pi.Usage{Input: 2000, Output: 100, TotalTokens: 2100},
 		},
 		fake.Step{Text: "done"},
@@ -346,24 +153,41 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 	}
 	messages := ag.History()
 	if len(messages) >= len(history)+1 {
-		t.Errorf("context was not compacted: %d messages", len(messages))
+		t.Errorf("context was not curated: %d messages", len(messages))
 	}
-	if !strings.Contains(messages[0].TextContent(), "Summary of earlier conversation") {
+	if !strings.Contains(messages[0].TextContent(), "[memory]") ||
+		!strings.Contains(messages[0].TextContent(), "session-start.md") {
 		t.Errorf("first message = %q", messages[0].TextContent())
+	}
+	// The offloaded detail lives in a memory page, not in the context.
+	pagePath := filepath.Join(dir, "memory", "session-start.md")
+	page, err := os.ReadFile(pagePath)
+	if err != nil {
+		t.Fatalf("memory page: %v", err)
+	}
+	if !strings.Contains(string(page), "verbatim detail") {
+		t.Errorf("page = %s", page)
+	}
+	index, err := os.ReadFile(filepath.Join(dir, "memory", ctxstore.IndexName))
+	if err != nil {
+		t.Fatalf("memory index: %v", err)
+	}
+	if !strings.Contains(string(index), "session-start.md") {
+		t.Errorf("index = %s", index)
 	}
 	var start, done bool
 	for _, event := range *events {
 		switch event.Type {
-		case EventCompactionStart:
+		case EventMemoryCurateStart:
 			start = true
-		case EventCompaction:
+		case EventMemoryCurated:
 			done = true
 		}
 	}
 	if !start || !done {
-		t.Errorf("compaction events missing: %+v", *events)
+		t.Errorf("memory curation events missing: %+v", *events)
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "outputs", "compaction-*.json"))
+	files, err := filepath.Glob(filepath.Join(dir, "outputs", "memory-archive-*.json"))
 	if err != nil || len(files) != 1 {
 		t.Errorf("archive files = %v, %v", files, err)
 	}
@@ -377,12 +201,15 @@ func TestRunCompactsAtThreshold(t *testing.T) {
 			if entry.Usage == nil || entry.Usage.TotalTokens != 2100 {
 				t.Errorf("compaction entry usage = %+v", entry.Usage)
 			}
+			if !strings.Contains(entry.Summary, "session-start.md") {
+				t.Errorf("compaction entry summary = %q", entry.Summary)
+			}
 		}
 	}
 	if compactionEntries != 1 {
 		t.Errorf("session compaction entries = %d", compactionEntries)
 	}
-	// The summary call is part of the dashboard cost: 2000 in at $1/M plus
+	// The curation call is part of the dashboard cost: 2000 in at $1/M plus
 	// 100 out at $2/M = $0.0022.
 	if cost, known := ag.Cost(); !known || cost < 0.00219 || cost > 0.00221 {
 		t.Errorf("cost = %v (known %v), want ~0.0022", cost, known)
@@ -455,9 +282,9 @@ func TestRunSurvivesThresholdCompactionFailure(t *testing.T) {
 	var failed, compacted bool
 	for _, event := range *events {
 		switch event.Type {
-		case EventCompactionFailed:
+		case EventMemoryCurateFail:
 			failed = true
-		case EventCompaction:
+		case EventMemoryCurated:
 			compacted = true
 		}
 	}
@@ -491,7 +318,7 @@ func TestCompactionWaitsForToolBatch(t *testing.T) {
 		switch event.Type {
 		case EventToolEnd:
 			lastToolEnd = i
-		case EventCompactionStart:
+		case EventMemoryCurateStart:
 			if firstCompactionStart < 0 {
 				firstCompactionStart = i
 			}
@@ -532,7 +359,7 @@ func TestRunRecoversFromOverflow(t *testing.T) {
 	}
 	var overflow bool
 	for _, event := range *events {
-		if event.Type == EventCompaction && event.Compaction != nil && event.Compaction.Reason == "overflow" {
+		if event.Type == EventMemoryCurated && event.Compaction != nil && event.Compaction.Reason == "overflow" {
 			overflow = true
 		}
 	}

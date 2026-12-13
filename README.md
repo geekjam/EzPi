@@ -18,7 +18,7 @@
 
 ezpi 是一个本地终端 coding agent：你给它一个任务，它自己读文件、改文件、跑命令、整理自己的上下文，直到完成。
 
-它把复杂度收进两个不对称的面：**模型只拿到 `bash`（加上你启用的 MCP 工具）和一段约 200 词的运行时描述**；**你得到完整的 pi 风格 TUI、会话、技能、提示词模板、主题、MCP 与成本仪表盘**。单个静态二进制，装完即用。
+它把复杂度收进两个不对称的面：**模型只拿到 `bash`（加上你启用的 MCP 工具）和一段约 200 词的运行时描述**；**你得到完整的 pi 风格 TUI、会话、技能、提示词模板、主题、MCP 与用量/成本状态行**。单个静态二进制，装完即用。
 
 > 思路借鉴 [Microsoft FreeHand](https://github.com/microsoft/FreeHand)（不是代码）：策略交给模型，框架只负责发送、执行工具、追加结果。少一点规则，多一点自主；少一点隐藏状态，多一点可观察。
 
@@ -43,17 +43,17 @@ ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人
 
 - **单二进制**：Go 静态编译，无 Node/Python 运行时；`go install` 即得。
 - **模型侧极简**：内置工具只有 `bash`，模型用 shell 组合出读写、搜索、diff；需要时按 `mcp.json` 接入 MCP 工具。
-- **模型自管上下文**：`context.json` 是下一轮请求的唯一来源，模型自己决定留什么、删什么；自动压缩默认关闭。
+- **记忆宫殿上下文**：`context.json` 是下一轮请求的唯一来源；上下文变大时，框架把较早的回合外置成 `memory/<主题>.md` 页，原位只留一条指针。
 - **pi 同源**：`settings.json` / `models.json` / `auth.json` / `keybindings.json` / `mcp.json` 与 pi 格式一致，会话是 pi v3 JSONL，可互相 resume；旧配置可一键迁移。
-- **可观察**：每轮追加一行仪表盘（轮次、上下文、消息条数、token、费用、耗时），状态行实时显示同样的数字。
+- **可观察**：状态行实时显示输入/输出/缓存 token、上下文占用与累计费用；这些数字只给你看，不写进模型上下文。
 - **两种形态**：全屏 TUI；`-p` / `--json` 无头模式，适合脚本与自动化。
 
 | | 模型看到的一侧 | 你看到的一侧 |
 |---|---|---|
 | 工具 | `bash` + 启用的 MCP 工具 | pi 风格 TUI：消息、折叠的工具输出、thinking、输入框、状态行 |
 | 提示词 | 约 200 词运行时描述，没有规则、流程、todo | 启动头、资源清单、斜杠命令、`@` 补全、`!` 本地 shell |
-| 上下文 | 一个模型可编辑的 `context.json` | 每轮折叠、可展开、可导出、可 resume |
-| 记忆 | 模型自己决定留什么、删什么；自动压缩默认关闭 | `/compact`、`/session`、上下文占用条 |
+| 上下文 | 一个框架维护的 `context.json` + `memory/` 页 | 每轮折叠、可展开、可导出、可 resume |
+| 记忆 | 旧回合外置成记忆页，原位只留指针 | `/compact`、`/memory`、上下文占用条 |
 
 **它不是什么**
 
@@ -135,7 +135,7 @@ E:\MyWork\textkit
 ↑14k ↓206 R1.4k CH10.3% $0.076                                              (anthropic-proxy) claude-sonnet-5 • high
 ```
 
-状态行左侧是输入 token、输出 token、缓存读取、上下文占用与累计费用，右侧是 `(provider) model • thinking`。工具输出默认折叠，`Ctrl+O` 展开；失败的调用自动展开尾部；一轮结束后折叠成一行摘要。工作行括号里的秒数是当前活动（思考、正文、命令、重试、压缩）的已用时间，活动切换即归零；整轮总耗时在轮末的 `Worked for` 行。详细外观与交互见[使用说明](#5-使用说明)。
+状态行左侧是输入 token、输出 token、缓存读取、上下文占用与累计费用，右侧是 `(provider) model • thinking`。工具输出默认折叠，`Ctrl+O` 展开；失败的调用自动展开尾部；一轮结束后折叠成一行摘要。工作行括号里的秒数是当前活动（思考、正文、命令、重试、策展）的已用时间，活动切换即归零；整轮总耗时在轮末的 `Worked for` 行。详细外观与交互见[使用说明](#5-使用说明)。
 
 ### 3.3 无头模式
 
@@ -203,7 +203,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 - **密钥优先级**：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量（如 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY`）。
 - **写入密钥**：`ezpi auth set <provider>`；`ezpi auth list` 只显示掩码。
 - **费用**：`cost` 缺省时用内置价格表；都没有则显示 `—`，不瞎猜。
-- **窗口缺省**：未写 `contextWindow` 时按 262144 估算（同时作用于压缩阈值与仪表盘分母）；未写 `maxTokens` 时按 16384。
+- **窗口缺省**：未写 `contextWindow` 时按 262144 估算（同时作用于策展阈值与状态行的占用百分比）；未写 `maxTokens` 时按 16384。
 
 字段全集、兼容端点与模型覆盖的完整说明以 pi 官方文档为准：
 
@@ -231,7 +231,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
 
-> **与 pi 的唯一默认值差异**：没有显式写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（上下文归模型管）。显式写 `"compaction": {"enabled": true}` 即与 pi 一致。token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
+> **与 pi 的唯一默认值差异**：没有显式写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（需要时由 `/compact` 或溢出兜底触发策展）。显式写 `"compaction": {"enabled": true}` 即与 pi 一致。token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
 
 ### 4.4 ezpi.json（可选扩展）
 
@@ -243,7 +243,6 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
   "tool_output_max_chars": 65536,
   "max_cost_usd": null,
   "max_turns": null,
-  "meter": true,
   "pricing_per_token": null,
   "shell_environment_policy": { "ignore_default_excludes": false },
   "hooks": { "pre_bash": [], "post_bash": [], "post_turn": [] },
@@ -262,7 +261,6 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
 | `tool_output_max_chars` | `65536` | 单条工具结果上限，超出中间截断 |
 | `max_cost_usd` | `null` | 整个会话的费用上限（含 resume） |
 | `max_turns` | `null` | 每次运行的循环上限（交互默认无上限） |
-| `meter` | `true` | 是否追加每轮仪表盘行 |
 | `pricing_per_token` | `null` | 覆盖内置价格表（每 token 美元）：`input`/`output`/`cache_read`/`cache_write` |
 | `shell_environment_policy` | 继承全部 | `inherit`（`all`/`core`/`none`）、`exclude`、`include_only`、`set`、`ignore_default_excludes` |
 | `hooks` | 无 | v1 已解析但不执行（`pre_bash`/`post_bash`/`post_turn`/`on_session_start`） |
@@ -360,14 +358,14 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 |---|---|
 | `/model [provider/model]` | 选择模型（写回 `settings.json` 的 `defaultProvider` / `defaultModel`） |
 | `/thinking [level]` | 设置思考等级（写回 `defaultThinkingLevel`） |
-| `/settings` | 常用设置（主题、thinking、压缩、状态行、meter、扩展开关） |
+| `/settings` | 常用设置（主题、thinking、策展、状态行、扩展开关） |
 | `/new` | 新会话 |
 | `/resume` | 恢复会话（列出 pi 的 sessions 目录） |
 | `/name [name]` | 会话命名（写 `session_info` 条目） |
 | `/fork` / `/clone` | 把当前分支复制成新会话（`parentSession` 指向原会话；v1 两者行为相同） |
 | `/session` | 当前会话信息与统计 |
-| `/compact` | 手动压缩上下文（v1 忽略附加指令，会提示暂不支持） |
-| `/context` | 用 `$EDITOR` 打开模型可编辑的 `context.json` |
+| `/compact` | 手动把较早的回合策展成记忆页 |
+| `/memory` | 打开记忆页目录（`$EDITOR` / 文件管理器） |
 | `/copy` | 复制最近回复（Markdown） |
 | `/export [path]` | 导出会话（Markdown / HTML） |
 | `/trust` | 保存当前目录的信任决定 |
@@ -407,8 +405,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
 | `tool_start` | `name`、`args` | 命令开始 |
 | `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
-| `context_edit` | `before_tokens`、`after_tokens`、`when` | 模型（或你）改了 `context.json` |
-| `compaction_start` / `compaction` / `compaction_failed` | 估算 token、归档路径、错误 | 启用了自动压缩时 |
+| `memory_curate_start` / `memory_curated` / `memory_curate_failed` | 估算 token、页面路径、归档路径、错误 | 上下文跨过策展阈值时 |
 | `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |
 | `result` | `status`、`summary`、`session`、`model`、`usage` | 最后 |
 
@@ -420,23 +417,20 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 ~/.ezpi/sessions/--E--MyWork-textkit--/
 ├── 2026-12-11T00-43-12.345Z_<session-id>.jsonl   pi v3 会话（权威记录）
 └── <session-id>/
-    ├── context.json        模型可编辑的上下文（权威版本）
+    ├── context.json        框架维护的上下文（权威版本）
     ├── context.bak.json    上一份通过校验的版本
+    ├── memory/             记忆页：INDEX.md 索引 + <主题>.md
     ├── journal.jsonl       模型调用日志（token、费用、耗时、重试）
-    └── outputs/            detached 命令日志与压缩归档
+    └── outputs/            detached 命令日志与外置前归档
 ```
 
 目录命名规则与 pi 相同：去掉开头的路径分隔符，把 `/`、`\`、`:` 全部替换成 `-`，再在两边各加 `--`。`sessions rm` 把 JSONL 与同名状态目录一起移入 `<session-dir>/.trash/<--cwd-->/`；`sessions import` 只导入 JSONL。
 
-### 5.7 仪表盘与费用
+### 5.7 用量与费用
 
-每轮结束（含工具结果落盘）后，框架往 `context.json` 尾部追加一行：
+用量**只报给界面，不进入模型上下文**（与 pi 一致）：TUI 状态行实时显示 `↑输入 ↓输出 R缓存 CHxx% $费用`，`--json` 通过 `usage` 事件报告每轮用量。`context.json` 里只有真实的 user / assistant / tool 消息，没有任何仪表盘行。
 
-```text
-[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · msgs 12 · out 8.2k · $0.31 · elapsed 4m12s]
-```
-
-`ctx` 是本次请求的输入 token 总数与模型窗口（窗口未知时省略 `/262k (…%)` 段，只显示 `ctx 42.1k`），括号里依次是已用百分比和剩余 token；`msgs` 是当前 `context.json` 的消息条数（这一行加入之前）。模型据此判断是否要自己精简 `context.json`：利用率超过 76% 时括号里会追加 `trim context.json`，提醒它在 87.5% 的压缩阈值前自己动手。费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
+费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。策展调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。
 
 ### 5.8 安全模型
 
@@ -457,8 +451,8 @@ cmd/ezpi
           ├── internal/agent     agent 循环、上下文组装、重试、限额
           │     ├── provider      模型协议（anthropic-messages / openai-responses / openai-completions）
           │     ├── tool          工具注册表（bash + MCP）
-          │     ├── context       模型可编辑上下文
-          │     ├── meter         token 统计与费用
+          │     ├── context       框架维护上下文 + 记忆页策展
+          │     ├── meter         token 统计与费用（只给界面用）
           │     └── prompt        系统提示词、AGENTS.md 链、技能清单
           ├── internal/tui       Bubble Tea 界面（只消费 agent 事件）
           └── internal/headless  print / JSON 输出（只消费 agent 事件）
@@ -473,7 +467,8 @@ cmd/ezpi
 ```text
 你输入 → agent 组装请求（system + context.json + 工具）→ provider 流式返回
        → 执行 bash / MCP 工具 → 结果写入会话 JSONL 与 context.json
-       → 追加仪表盘 → 下一轮
+       → 跨过阈值时把较早回合策展成 memory/<主题>.md，原位留指针
+       → 下一轮
 ```
 
 会话 JSONL 记录真实发生过的一切（TUI 与 resume 的展示来源）；`context.json` 只决定下一轮发给模型什么。两者并排存放在同一个会话目录下；删除状态目录不影响 resume（上下文会从 JSONL 重建）。完整的运行时文件布局见 [FileTree.md](FileTree.md) §3。
@@ -484,15 +479,21 @@ cmd/ezpi
 
 `bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。
 
-### 6.4 上下文管理（模型自管）
+### 6.4 上下文管理（记忆宫殿）
 
-- `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致。
-- 每轮请求前检查 `mtime + size + hash`；文件变了就重读、校验、规范化后发送。**模型改过的版本就是下一轮发送的版本。**
-- 校验失败时保留上一份可用版本，并把 `[ezpi] context.json failed to parse: …` 追加为一条 user 说明，让模型自己修正；TUI 显示 `context edit rejected`。
-- 校验通过时把 `[ezpi] context.json updated: N → M messages, X → Y tokens` 追加为一条 user 说明，让模型拿到改动后的条数与体量；TUI 显示 `context edited`。
+- `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致；**框架是唯一写入者**，模型不再直接编辑它。
 - 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
-- 压缩只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时按 pi 语义滚动摘要。上下文顶到窗口或服务端报溢出时，兜底压缩一次并归档到 `outputs/compaction-*.json`。
-- 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即压缩阈值 229376（87.5%）。每轮仪表盘行会报出 `ctx 42.1k/262k (16%, 220k left) · msgs 12`；利用率超过 76% 时行尾括号追加 `trim context.json`，模型自己决定何时精简。
+- 策展只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时启用，上下文顶到窗口或服务端报溢出时也会兜底策展一次。
+- 策展调用无工具：把 `messages[:cut]` 发给当前模型，要求它写一页记忆。框架把回复落成 `memory/<主题>.md`，追加 `memory/INDEX.md`，并用一条指针消息替换被裁区间：
+
+  ```text
+  [memory] 8 messages (318 tokens) offloaded to early-work.md — the first half of the session. Read the page when these details matter.
+  ```
+
+- **页面正文不占上下文窗口**，所以可以逐字保留命令输出、diff、报错原文与决策理由；指针只带主题、token 量与一行 gist，模型按需再读页面。主题由模型给出、框架 slug 化成 `[a-z0-9-]`，重名追加 `-2`、`-3`。
+- `memory/INDEX.md` 是页面的总索引（`| page | source | gist |`）；索引写失败不影响策展，下次可由页面重建。外置前的完整 `context.json` 归档到 `outputs/memory-archive-<ts>.json`。
+- 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。
+- 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即策展阈值 229376（87.5%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
 
 ### 6.5 与 FreeHand / pi 的取舍
 
@@ -500,14 +501,14 @@ cmd/ezpi
 |---|---|---|---|
 | 语言 | Python | TypeScript | **Go** |
 | 模型侧工具 | bash | read/bash/edit/write/... | **bash 为主 + MCP 工具** |
-| 上下文 | 模型编辑 transcript | 会话树自动重建 + 压缩 | **模型编辑 context.json**，会话树只做记录 |
+| 上下文 | 模型编辑 transcript | 会话树自动重建 + 摘要压缩 | **框架策展成记忆页**，会话树只做记录 |
 | 配置 | `~/.freehand` | `~/.pi/agent` | **`~/.ezpi`**（自有目录，pi 格式） |
 | 会话格式 | 自有 | pi v3 JSONL | **pi v3 JSONL**（可互相 resume） |
 | 界面 | TUI + Web + 桌面 | TUI + RPC + print/JSON | **TUI + print/JSON** |
-| 压缩默认 | 关闭 | 开启 | 未设置时**关闭** |
+| 策展默认 | 关闭 | 开启 | 未设置时**关闭** |
 | 扩展 | 无 | TypeScript 扩展/包 | **纯 JS 扩展**（内置 QuickJS 宿主，`ask_user_question` 就是其中之一）；TypeScript/npm 包不执行 |
 
-已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 精简过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`，之后归模型管。
+已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 策展过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`。记忆页存放在会话状态目录，`sessions rm` 一并清理。
 
 ## 7. 开发说明
 
@@ -637,7 +638,7 @@ const result = await pi.ui.custom({
 | M1 无头跑通 | 三个协议 provider、agent 循环、bash 工具、`-p` 与 `--json` | ✅ |
 | M2 会话 | pi v3 JSONL 读写、`-c`/`--resume`、`ezpi sessions` | ✅ |
 | M3 TUI | 布局、折叠、状态行、键位、模型/thinking 选择器、`/` 与 `@` 补全 | ✅ |
-| M4 上下文与仪表盘 | `context.json` 监听/校验/归档、仪表盘行、费用表、兜底压缩 | ✅ |
+| M4 上下文与用量 | `context.json` 校验/归档、记忆页策展、状态行用量、费用表、兜底策展 | ✅ |
 | M5 资源 | skills、prompts、themes、`mcp.json` + MCP 工具注册、trust | ✅ |
 | M7 自有配置根 | 默认 `~/.ezpi`、统一会话与状态目录、`ezpi init --from-pi` | ✅ |
 | M6 打磨（可选） | `/undo` 快照、图片输入、`/tree`、RPC | ⏳ 未开始 |

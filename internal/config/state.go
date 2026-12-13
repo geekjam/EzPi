@@ -23,9 +23,15 @@ func StateDir(sessionDir, cwd, sessionID string) string {
 	return filepath.Join(SessionDirForCwd(sessionDir, cwd), sessionID)
 }
 
-// ContextPath returns the model-editable context file of a session.
+// ContextPath returns the framework-owned context file of a session.
 func ContextPath(sessionDir, cwd, sessionID string) string {
 	return filepath.Join(StateDir(sessionDir, cwd, sessionID), "context.json")
+}
+
+// MemoryDir returns where curated memory pages of a session are written
+// (README.md §6.4).
+func MemoryDir(sessionDir, cwd, sessionID string) string {
+	return filepath.Join(StateDir(sessionDir, cwd, sessionID), "memory")
 }
 
 // ContextBackupPath returns the last known-good context file of a session.
@@ -38,8 +44,8 @@ func JournalPath(sessionDir, cwd, sessionID string) string {
 	return filepath.Join(StateDir(sessionDir, cwd, sessionID), "journal.jsonl")
 }
 
-// OutputsDir returns where detached command logs and compaction archives of a
-// session are written.
+// OutputsDir returns where detached command logs and pre-curation context
+// archives of a session are written.
 func OutputsDir(sessionDir, cwd, sessionID string) string {
 	return filepath.Join(StateDir(sessionDir, cwd, sessionID), "outputs")
 }

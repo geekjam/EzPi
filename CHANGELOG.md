@@ -5,6 +5,45 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 记忆宫殿：上下文跨过阈值时，框架安排一次无工具的策展调用，把被裁区间写成
+  `memory/<主题>.md`，追加 `memory/INDEX.md`，并用一条指针 user 消息替换原文。
+  页面正文不占上下文窗口，可逐字保留命令输出、diff 与决策理由。
+- `memory_curate_start` / `memory_curated` / `memory_curate_failed` 事件（`--json` 同名
+  `type`，`memory_curated` 带 `page`）；`config.MemoryDir`；`/memory` 命令打开记忆页目录。
+- `context` 包新增 `Store`、`memory.go`（`Slugify`、`resolveTopic`、`writePage`、
+  `appendIndex`、`RebuildIndex`、`buildPointer`）。
+
+### 变更
+
+- `compaction` 配置项保留，产物从「摘要」改为「记忆页」：`CurateFunc` 取代 `SummaryFunc`，
+  `CompactionResult.Summary` 拆成 `PagePath`/`Pointer`，归档文件名改为
+  `memory-archive-<ts>.json`；会话条目仍是 `compaction`，`Summary` 放指针文本 + 页面路径，
+  pi resume 照旧可读。
+- 策展提示词要求逐字保留细节，`buildCurationPrompt` 不再把 tool result 截到 2000 字符。
+
+### 移除
+
+- 模型自管 `context.json`：`internal/context/watch.go`（Watcher）、`Manager.Check`、
+  `EditResult`、成功/失败回执、`context_edit` 事件与 TUI 提示、`{{CONTEXT_PATH}}`
+  占位符与提示词里的三段自管指令、`meter.TrimPercent` 与 `, trim context.json`、
+  `/context` 命令。
+- `Manager`/`OpenManager` 更名为 `Store`/`OpenStore`，只保留框架内部使用的
+  `Append`/`Replace`/`Save`（仍写 `context.bak.json`）。
+- 写进 `context.json` 的每轮仪表盘行（`[turn 3 · ctx 42.1k/262k (16%, 220k left) · msgs 12 · ...]`）
+  与镜像的 `ezpi.meter` 隐藏会话条目：用量只报给界面（TUI 状态行、`--json` 的 `usage` 事件），
+  不再进入模型上下文。删掉 `agent.appendMeterLine`、`meter.Meter.Line`、
+  `meter.FormatWindowTokens`、`meter.FormatDuration`，以及只控制这一行的 `ezpi.json` `meter`
+  配置项和 `/settings` 的 Meter 开关；累计口径移到 `Agent.recordJournal`，resume 仍由 `seedMeter` 回放。
+- 提示词里"每轮报告用量"的一段。
+
+### 修复
+
+- 指针 gist 以句号结尾时不再拼出 `..`（`buildPointer` 去掉结尾句点）。
+- 策展返回空正文时，错误信息带上 `stop`、文本/思考块数量、thinking 字符数与输出 token，
+  便于定位「思考吃满 maxTokens」这类真实失败（此前只有一句 `memory curation was empty`）。
+
 ## [0.5.0] - 2026-12-13
 
 ### 新增

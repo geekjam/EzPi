@@ -35,7 +35,7 @@ func TestApplyEventShowsActivity(t *testing.T) {
 		{"writing", agent.Event{Type: agent.EventText, Delta: "hi", Activity: agent.ActivityWriting}, agent.ActivityWriting},
 		{"tool start", agent.Event{Type: agent.EventToolStart, Activity: "Running ls"}, "Running ls"},
 		{"tool end", agent.Event{Type: agent.EventToolEnd, Activity: agent.ActivityWorking}, agent.ActivityWorking},
-		{"compaction", agent.Event{Type: agent.EventCompactionStart, Activity: agent.ActivityCompacting}, agent.ActivityCompacting},
+		{"memory curation", agent.Event{Type: agent.EventMemoryCurateStart, Activity: agent.ActivityCompacting}, agent.ActivityCompacting},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -52,7 +52,7 @@ func TestApplyEventKeepsActivityWithoutPhrase(t *testing.T) {
 	app := newTestApp()
 	app.applyEvent(agent.Event{Type: agent.EventText, Delta: "hi", Activity: agent.ActivityWriting})
 	app.applyEvent(agent.Event{Type: agent.EventUsage})
-	app.applyEvent(agent.Event{Type: agent.EventContextEdit})
+	app.applyEvent(agent.Event{Type: agent.EventMemoryCurated})
 	if got := app.spinner.Message(); got != agent.ActivityWriting {
 		t.Fatalf("events without an activity must keep the phrase, got %q", got)
 	}

@@ -320,6 +320,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	}
 	contextPath := config.ContextPath(sessionRoot, cwd, sessionID)
 	contextBackupPath := config.ContextBackupPath(sessionRoot, cwd, sessionID)
+	memoryDir := config.MemoryDir(sessionRoot, cwd, sessionID)
 	outputsDir := config.OutputsDir(sessionRoot, cwd, sessionID)
 	journal, err := log.OpenJournal(config.JournalPath(sessionRoot, cwd, sessionID))
 	if err != nil {
@@ -371,14 +372,14 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	}
 
 	sections, err := prompt.Build(prompt.Options{
-		AgentDir:    agentDir,
-		Cwd:         cwd,
-		ContextPath: contextPath,
-		Trusted:     resources.Trusted,
-		Skills:      resources.SkillLines(),
-		MCP:         promptMCPInfo(mcpManager.Servers()),
-		Extensions:  promptExtensionLines(extHost),
-		Shell:       shellPath,
+		AgentDir:   agentDir,
+		Cwd:        cwd,
+		MemoryDir:  memoryDir,
+		Trusted:    resources.Trusted,
+		Skills:     resources.SkillLines(),
+		MCP:        promptMCPInfo(mcpManager.Servers()),
+		Extensions: promptExtensionLines(extHost),
+		Shell:      shellPath,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
@@ -472,10 +473,10 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		ContextBackupPath: contextBackupPath,
 		ContextInput:      model.Input,
 		ContextWindow:     model.ContextWindow,
-		MeterEnabled:      ezpiConfig.Meter,
 		MeterPricing:      meterPricing(providerModel.Cost, ezpiConfig.PricingPerToken),
 		Compaction:        compactionConfig(settings, providerID, model.ID, model.ContextWindow),
 		ArchiveDir:        outputsDir,
+		MemoryDir:         memoryDir,
 		Cwd:               cwd,
 		Cleanup:           append([]func() error{mcpManager.Close}, cleanup...),
 		MaxTurns:          intOrZero(ezpiConfig.MaxTurns),
