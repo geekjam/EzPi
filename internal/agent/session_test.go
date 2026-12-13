@@ -271,6 +271,53 @@ func TestRunResumeUsesInitialHistory(t *testing.T) {
 	}
 }
 
+// TestRunResumeAfterEmptyAssistantTurn covers the reported failure: a provider
+// ends a turn without producing any content block, the empty assistant turn is
+// stored, and the next run must still start instead of failing validation with
+// "assistant content is empty" (Standards.md §7.1).
+func TestRunResumeAfterEmptyAssistantTurn(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	// First run: the model answers with nothing at all.
+	first := fake.New(fake.Step{})
+	ag, _ := contextAgent(t, first, dir, contextPath, nil)
+	if _, err := ag.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if messages := ag.History(); len(messages) != 1 || messages[0].Role != pi.RoleUser {
+		t.Fatalf("context after the empty turn = %+v", messages)
+	}
+	// Second run, as `/resume` does: reopen the same context.json.
+	second := fake.New(fake.Step{Text: "continued"})
+	resumed, _ := contextAgent(t, second, dir, contextPath, nil)
+	result, err := resumed.Run(context.Background(), "继续")
+	if err != nil {
+		t.Fatalf("resume Run: %v", err)
+	}
+	if result.Status != "ok" || result.Summary != "continued" {
+		t.Errorf("result = %+v", result)
+	}
+}
+
+// TestRunResumeSeedsContextWithoutEmptyAssistantTurn covers a session written
+// by another client: the first context.json is seeded from the session tree, so
+// an empty assistant turn there must not brick the run either.
+func TestRunResumeSeedsContextWithoutEmptyAssistantTurn(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	history := []pi.Message{
+		pi.NewUserMessage("hi"),
+		pi.NewAssistantMessage(),
+	}
+	p := fake.New(fake.Step{Text: "continued"})
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+	})
+	if _, err := ag.Run(context.Background(), "继续"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
 // TestRunDisplayHistoryKeepsAbortedTurn shows the difference between the
 // display projection and the next-request projection.
 func TestRunDisplayHistoryKeepsAbortedTurn(t *testing.T) {

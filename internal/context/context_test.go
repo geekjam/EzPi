@@ -107,6 +107,55 @@ func TestStoreReplaceWritesBackup(t *testing.T) {
 	}
 }
 
+func TestOpenStoreDropsEmptyAssistantTurn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "context.json")
+	// A provider can end a turn without producing a block; an older build
+	// stored that turn as-is, which made every later resume fail.
+	stored := New()
+	stored.Messages = []pi.Message{
+		pi.NewUserMessage("hi"),
+		pi.NewAssistantMessage(),
+	}
+	if err := stored.Save(path); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	store, err := OpenStore(path, filepath.Join(dir, "context.bak.json"), NormalizeOptions{Now: time.UnixMilli(1)})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if len(store.Current.Messages) != 1 || store.Current.Messages[0].Role != pi.RoleUser {
+		t.Fatalf("messages = %+v", store.Current.Messages)
+	}
+	// The repair is persisted, so the next open reads a valid document.
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(loaded.Messages) != 1 {
+		t.Errorf("repaired file = %+v", loaded.Messages)
+	}
+}
+
+func TestStoreAppendDropsEmptyAssistantTurn(t *testing.T) {
+	store, _, _ := openTestStore(t, t.TempDir())
+	if err := store.Append(pi.NewUserMessage("hi")); err != nil {
+		t.Fatalf("Append user: %v", err)
+	}
+	if err := store.Append(pi.NewAssistantMessage()); err != nil {
+		t.Fatalf("Append empty assistant: %v", err)
+	}
+	if len(store.Current.Messages) != 1 {
+		t.Fatalf("messages = %+v", store.Current.Messages)
+	}
+	if err := store.Append(pi.NewAssistantMessage(pi.NewTextBlock("hi"))); err != nil {
+		t.Fatalf("Append assistant: %v", err)
+	}
+	if len(store.Current.Messages) != 2 {
+		t.Errorf("messages = %+v", store.Current.Messages)
+	}
+}
+
 func TestStoreReplaceRejectsInvalidContext(t *testing.T) {
 	store, _, backup := openTestStore(t, t.TempDir())
 	if err := store.Append(pi.NewUserMessage("keep")); err != nil {

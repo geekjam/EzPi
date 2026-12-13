@@ -107,7 +107,10 @@ type NormalizeOptions struct {
 	Now        time.Time
 }
 
-// Normalize completes assistant messages and drops unsupported image blocks.
+// Normalize completes assistant messages, drops assistant turns that carry no
+// content block, and prunes images the model cannot accept (Standards.md §7.1).
+// An empty assistant turn is display-only: the session JSONL keeps it, but the
+// request context must satisfy the non-empty invariant.
 func (c *Context) Normalize(opts NormalizeOptions) {
 	if c.Version == 0 {
 		c.Version = Version
@@ -115,9 +118,15 @@ func (c *Context) Normalize(opts NormalizeOptions) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	for i := range c.Messages {
-		NormalizeMessage(&c.Messages[i], opts)
+	kept := make([]pi.Message, 0, len(c.Messages))
+	for _, message := range c.Messages {
+		NormalizeMessage(&message, opts)
+		if message.Role == pi.RoleAssistant && len(message.Content) == 0 {
+			continue
+		}
+		kept = append(kept, message)
 	}
+	c.Messages = kept
 }
 
 // NormalizeMessage applies Normalize to one message.

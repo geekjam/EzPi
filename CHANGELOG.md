@@ -50,6 +50,11 @@
 
 ### 修复
 
+- 空 assistant 回合不再弄坏 `context.json`：provider 以 `stop` 结束一个没有任何内容块的回合时，
+  旧实现会把它原样写入 `context.json`，下次打开（`/resume`、`-r`、下一条消息）在
+  `context.Validate` 报 `message N: assistant content is empty`，整个会话永久打不开。现在
+  `Store.Append` 跳过空 assistant，`Normalize` 在加载/替换时丢弃它并回写修复后的文件，
+  `pi.SanitizeForRequest` 也在请求边界丢弃它；会话 JSONL 仍保留该回合供界面显示。
 - `compaction.firstKeptEntryId` 改为沿活动路径从尾部对齐 kept 尾部来定位：此前按 role+文本在整份会话里从尾向前找，遇到重复文本（同一段回复、同一条命令输出）会指到更晚的一轮，甚至指到另一条分支上。后果是 `/tree` 导航或 `-r` 重开时上下文被静默截短，或 `pi.BuildContext` 报 `compaction ... keeps unknown entry`。新增 `pi.ProjectEntriesWithIDs` 暴露投影消息对应的条目 id，`firstKeptEntryID` 只沿 `PathToLeaf` 对齐。
 - 策展替换上下文前先过 `pi.SanitizeForRequest` + `Context.Validate`，再落页 / 写 INDEX：此前 `Compact` 先写页面，agent 的 `Store.Replace` 才校验失败，会留下一个 `INDEX.md` 里存在、`/tree` 里却看不到的孤儿页（同一段内容下次压缩再写一遍）。
 - `Compactor.cutPoint` 在 kept 尾部落到最后一条 tool result 时，把配对的 tool call 一并保留（找不到配对才丢弃），不再产出「孤儿 tool result」；这也修掉了自动阈值压缩在中途 `refreshContext` 时的失败（`message 1: tool result refers to unknown tool call`）。

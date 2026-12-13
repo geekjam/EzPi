@@ -108,6 +108,18 @@ func TestSanitizeForRequest(t *testing.T) {
 			},
 		},
 		{
+			name: "empty assistant is dropped",
+			input: []Message{
+				NewUserMessage("run it"),
+				NewAssistantMessage(),
+				NewUserMessage("again"),
+			},
+			want: []sanitizedView{
+				{Role: RoleUser, Text: "run it"},
+				{Role: RoleUser, Text: "again"},
+			},
+		},
+		{
 			name: "error assistant and its result are dropped",
 			input: []Message{
 				assistantCall(StopReasonError, "c1"),

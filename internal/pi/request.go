@@ -9,6 +9,9 @@ package pi
 //
 //   - Assistant messages with StopReason error or aborted are dropped: they
 //     are display-only history and their tool calls are not registered.
+//   - Assistant messages with no content blocks are dropped: a provider can
+//     end a turn without producing anything, and the empty turn carries
+//     nothing to replay (context.json requires non-empty assistant content).
 //   - Every assistant tool call without a matching tool result gets a
 //     synthetic error result right after the results that were provided,
 //     keeping the call order.
@@ -32,6 +35,9 @@ func SanitizeForRequest(messages []Message) []Message {
 		switch message.Role {
 		case RoleAssistant:
 			if message.StopReason == StopReasonError || message.StopReason == StopReasonAborted {
+				continue
+			}
+			if len(message.Content) == 0 {
 				continue
 			}
 			flush()
