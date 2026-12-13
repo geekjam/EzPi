@@ -65,8 +65,8 @@ func TestPricingResolutionOrder(t *testing.T) {
 func TestMeterLineAndCost(t *testing.T) {
 	m := New("gpt-5", Pricing{})
 	m.Record(pi.Usage{Input: 1_000_000, CacheRead: 1_000_000, Output: 8_200})
-	line := m.Line(3, 42_100, 262_144, 12_000, 4*time.Minute+12*time.Second)
-	want := "[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $1.46 · elapsed 4m12s]"
+	line := m.Line(3, 42_100, 262_144, 12, 12_000, 4*time.Minute+12*time.Second)
+	want := "[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · msgs 12 · out 8.2k · $1.46 · elapsed 4m12s]"
 	if line != want {
 		t.Fatalf("line = %q, want %q", line, want)
 	}
@@ -80,8 +80,8 @@ func TestMeterLineAndCost(t *testing.T) {
 func TestMeterLineWithoutWindow(t *testing.T) {
 	m := New("gpt-5", Pricing{})
 	m.Record(pi.Usage{Input: 1_200, Output: 34, CacheRead: 100})
-	line := m.Line(1, 1_300, 0, 100, time.Second)
-	want := "[turn 1 · ctx 1.3k (cached 100) · out 34 · $0.0019 · elapsed 1s]"
+	line := m.Line(1, 1_300, 0, 7, 100, time.Second)
+	want := "[turn 1 · ctx 1.3k (cached 100) · msgs 7 · out 34 · $0.0019 · elapsed 1s]"
 	if line != want {
 		t.Fatalf("line = %q, want %q", line, want)
 	}
@@ -89,9 +89,35 @@ func TestMeterLineWithoutWindow(t *testing.T) {
 
 func TestMeterLineTreatsOverflowAsZeroLeft(t *testing.T) {
 	m := New("m", Pricing{})
-	line := m.Line(1, 300_000, 262_144, 0, 0)
-	if !strings.Contains(line, "/262k (114%, 0 left)") {
+	line := m.Line(1, 300_000, 262_144, 5, 0, 0)
+	if !strings.Contains(line, "/262k (114%, 0 left, trim context.json)") {
 		t.Errorf("line = %q", line)
+	}
+}
+
+// TestMeterLineAsksToTrimAboveThreshold pins the exact boundary: the line asks
+// the model to trim only once it is past TrimPercent of the window.
+func TestMeterLineAsksToTrimAboveThreshold(t *testing.T) {
+	m := New("m", Pricing{Model: &pi.Cost{Input: 1}})
+	window := 100_000
+	at := window * TrimPercent / 100
+	if line := m.Line(1, at, window, 1, 0, 0); strings.Contains(line, "trim context.json") {
+		t.Errorf("at %d%% the line should not ask to trim: %q", TrimPercent, line)
+	}
+	line := m.Line(1, at+1, window, 1, 0, 0)
+	if !strings.Contains(line, ", trim context.json)") {
+		t.Errorf("above %d%% the line should ask to trim: %q", TrimPercent, line)
+	}
+}
+
+// TestMeterLineTrimsBelowCompactionThreshold guards the ordering the prompt
+// describes: the dashboard asks for a trim before compaction takes over.
+func TestMeterLineTrimsBelowCompactionThreshold(t *testing.T) {
+	const window, reserve = 262_144, 32_768
+	compactionPercent := (window - reserve) * 100 / window
+	if TrimPercent >= compactionPercent {
+		t.Errorf("TrimPercent %d must stay below the compaction threshold %d%%",
+			TrimPercent, compactionPercent)
 	}
 }
 
@@ -127,7 +153,7 @@ func TestMeterCacheTokensNotDoubleCharged(t *testing.T) {
 func TestMeterUnknownCost(t *testing.T) {
 	m := New("unknown", Pricing{})
 	m.Record(pi.Usage{Input: 10, Output: 5})
-	line := m.Line(1, 10, 0, 0, 1500*time.Millisecond)
+	line := m.Line(1, 10, 0, 2, 0, 1500*time.Millisecond)
 	if !strings.Contains(line, "· — ·") {
 		t.Errorf("line = %q", line)
 	}

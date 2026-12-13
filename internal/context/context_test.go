@@ -104,6 +104,9 @@ func TestManagerDetectsModelEdit(t *testing.T) {
 	if result.When != "before_request" || result.BeforeTokens <= result.AfterTokens {
 		t.Errorf("result = %+v", result)
 	}
+	if result.BeforeCount != 1 || result.AfterCount != 1 {
+		t.Errorf("counts = %d → %d, want 1 → 1", result.BeforeCount, result.AfterCount)
+	}
 	if len(manager.Current.Messages) != 1 || manager.Current.Messages[0].TextContent() != "short" {
 		t.Errorf("current = %+v", manager.Current.Messages)
 	}

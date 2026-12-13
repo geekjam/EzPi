@@ -207,10 +207,11 @@ func TestPrintDiscardsPartialTextOnRetry(t *testing.T) {
 
 func TestEventPayloadContextAndCompaction(t *testing.T) {
 	contextEdit := eventPayload(agent.Event{Type: agent.EventContextEdit, ContextEdit: &agent.ContextEditEvent{
-		BeforeTokens: 4200, AfterTokens: 2800, When: "after_tool",
+		BeforeTokens: 4200, AfterTokens: 2800, BeforeCount: 12, AfterCount: 5, When: "after_tool",
 	}})
 	if contextEdit["type"] != "context_edit" || contextEdit["before_tokens"] != 4200 ||
-		contextEdit["after_tokens"] != 2800 || contextEdit["when"] != "after_tool" {
+		contextEdit["after_tokens"] != 2800 || contextEdit["before_msgs"] != 12 ||
+		contextEdit["after_msgs"] != 5 || contextEdit["when"] != "after_tool" {
 		t.Errorf("context_edit = %#v", contextEdit)
 	}
 	failed := eventPayload(agent.Event{Type: agent.EventContextEdit, ContextEdit: &agent.ContextEditEvent{

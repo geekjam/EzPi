@@ -91,8 +91,11 @@ func TestE2EContextEditing(t *testing.T) {
 		t.Fatalf("requests = %d", len(requests))
 	}
 	second := requests[1].Messages
-	if len(second) != 1 || second[0].TextContent() != "short" {
+	if len(second) != 2 || second[0].TextContent() != "short" {
 		t.Fatalf("second request = %+v", second)
+	}
+	if note := second[1].TextContent(); !strings.Contains(note, "context.json updated:") || !strings.Contains(note, "messages") {
+		t.Errorf("edit report = %q", note)
 	}
 	if len(requests[0].Messages[0].TextContent()) <= len(second[0].TextContent()) {
 		t.Errorf("request content did not shrink: %q -> %q",

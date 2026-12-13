@@ -1391,7 +1391,9 @@ func (a *App) applyEvent(event agent.Event) {
 			if event.ContextEdit.Failed {
 				a.note("context edit rejected: " + event.ContextEdit.Error)
 			} else {
-				a.note(fmt.Sprintf("context edited: %d → %d tokens", event.ContextEdit.BeforeTokens, event.ContextEdit.AfterTokens))
+				a.note(fmt.Sprintf("context edited: %d → %d messages, %d → %d tokens",
+					event.ContextEdit.BeforeCount, event.ContextEdit.AfterCount,
+					event.ContextEdit.BeforeTokens, event.ContextEdit.AfterTokens))
 			}
 		}
 	case agent.EventCompactionStart:

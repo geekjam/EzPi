@@ -3,6 +3,7 @@ package ext
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,7 +23,10 @@ export default function (pi) {
   });
 }
 `)
-	h := newTestHost(t, Options{ExtensionDir: dir, Timeout: 100 * time.Millisecond})
+	// The 100ms eval timeout must only bound the bad user extensions: the
+	// built-in one is larger and its load alone can exceed it under -race, which
+	// would add a fourth "interrupted" warning and make the test flaky.
+	h := newTestHost(t, Options{ExtensionDir: dir, Timeout: 100 * time.Millisecond, Disabled: []string{"ask-user-question"}})
 	warnings := h.Warnings()
 	if len(warnings) != 3 {
 		t.Fatalf("warnings = %v", warnings)
@@ -115,15 +119,20 @@ export default function (pi) {
 		err  error
 	}
 	results := map[string]outcome{}
+	var mu sync.Mutex
 	done := make(chan string, 2)
 	go func() {
 		out, err := h.invokeTool(context.Background(), first.index, `{"delay":40,"tag":"a"}`)
+		mu.Lock()
 		results["first"] = outcome{out.Text, err}
+		mu.Unlock()
 		done <- "first"
 	}()
 	go func() {
 		out, err := h.invokeTool(context.Background(), second.index, `{"delay":5,"tag":"b"}`)
+		mu.Lock()
 		results["second"] = outcome{out.Text, err}
+		mu.Unlock()
 		done <- "second"
 	}()
 	for i := 0; i < 2; i++ {
@@ -133,6 +142,8 @@ export default function (pi) {
 			t.Fatal("tool calls did not finish")
 		}
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if results["first"].err != nil || results["first"].text != "first:a" {
 		t.Fatalf("first = %+v", results["first"])
 	}

@@ -41,25 +41,35 @@ func (m *Meter) Cost() (float64, bool) {
 	return m.cost, m.known
 }
 
+// TrimPercent is the context window utilization at which the dashboard line
+// tells the model to trim context.json. It sits below the compaction threshold
+// (window - reserveTokens, 87.5% of a 256k window) so the model trims on its own
+// terms before the framework summarizes (README.md §5.7, Standards.md §7.2).
+const TrimPercent = 76
+
 // Line formats one dashboard line:
 //
-//	[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+//	[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · msgs 12 · out 8.2k · $0.31 · elapsed 4m12s]
 //
 // The window segment tells the model how much room is left, so it can decide
-// whether to trim context.json itself (README.md §5.7, Standards.md §7.2).
+// whether to trim context.json itself; from TrimPercent on it says so outright.
 // window <= 0 means the window is unknown: the segment is omitted and the line
 // keeps the plain "ctx <used>" form.
-func (m *Meter) Line(turn, contextTokens, window, cachedTokens int, elapsed time.Duration) string {
+func (m *Meter) Line(turn, contextTokens, window, messages, cachedTokens int, elapsed time.Duration) string {
 	line := fmt.Sprintf("[turn %d · ctx %s", turn, FormatTokens(contextTokens))
 	if window > 0 {
-		line += fmt.Sprintf("/%s (%d%%, %s left)", FormatWindowTokens(window),
+		line += fmt.Sprintf("/%s (%d%%, %s left", FormatWindowTokens(window),
 			percentOf(contextTokens, window), FormatWindowTokens(max(window-contextTokens, 0)))
+		if contextTokens*100 > window*TrimPercent {
+			line += ", trim context.json"
+		}
+		line += ")"
 	}
 	if cachedTokens > 0 {
 		line += fmt.Sprintf(" (cached %s)", FormatTokens(cachedTokens))
 	}
-	line += fmt.Sprintf(" · out %s · %s · elapsed %s]",
-		FormatTokens(m.Output), FormatCost(m.cost, m.known), FormatDuration(elapsed))
+	line += fmt.Sprintf(" · msgs %d · out %s · %s · elapsed %s]",
+		messages, FormatTokens(m.Output), FormatCost(m.cost, m.known), FormatDuration(elapsed))
 	return line
 }
 

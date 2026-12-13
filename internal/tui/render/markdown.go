@@ -66,8 +66,11 @@ func markdownStyles(theme Colors) ansi.StyleConfig {
 			Color:  spec(theme, "mdLinkUrl"),
 			Format: "Image: {{.text}} →",
 		},
-		Item:        ansi.StylePrimitive{Color: spec(theme, "mdListBullet")},
-		Enumeration: ansi.StylePrimitive{Color: spec(theme, "mdListBullet")},
+		// glamour draws the marker from BlockPrefix and replaces its default
+		// "• " / ". " whenever a style is supplied, so a color-only
+		// override silently drops bullets and ordered numbers. Keep the glyphs.
+		Item:        ansi.StylePrimitive{Color: spec(theme, "mdListBullet"), BlockPrefix: "• "},
+		Enumeration: ansi.StylePrimitive{Color: spec(theme, "mdListBullet"), BlockPrefix: ". "},
 		Task: ansi.StyleTask{
 			Ticked:   "[✓] ",
 			Unticked: "[ ] ",

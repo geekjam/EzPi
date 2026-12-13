@@ -20,6 +20,8 @@ type EditResult struct {
 	Failed       bool
 	BeforeTokens int
 	AfterTokens  int
+	BeforeCount  int
+	AfterCount   int
 	When         string
 	Err          error
 	// Note is the framework message that must be appended after the
@@ -87,6 +89,7 @@ func (m *Manager) Check(when string) (EditResult, error) {
 	}
 	result := EditResult{Changed: true, When: when}
 	before := m.count(m.Current.Messages)
+	result.BeforeCount = len(m.Current.Messages)
 	edited, err := Load(m.Path)
 	if err == nil {
 		err = edited.Validate()
@@ -102,12 +105,14 @@ func (m *Manager) Check(when string) (EditResult, error) {
 		result.Note = fmt.Sprintf("%scontext.json failed to parse: %v; using the last valid version.", NotePrefix, err)
 		withNote := append(append([]pi.Message(nil), m.Current.Messages...), pi.NewUserMessage(result.Note))
 		result.AfterTokens = m.count(withNote)
+		result.AfterCount = len(m.Current.Messages)
 		// Keep the last valid version in memory; the agent appends the note
 		// and the pending tool result in protocol order, which saves the file.
 		return result, nil
 	}
 	result.BeforeTokens = before
 	result.AfterTokens = m.count(edited.Messages)
+	result.AfterCount = len(edited.Messages)
 	if err := m.backup(); err != nil {
 		return result, err
 	}

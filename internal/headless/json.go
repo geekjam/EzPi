@@ -110,6 +110,8 @@ func eventPayload(event agent.Event) map[string]any {
 			"type":          "context_edit",
 			"before_tokens": event.ContextEdit.BeforeTokens,
 			"after_tokens":  event.ContextEdit.AfterTokens,
+			"before_msgs":   event.ContextEdit.BeforeCount,
+			"after_msgs":    event.ContextEdit.AfterCount,
 			"when":          event.ContextEdit.When,
 		}
 		if event.ContextEdit.Failed {

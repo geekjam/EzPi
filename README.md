@@ -45,7 +45,7 @@ ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人
 - **模型侧极简**：内置工具只有 `bash`，模型用 shell 组合出读写、搜索、diff；需要时按 `mcp.json` 接入 MCP 工具。
 - **模型自管上下文**：`context.json` 是下一轮请求的唯一来源，模型自己决定留什么、删什么；自动压缩默认关闭。
 - **pi 同源**：`settings.json` / `models.json` / `auth.json` / `keybindings.json` / `mcp.json` 与 pi 格式一致，会话是 pi v3 JSONL，可互相 resume；旧配置可一键迁移。
-- **可观察**：每轮追加一行仪表盘（轮次、上下文、token、费用、耗时），状态行实时显示同样的数字。
+- **可观察**：每轮追加一行仪表盘（轮次、上下文、消息条数、token、费用、耗时），状态行实时显示同样的数字。
 - **两种形态**：全屏 TUI；`-p` / `--json` 无头模式，适合脚本与自动化。
 
 | | 模型看到的一侧 | 你看到的一侧 |
@@ -433,10 +433,10 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 每轮结束（含工具结果落盘）后，框架往 `context.json` 尾部追加一行：
 
 ```text
-[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · msgs 12 · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-`ctx` 是本次请求的输入 token 总数与模型窗口（窗口未知时省略 `/262k (…%)` 段，只显示 `ctx 42.1k`），括号里依次是已用百分比和剩余 token；模型据此判断是否要自己精简 `context.json`。费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
+`ctx` 是本次请求的输入 token 总数与模型窗口（窗口未知时省略 `/262k (…%)` 段，只显示 `ctx 42.1k`），括号里依次是已用百分比和剩余 token；`msgs` 是当前 `context.json` 的消息条数（这一行加入之前）。模型据此判断是否要自己精简 `context.json`：利用率超过 76% 时括号里会追加 `trim context.json`，提醒它在 87.5% 的压缩阈值前自己动手。费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。压缩摘要调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。`ezpi.json` 里 `meter: false` 可关闭仪表盘。
 
 ### 5.8 安全模型
 
@@ -480,7 +480,7 @@ cmd/ezpi
 
 ### 6.3 模型看到什么
 
-第一轮请求的 system 提示词与工具描述合计约 0.35K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 日期 / git root / agent 目录）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表：内置 `bash`、启用的 JavaScript 扩展工具（名称 + 扩展自己声明的 `promptSnippet`，例如 `ask_user_question`），以及 `mcp.json` 中启用的服务器（注册为 `<server>_<tool>`）。注册顺序固定为 bash → 扩展 → MCP。
+第一轮请求的 system 提示词与工具描述合计约 0.5K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 日期 / git root / agent 目录）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表：内置 `bash`、启用的 JavaScript 扩展工具（名称 + 扩展自己声明的 `promptSnippet`，例如 `ask_user_question`），以及 `mcp.json` 中启用的服务器（注册为 `<server>_<tool>`）。注册顺序固定为 bash → 扩展 → MCP。
 
 `bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。
 
@@ -489,9 +489,10 @@ cmd/ezpi
 - `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致。
 - 每轮请求前检查 `mtime + size + hash`；文件变了就重读、校验、规范化后发送。**模型改过的版本就是下一轮发送的版本。**
 - 校验失败时保留上一份可用版本，并把 `[ezpi] context.json failed to parse: …` 追加为一条 user 说明，让模型自己修正；TUI 显示 `context edit rejected`。
+- 校验通过时把 `[ezpi] context.json updated: N → M messages, X → Y tokens` 追加为一条 user 说明，让模型拿到改动后的条数与体量；TUI 显示 `context edited`。
 - 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
 - 压缩只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时按 pi 语义滚动摘要。上下文顶到窗口或服务端报溢出时，兜底压缩一次并归档到 `outputs/compaction-*.json`。
-- 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即阈值 229376（87.5%）。每轮仪表盘行会报出 `ctx 42.1k/262k (16%, 220k left)`，模型自己决定何时精简。
+- 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即压缩阈值 229376（87.5%）。每轮仪表盘行会报出 `ctx 42.1k/262k (16%, 220k left) · msgs 12`；利用率超过 76% 时行尾括号追加 `trim context.json`，模型自己决定何时精简。
 
 ### 6.5 与 FreeHand / pi 的取舍
 

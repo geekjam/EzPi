@@ -309,20 +309,22 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 校验：角色合法、`toolCall.id` 唯一、`toolResult.toolCallId` 必须能对上、assistant 内容非空、图片块按模型 `input` 能力裁剪。
 - 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult 与 `aborted`/`error` 的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall，避免一次编辑被整体退回。
 - 失败处理：保留上一份有效版本；向 `context.json` 追加一条 user 文本 `[ezpi] context.json failed to parse: <err>; using the last valid version.`，并在会话里写一条 `custom_message`（`display:false`）。
+- 成功处理：向 `context.json` 追加一条 user 文本 `[ezpi] context.json updated: <before> → <after> messages, <before> → <after> tokens.`，会话里写 `custom_message`（`customType: ezpi.context_edit`，`display:false`）。`before_request` 的检查在请求前刚跑完，此刻追加进上下文的说明会在下一轮才被看到；`after_tool` 的检查在工具结果之后，紧接的那次请求就能看到。
 - 变更检测：`mtime + size + sha256`；每轮请求前与工具执行后各检查一次。
 - 备份：每次成功应用后写 `context.bak.json`（原子写）。
-- 事件：`context_edit`（`before_tokens`、`after_tokens`、`when`；`when` 取 `before_request` 或 `after_tool`，失败时附 `failed`/`error`）。
+- 事件：`context_edit`（`before_tokens`、`after_tokens`、`before_msgs`、`after_msgs`；`when` 取 `before_request` 或 `after_tool`，失败时附 `failed`/`error`）。
 
 ### 7.2 仪表盘行
 
 固定格式（`meter: false` 时关闭）：
 
 ```text
-[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · out 8.2k · $0.31 · elapsed 4m12s]
+[turn 3 · ctx 42.1k/262k (16%, 220k left) (cached 12.0k) · msgs 12 · out 8.2k · $0.31 · elapsed 4m12s]
 ```
 
-- `ctx` = 本次请求的输入 token 总数；`/262k` = 模型窗口（未声明 `contextWindow` 时按 262144），括号里是该窗口下的已用百分比与剩余 token；窗口未知（≤ 0）时省略 `/…` 与百分比段，退回 `ctx 42.1k`。`cached` = 其中的缓存命中；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
-- window/left 用无小数 k/M 缩写（`262k`、`220k`、`1M`），left 下限 0；百分比四舍五入取整。模型据此决定是否精简 `context.json`（§7）。
+- `ctx` = 本次请求的输入 token 总数；`/262k` = 模型窗口（未声明 `contextWindow` 时按 262144），括号里是该窗口下的已用百分比与剩余 token；窗口未知（≤ 0）时省略 `/…` 与百分比段，退回 `ctx 42.1k`。`cached` = 其中的缓存命中；`msgs` = 当前 `context.json` 的消息条数（本行加入之前）；`out` = 本会话累计输出；`$` = 累计费用；`elapsed` = 本轮耗时。
+- 利用率严格超过 `meter.TrimPercent`（76%）时，窗口括号追加 `, trim context.json`；该阈值必须始终低于压缩阈值（默认 87.5%），由 `TestMeterLineTrimsBelowCompactionThreshold` 盯住。
+- window/left 用无小数 k/M 缩写（`262k`、`220k`、`1M`），left 下限 0；百分比四舍五入取整。
 - `$` 计入压缩摘要调用；摘要 usage 也写入会话 `compaction` 条目的 `usage`，resume 时由 `seedMeter` 恢复。
 - 作为 user 消息的 text 块追加到 `context.json` 尾部；模型可以删。
 - 同时写入会话 JSONL（`custom_message`，`display:false`），保证 pi resume 后仍能看到历史开销。
@@ -330,7 +332,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ### 7.3 压缩
 
 - 默认关闭（`settings.json` 未写 `compaction` 时）。
-- 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算。
+- 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算。仪表盘的 `trim context.json` 提醒（76%，§7.2）总是早于阈值压缩（87.5%）：不到该点时由模型自己删减，过了则由框架压缩。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间压缩。
 - 开启时：阈值 = 模型窗口 - `compaction.reserveTokens`；保留最近 `keepRecentTokens`。
 - 摘要由当前模型生成，无工具；结果写进 `context.json`（user 消息形式），原始 `context.json` 归档到 `outputs/compaction-<ts>.json`。摘要调用的 usage 计入仪表盘、`max_cost_usd` 与会话 `compaction.usage`。
@@ -343,9 +345,9 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ### 8.1 内置提示词
 
 - `prompt.md` 约 200 词、**纯描述、无规则**；不写"先读文件再改"这类流程。
-- 必须包含：框架只做三件事（发送、执行工具、追加结果）；可编辑上下文路径；改动即生效；每轮一行开销；完成时不调用工具直接回复。
+- 必须包含：框架发送、执行工具、追加结果（无工作流、无任务列表）；可编辑上下文路径；改动即生效；编辑后框架报告条数与 token；每轮一行开销（含窗口利用率）；完成时不调用工具直接回复。
 - 工具说明：无 MCP 时一句话（`You have one tool: bash.`）；有 MCP 时一行一个服务器：`- <server>: <prefix>_* (N tools)`。`SYSTEM.md` / `APPEND_SYSTEM.md` 用 `{{TOOLS_NOTE}}` 定位这段文本。
-- 总预算：无 MCP 时 system + 工具描述 <= 400 token；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数。
+- 总预算：无 MCP 时 system + 工具描述 <= 600 token（当前 `prompt.Build` 实测 system 427 + bash 描述 110 = 537）；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数（用 `meter.Estimate` 量）。
 - `SYSTEM.md` 整体替换；`APPEND_SYSTEM.md` 追加在内置提示词之后；两者都只从受信任目录加载。
 
 ### 8.2 指令链

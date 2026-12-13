@@ -65,6 +65,50 @@ func (p *presenter) sawFrame(want string) bool {
 	return false
 }
 
+// recordingApp keeps the last full-screen frame the program rendered.
+// bubbletea calls Update and View on the event-loop goroutine, and View lays
+// out the screen by resizing the transcript and the docked component in place;
+// calling App.View from another goroutine races with the renderer. Tests read
+// the recorded frame instead, which is also closer to what the user saw.
+type recordingApp struct {
+	*tui.App
+
+	mu   sync.Mutex
+	last string
+}
+
+func (r *recordingApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// App.Update returns the App itself; keep the wrapper in the loop.
+	_, cmd := r.App.Update(msg)
+	return r, cmd
+}
+
+func (r *recordingApp) View() tea.View {
+	view := r.App.View()
+	r.mu.Lock()
+	r.last = view.Content
+	r.mu.Unlock()
+	return view
+}
+
+// frame returns the last rendered frame, waiting for a full 80x24 one: the
+// renderer may still be drawing at the size it had before the resize.
+func (r *recordingApp) frame(t *testing.T) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		last := r.last
+		r.mu.Unlock()
+		if lines := strings.Split(last, "\n"); len(lines) == 24 {
+			return last
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the program never rendered an 80x24 frame")
+	return ""
+}
+
 // TestAskDialogThroughRealProgram drives the ask dialog through the real
 // bubbletea program: keystrokes are decoded by the terminal reader, routed by
 // the App to the component, and the answers come back through the tool.
@@ -94,8 +138,13 @@ func TestAskDialogThroughRealProgram(t *testing.T) {
 		t.Fatalf("theme: %v", err)
 	}
 	app := tui.New(tui.Options{Theme: theme, Components: components})
+	// View mutates layout state (transcript size, docked component rows), so it
+	// must only run on the program's own goroutine. This wrapper records the
+	// frames the renderer drew, which is what the user actually saw, instead of
+	// calling app.View() from the test goroutine mid-run.
+	recorded := &recordingApp{App: app}
 	in, inW := io.Pipe()
-	program := tea.NewProgram(app, tea.WithInput(in), tea.WithOutput(io.Discard))
+	program := tea.NewProgram(recorded, tea.WithInput(in), tea.WithOutput(io.Discard))
 	runDone := make(chan error, 1)
 	go func() {
 		_, err := program.Run()
@@ -126,7 +175,7 @@ func TestAskDialogThroughRealProgram(t *testing.T) {
 	// the whole screen: the output above it stays on screen.
 	program.Send(tea.WindowSizeMsg{Width: 80, Height: 24})
 	time.Sleep(150 * time.Millisecond)
-	view := app.View().Content
+	view := recorded.frame(t)
 	rows := strings.Split(view, "\n")
 	dialogRow := -1
 	for i, row := range rows {

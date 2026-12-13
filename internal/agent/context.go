@@ -110,6 +110,10 @@ func (a *Agent) refreshContext(ctx context.Context, when string) error {
 		if err := a.appendContextNote(result.Note); err != nil {
 			return err
 		}
+	} else if result.Changed {
+		if err := a.appendContextEditNote(result); err != nil {
+			return err
+		}
 	}
 	_ = a.maybeCompact(ctx, "threshold")
 	return nil
@@ -122,10 +126,34 @@ func (a *Agent) emitContextEdit(result ctxstore.EditResult, when string) {
 	a.emit(Event{Type: EventContextEdit, ContextEdit: &ContextEditEvent{
 		BeforeTokens: result.BeforeTokens,
 		AfterTokens:  result.AfterTokens,
+		BeforeCount:  result.BeforeCount,
+		AfterCount:   result.AfterCount,
 		When:         when,
 		Failed:       result.Failed,
 		Error:        errorString(result.Err),
 	}})
+}
+
+// contextEditNote reports an applied edit back to the model, which would
+// otherwise only see the tool result of the command that rewrote the file
+// (prompt.md: "After each edit, the framework reports the updated message
+// count and token usage").
+func contextEditNote(result ctxstore.EditResult) string {
+	return fmt.Sprintf("%scontext.json updated: %d → %d messages, %s → %s tokens.",
+		ctxstore.NotePrefix, result.BeforeCount, result.AfterCount,
+		meter.FormatTokens(result.BeforeTokens), meter.FormatTokens(result.AfterTokens))
+}
+
+// appendContextEditNote appends the success report to the live context and
+// records it in the session under its own custom type.
+func (a *Agent) appendContextEditNote(result ctxstore.EditResult) error {
+	note := contextEditNote(result)
+	message := pi.NewUserMessage(note)
+	message.Timestamp = a.now().UnixMilli()
+	if err := a.ctx.Append(message); err != nil {
+		return err
+	}
+	return a.recordContextNote(note, "ezpi.context_edit")
 }
 
 func (a *Agent) appendContextNote(note string) error {
@@ -137,13 +165,19 @@ func (a *Agent) appendContextNote(note string) error {
 	if err := a.ctx.Append(message); err != nil {
 		return err
 	}
+	return a.recordContextNote(note, "ezpi.context_error")
+}
+
+// recordContextNote mirrors a framework note into the session as a hidden
+// custom_message so a resumed session still shows what happened.
+func (a *Agent) recordContextNote(note, customType string) error {
 	if a.session == nil {
 		return nil
 	}
 	display := false
 	return a.session.Append(&pi.Entry{
 		Type:       pi.EntryTypeCustomMessage,
-		CustomType: "ezpi.context_error",
+		CustomType: customType,
 		Content:    []pi.ContentBlock{pi.NewTextBlock(note)},
 		Display:    &display,
 	})
@@ -173,6 +207,10 @@ func (a *Agent) checkContextAfterTool(ctx context.Context, call pi.ContentBlock,
 	}
 	if edit.Failed {
 		if err := a.appendContextNote(edit.Note); err != nil {
+			return err
+		}
+	} else if edit.Changed {
+		if err := a.appendContextEditNote(edit); err != nil {
 			return err
 		}
 	}
@@ -356,7 +394,10 @@ func (a *Agent) appendMeterLine(turn int, usage *pi.Usage, elapsed time.Duration
 	}
 	a.ctxMeter.Record(turnUsage)
 	contextTokens := turnUsage.Input + turnUsage.CacheRead + turnUsage.CacheWrite
-	line := a.ctxMeter.Line(turn, contextTokens, a.options.ContextWindow, turnUsage.CacheRead, elapsed)
+	// Count the messages the next request will carry: the edit already
+	// applied, before this dashboard line joins them.
+	messages := len(a.ctx.Current.Messages)
+	line := a.ctxMeter.Line(turn, contextTokens, a.options.ContextWindow, messages, turnUsage.CacheRead, elapsed)
 	message := pi.NewUserMessage(line)
 	message.Timestamp = a.now().UnixMilli()
 	if err := a.ctx.Append(message); err != nil {

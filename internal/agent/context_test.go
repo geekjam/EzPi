@@ -75,8 +75,14 @@ func TestRunModelRewritesContext(t *testing.T) {
 		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": command}}}},
 		fake.Step{Text: "done"},
 	)
+	session, err := pi.CreateSession(filepath.Join(dir, "session.jsonl"), pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	defer session.Close()
 	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
 		options.Tools = tool.NewRegistry(bashTool)
+		options.SessionFile = session
 	})
 	if _, err := ag.Run(context.Background(), "a much longer original question that should be replaced"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -88,8 +94,12 @@ func TestRunModelRewritesContext(t *testing.T) {
 	if len(requests[0].Messages) != 1 || !strings.Contains(requests[0].Messages[0].TextContent(), "much longer") {
 		t.Fatalf("first request = %+v", requests[0].Messages)
 	}
-	if len(requests[1].Messages) != 1 || requests[1].Messages[0].TextContent() != "short" {
+	if len(requests[1].Messages) != 2 || requests[1].Messages[0].TextContent() != "short" {
 		t.Fatalf("second request = %+v", requests[1].Messages)
+	}
+	// The applied edit is reported back to the model with counts and tokens.
+	if note := requests[1].Messages[1].TextContent(); note != "[ezpi] context.json updated: 2 → 1 messages, 58 → 6 tokens." {
+		t.Errorf("edit note = %q", note)
 	}
 	var edit *ContextEditEvent
 	for _, event := range *events {
@@ -103,6 +113,9 @@ func TestRunModelRewritesContext(t *testing.T) {
 	if edit.Failed || edit.BeforeTokens <= edit.AfterTokens {
 		t.Errorf("edit = %+v", edit)
 	}
+	if edit.BeforeCount != 2 || edit.AfterCount != 1 {
+		t.Errorf("edit counts = %d → %d", edit.BeforeCount, edit.AfterCount)
+	}
 	// The previous valid version was backed up.
 	backup, err := os.ReadFile(filepath.Join(dir, "context.bak.json"))
 	if err != nil {
@@ -110,6 +123,19 @@ func TestRunModelRewritesContext(t *testing.T) {
 	}
 	if !strings.Contains(string(backup), "much longer") {
 		t.Errorf("backup does not contain the previous context: %s", backup)
+	}
+	// The success report is mirrored into the session under its own type.
+	recorded := false
+	for _, entry := range session.Entries() {
+		if entry.Type == pi.EntryTypeCustomMessage && entry.CustomType == "ezpi.context_edit" {
+			recorded = true
+			if entry.Display == nil || *entry.Display {
+				t.Errorf("context_edit entry is not hidden: %+v", entry)
+			}
+		}
+	}
+	if !recorded {
+		t.Errorf("no ezpi.context_edit session entry: %+v", session.Entries())
 	}
 }
 
@@ -201,7 +227,7 @@ func TestRunAppendsMeterLine(t *testing.T) {
 		t.Fatalf("messages = %d", len(messages))
 	}
 	line := messages[2].TextContent()
-	want := "[turn 1 · ctx 1.3k (cached 100) · out 34 · $0.0013 · elapsed 0s]"
+	want := "[turn 1 · ctx 1.3k (cached 100) · msgs 2 · out 34 · $0.0013 · elapsed 0s]"
 	if line != want {
 		t.Errorf("meter line = %q, want %q", line, want)
 	}
@@ -239,9 +265,32 @@ func TestRunAppendsMeterLineWithWindow(t *testing.T) {
 		t.Fatalf("messages = %d", len(messages))
 	}
 	line := messages[2].TextContent()
-	want := "[turn 1 · ctx 100.0k/262k (38%, 162k left) · out 34 · $0.10 · elapsed 0s]"
+	want := "[turn 1 · ctx 100.0k/262k (38%, 162k left) · msgs 2 · out 34 · $0.10 · elapsed 0s]"
 	if line != want {
 		t.Errorf("meter line = %q, want %q", line, want)
+	}
+}
+
+// TestRunMeterLineAsksToTrim pins the prompt's 76% rule: the dashboard line
+// tells the model to trim once utilization passes the threshold.
+func TestRunMeterLineAsksToTrim(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	p := fake.New(fake.Step{
+		Text:  "hello",
+		Usage: &pi.Usage{Input: 210_000, Output: 34, TotalTokens: 210_034},
+	})
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.MeterEnabled = true
+		options.MeterPricing = pricingForTest()
+		options.ContextWindow = 262_144
+	})
+	if _, err := ag.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	line := ag.History()[2].TextContent()
+	if !strings.Contains(line, "(80%, 52k left, trim context.json)") {
+		t.Errorf("meter line = %q", line)
 	}
 }
 

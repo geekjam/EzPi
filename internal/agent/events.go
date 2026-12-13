@@ -71,6 +71,8 @@ type RetryEvent struct {
 type ContextEditEvent struct {
 	BeforeTokens int
 	AfterTokens  int
+	BeforeCount  int
+	AfterCount   int
 	When         string
 	Failed       bool
 	Error        string

@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 仪表盘行补上 `msgs <N>`（当前 `context.json` 的消息条数）；上下文窗口利用率超过 76% 时
+  括号追加 `, trim context.json`，提醒模型在 87.5% 的压缩阈值前自己精简。
+- `context.json` 校验通过后向模型回报 `[ezpi] context.json updated: N → M messages, X → Y tokens`，
+  会话里记为 `custom_message`（`customType: ezpi.context_edit`，`display:false`）；`context_edit`
+  事件增加 `before_msgs`/`after_msgs`。
+
+### 变更
+
+- 系统提示词改为描述式：去掉“框架只做三件事”与自管上下文的具体步骤，改为陈述框架行为、
+  编辑回报、仪表盘字段与 76% 精简提醒；实测 preamble 259 → 382 token，system 总计 427，
+  加 bash 工具描述 537。
+
+### 文档
+
+- README §1/§5.7/§6.3/§6.4 与 Standards §7.1/§7.2/§7.3/§8.1 同步新的仪表盘字段、编辑回报、
+  76% 阈值与 system+tools 预算（400 → 600 token）。
+
 ## [0.3.0] - 2026-12-12
 
 ### 新增
