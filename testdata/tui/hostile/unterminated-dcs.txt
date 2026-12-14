@@ -1,0 +1,2 @@
+before P1;2;3q#0;2;0;0;0 rest of the line
+next line survives

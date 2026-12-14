@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	"github.com/mattn/go-runewidth"
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 const (
@@ -536,15 +536,16 @@ func (e *Editor) Render() ([]string, int, int) {
 				rowPrefix = prefix
 			}
 			pad := ""
+			row := text.SanitizeLine(string(chunk))
 			if i == e.row && e.col >= runeIndex && e.col <= runeIndex+len(chunk) {
 				within := e.col - runeIndex
 				cursorRow = len(lines)
-				cursorCol = prefixWidth + displayWidth(chunk[:within])
+				cursorCol = prefixWidth + text.Width(text.SanitizeLine(string(chunk[:within])))
 				if within >= len(chunk) {
 					pad = " "
 				}
 			}
-			lines = append(lines, rowPrefix+string(chunk)+pad)
+			lines = append(lines, rowPrefix+row+pad)
 			runeIndex += len(chunk)
 		}
 	}
@@ -562,14 +563,6 @@ func (e *Editor) renderPrefix() (string, int) {
 	}
 }
 
-func displayWidth(runes []rune) int {
-	width := 0
-	for _, r := range runes {
-		width += runewidth.RuneWidth(r)
-	}
-	return width
-}
-
 func wrapRunes(line []rune, width int) [][]rune {
 	if width < 1 {
 		width = 1
@@ -581,7 +574,7 @@ func wrapRunes(line []rune, width int) [][]rune {
 	current := []rune{}
 	used := 0
 	for _, r := range line {
-		w := runewidth.RuneWidth(r)
+		w := text.RuneWidth(r)
 		if used+w > width && len(current) > 0 {
 			chunks = append(chunks, current)
 			current = []rune{}

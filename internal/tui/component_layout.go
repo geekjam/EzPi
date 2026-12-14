@@ -4,9 +4,9 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/cnjam/ezpi/internal/keymap"
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // dockedTranscriptRows is how many rows of output stay visible above a docked
@@ -47,7 +47,7 @@ func (a *App) componentLines(width, height int) []string {
 		out = append(out, heading)
 	}
 	for _, line := range block {
-		out = append(out, ansi.Truncate(line, width, ""))
+		out = append(out, text.Truncate(line, width, ""))
 	}
 	for len(out) < height {
 		out = append(out, "")
@@ -110,7 +110,7 @@ func (a *App) componentHeading(width int) string {
 	if label == "" {
 		return ""
 	}
-	pad := width - ansi.StringWidth(label) - 4
+	pad := width - text.Width(label) - 4
 	if pad < 0 {
 		pad = 0
 	}

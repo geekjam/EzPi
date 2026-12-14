@@ -6,7 +6,8 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // ComponentSpec is one generic overlay component mounted by an extension
@@ -193,11 +194,13 @@ func (c *componentOverlay) paste(text string) bool {
 }
 
 // clampLines truncates every line to width cells; a component must never break
-// the layout by handing back a line wider than the terminal.
+// the layout by handing back a line wider than the terminal. The lines are also
+// sanitized (SGR color survives): the JS side is not trusted to leave the
+// terminal alone (Standards.md §9.2).
 func clampLines(lines []string, width int) []string {
 	out := make([]string, len(lines))
 	for i, line := range lines {
-		out[i] = truncateCells(line, width)
+		out[i] = truncateCells(text.SanitizeStyledLine(line), width)
 	}
 	return out
 }
@@ -218,14 +221,14 @@ func clipLines(theme *Theme, lines []string, height int) []string {
 
 // truncateCells cuts text to width cells. It understands the ANSI styling a
 // component already applied, so the cut never lands inside an escape.
-func truncateCells(text string, width int) string {
+func truncateCells(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if ansi.StringWidth(text) <= width {
-		return text
+	if text.Width(s) <= width {
+		return s
 	}
-	return ansi.Truncate(text, width, "…")
+	return text.Truncate(s, width, "…")
 }
 
 // keyText returns the keystroke a component sees: bubbletea's canonical

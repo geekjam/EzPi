@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // Colors is the subset of the TUI theme the pickers need.
@@ -137,17 +139,19 @@ func (l *List) View(theme Colors) string {
 		if item.Badge != "" {
 			label += "  " + item.Badge
 		}
-		line := "  " + label
+		line := "  " + text.SanitizeLine(label)
 		if item.Description != "" {
-			line += "  " + fg(theme, "dim", item.Description)
+			line += "  " + fg(theme, "dim", text.SanitizeLine(item.Description))
 		}
 		if i == l.index {
-			line = fg(theme, "accent", "❯ "+label)
+			// The selected row is padded by hand: lipgloss pads by grapheme
+			// width, which overflows the row on a ZWJ emoji (Standards.md §9.2).
+			line = fg(theme, "accent", "❯ "+text.SanitizeLine(label))
 			if item.Description != "" {
-				line += "  " + fg(theme, "dim", item.Description)
+				line += "  " + fg(theme, "dim", text.SanitizeLine(item.Description))
 			}
 			if c := colorOf(theme, "selectedBg"); c != nil {
-				line = lipgloss.NewStyle().Background(c).Width(width - 2).Render(line)
+				line = lipgloss.NewStyle().Background(c).Render(text.PadRight(line, width-2))
 			}
 		} else {
 			line = "  " + line[2:]

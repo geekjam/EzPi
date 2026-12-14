@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // TreeFilter selects which session entries the tree shows (pi's treeFilterMode).
@@ -696,15 +696,15 @@ func (t *Tree) View(theme Colors) string {
 	if t.filter != TreeFilterDefault {
 		title += " [" + string(t.filter) + "]"
 	}
-	lines = append(lines, fg(theme, "borderAccent", ansi.Truncate(title, width, "…")))
-	lines = append(lines, fg(theme, "dim", ansi.Truncate("  "+t.helpText(), width, "…")))
+	lines = append(lines, fg(theme, "borderAccent", text.Truncate(text.SanitizeLine(title), width, "…")))
+	lines = append(lines, fg(theme, "dim", text.Truncate(text.SanitizeLine("  "+t.helpText()), width, "…")))
 	search := "  Type to search: "
 	if t.search == "" {
 		search += fg(theme, "dim", "substring, case-insensitive")
 	} else {
 		search += fg(theme, "accent", t.search)
 	}
-	lines = append(lines, ansi.Truncate(search, width, "…"))
+	lines = append(lines, text.Truncate(text.SanitizeLine(search), width, "…"))
 
 	size := t.pageSize()
 	start := t.index - size/2
@@ -812,14 +812,14 @@ func (t *Tree) rowLine(theme Colors, index, width int) string {
 	if value := t.labelMap[row.entry.ID]; value != "" {
 		label = fg(theme, "warning", "["+value+"] ")
 	}
-	body := fg(theme, "dim", prefix.String()) + fold + path + label + t.displayText(theme, row)
+	body := fg(theme, "dim", prefix.String()) + fold + path + label + text.SanitizeLine(t.displayText(theme, row))
 	if selected {
 		body = lipgloss.NewStyle().Bold(true).Render(body)
 		if background := colorOf(theme, "selectedBg"); background != nil {
 			body = lipgloss.NewStyle().Background(background).Render(body)
 		}
 	}
-	return ansi.Truncate(cursor+body, width, "…")
+	return text.Truncate(cursor+body, width, "…")
 }
 
 func (t *Tree) displayText(theme Colors, row *treeRow) string {

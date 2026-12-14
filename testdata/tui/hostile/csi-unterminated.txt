@@ -1,0 +1,2 @@
+split [38;2;10
+next line survives

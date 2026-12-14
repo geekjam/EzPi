@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // thinkingGlyph marks a reasoning block. It replaces a background fill: the
@@ -15,13 +17,13 @@ const thinkingGlyph = "◇ Thinking"
 // Thinking renders one reasoning block. Collapsed blocks show a single hint
 // line with the line count; hideThinkingBlock keeps the block folded even when
 // ctrl+o expands tool output (README.md §5.2).
-func Thinking(theme Colors, text string, width int, expanded, hidden bool, keyExpand string) string {
-	text = strings.TrimRight(text, "\n")
-	if text == "" {
+func Thinking(theme Colors, s string, width int, expanded, hidden bool, keyExpand string) string {
+	s = strings.TrimRight(text.Sanitize(s), "\n")
+	if s == "" {
 		return ""
 	}
 	inner := max(width-2, 12)
-	lines := wrapLines(text, inner)
+	lines := wrapLines(s, inner)
 	if hidden || !expanded {
 		hint := thinkingGlyph
 		if !hidden {

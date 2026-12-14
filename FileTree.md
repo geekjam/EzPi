@@ -151,6 +151,10 @@ ezpi/
 │   │       ├── resume.go         # /resume
 │   │       ├── tree.go           # /tree 会话树：展开/缩进/连接线、五种过滤、折叠、搜索、标签
 │   │       └── slash.go          # 命令菜单（模板/技能/内置）
+│   ├── text/                     # 显示安全原语（无内部依赖，tool/tui/ext 共用）
+│   │   ├── doc.go                # 宽度口径（ansi.WcWidth）与两条消毒路径的理由
+│   │   ├── sanitize.go           # Sanitize/SanitizeLine（剥转义、C0/C1、坏 UTF-8）、SanitizeStyled（保留 SGR）
+│   │   └── width.go              # Width/Truncate/Cut/Wrap/PadRight：按终端格测量、切、折、补齐
 │   ├── keymap/                   # pi 键位兼容
 │   │   ├── default.go            # 内置默认表（按平台差异）
 │   │   └── keymap.go             # keybindings.json 解析、组合键匹配
@@ -173,7 +177,10 @@ ezpi/
 │   ├── models/                   # models.json（含注释、尾逗号、自定义 provider）
 │   ├── skills/                   # SKILL.md 样例（嵌套、重名、缺字段、块标量）
 │   ├── prompts/                  # 模板样例（front-matter、引号、嵌套）
-│   └── themes/                   # 主题 JSON（合法与各类非法样例）
+│   ├── themes/                   # 主题 JSON（合法与各类非法样例）
+│   └── tui/
+│       └── hostile/              # 恶意语料：CRLF、\r 进度条、完整/未终止的 CSI/OSC/DCS、C1、坏 UTF-8、
+│                                 # ZWJ/组合符、tab、bidi、超长行（渲染与 View 行宽不变量的输入）
 └── test/                         # 端到端（假 provider 驱动，绝不触网）
     ├── fake_provider.go
     ├── e2e_headless_test.go
@@ -197,6 +204,7 @@ cmd/ezpi
           ├── internal/tui ────→ internal/agent（只消费事件）, internal/keymap, internal/pi
           ├── internal/headless→ internal/agent（只消费事件）
           ├── internal/ext ───→ internal/tool（结构上满足 agent.ExtensionHooks，不 import agent/tui）
+          ├── internal/text ──→ （叶子包：无内部依赖；tool、tui、ext 都可引）
           └── internal/mcp ────→ internal/tool（Connect 适配工具；不 import cli/tui）
 ```
 

@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/lipgloss/v2"
-
 	"github.com/cnjam/ezpi/internal/meter"
 	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // Status is the data behind the two bottom lines: the working directory and
@@ -29,11 +28,11 @@ type Status struct {
 
 // FormatCwd renders the working directory hint above the status line.
 func FormatCwd(status Status, width int, theme *Theme) string {
-	cwd := status.Cwd
+	cwd := text.SanitizeLine(status.Cwd)
 	if cwd == "" {
 		return ""
 	}
-	if width > 0 && lipgloss.Width(cwd) > width {
+	if width > 0 && text.Width(cwd) > width {
 		cwd = truncateLeft(cwd, width)
 	}
 	return theme.Fg("dim", cwd)
@@ -42,18 +41,18 @@ func FormatCwd(status Status, width int, theme *Theme) string {
 // FormatStatus renders the metrics line: "↑14k ↓206 R1.4k CH10.3% $0.076"
 // on the left and "(provider) model • thinking" on the right.
 func FormatStatus(status Status, width int, theme *Theme) string {
-	left := statusLeft(status)
-	right := statusRight(status)
+	left := text.SanitizeLine(statusLeft(status))
+	right := text.SanitizeLine(statusRight(status))
 	if width <= 0 {
 		return left + " " + right
 	}
-	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
+	gap := width - text.Width(left) - text.Width(right)
 	if gap < 1 {
 		// Drop the model label before dropping metrics; terminals are narrow
 		// but the numbers matter more.
-		if lipgloss.Width(right) > 0 && width-lipgloss.Width(left) > lipgloss.Width(right)/2 {
+		if text.Width(right) > 0 && width-text.Width(left) > text.Width(right)/2 {
 			right = ""
-			gap = width - lipgloss.Width(left)
+			gap = width - text.Width(left)
 		} else {
 			return truncateRight(left, width)
 		}
@@ -95,28 +94,26 @@ func statusRight(status Status) string {
 	return model
 }
 
-func truncateRight(text string, width int) string {
-	if lipgloss.Width(text) <= width {
-		return text
+func truncateRight(s string, width int) string {
+	if text.Width(s) <= width {
+		return s
 	}
-	runes := []rune(text)
-	for len(runes) > 0 && lipgloss.Width(string(runes)) > width {
-		runes = runes[:len(runes)-1]
-	}
-	return string(runes)
+	return text.Truncate(s, width, "")
 }
 
-func truncateLeft(text string, width int) string {
+func truncateLeft(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	all := []rune(text)
-	runes := all
-	for len(runes) > 0 && lipgloss.Width(string(runes))+1 > width {
+	if text.Width(s) <= width {
+		return s
+	}
+	runes := []rune(s)
+	for len(runes) > 0 {
 		runes = runes[1:]
+		if text.Width("…"+string(runes)) <= width {
+			return "…" + string(runes)
+		}
 	}
-	if len(runes) == len(all) {
-		return text
-	}
-	return "…" + string(runes)
+	return "…"
 }

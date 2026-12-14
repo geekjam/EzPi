@@ -5,14 +5,16 @@ import (
 
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // Markdown renders assistant text with glamour, mapping pi's markdown theme
 // roles onto glamour's style config so code blocks, headings, and links match
 // the terminal theme (Standards.md §9.1).
-func Markdown(theme Colors, text string, width int) string {
-	text = strings.TrimRight(text, "\n")
-	if text == "" {
+func Markdown(theme Colors, markdown string, width int) string {
+	markdown = strings.TrimRight(text.Sanitize(markdown), "\n")
+	if markdown == "" {
 		return ""
 	}
 	if width < 20 {
@@ -24,13 +26,21 @@ func Markdown(theme Colors, text string, width int) string {
 		glamour.WithPreservedNewLines(),
 	)
 	if err != nil {
-		return text
+		return markdown
 	}
-	out, err := renderer.Render(text)
+	out, err := renderer.Render(markdown)
 	if err != nil {
-		return text
+		return markdown
 	}
-	return strings.TrimRight(out, "\n")
+	// glamour lays out with its own width table and pads short lines. Where it
+	// measures a cluster narrower than ansi.WcWidth (Devanagari conjuncts, ZWJ
+	// emoji), the padding alone pushes a line past the budget; clamping it here
+	// keeps the render contract rather than waiting for the view pass.
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = text.Truncate(line, width, "")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func markdownStyles(theme Colors) ansi.StyleConfig {

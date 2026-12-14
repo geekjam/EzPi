@@ -6,6 +6,8 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // Selection highlight markers. Reverse video works with every theme and keeps
@@ -89,7 +91,7 @@ func (s *selection) text(lines []string) string {
 	end.line = clamp(end.line, 0, len(lines)-1)
 	parts := make([]string, 0, end.line-start.line+1)
 	for line := start.line; line <= end.line; line++ {
-		width := ansi.StringWidth(lines[line])
+		width := text.Width(lines[line])
 		from := 0
 		if line == start.line {
 			from = clamp(start.start, 0, width)
@@ -102,7 +104,7 @@ func (s *selection) text(lines []string) string {
 			parts = append(parts, "")
 			continue
 		}
-		content := strings.TrimRight(ansi.Strip(ansi.Cut(lines[line], from, to)), " \t")
+		content := strings.TrimRight(ansi.Strip(text.Cut(lines[line], from, to)), " \t")
 		if from == 0 {
 			// A selection that starts at the line start drops the block chrome,
 			// so pasted text holds the content and not the rail (Standards.md §9.1).
@@ -142,7 +144,7 @@ func stripBlockChrome(text string) string {
 // Columns past the end of the line collapse to the line width.
 func cellRange(line string, col int) (int, int) {
 	plain := ansi.Strip(line)
-	width := ansi.StringWidth(plain)
+	width := text.Width(plain)
 	if col < 0 {
 		col = 0
 	}
@@ -151,7 +153,7 @@ func cellRange(line string, col int) (int, int) {
 	}
 	pos := 0
 	for i := 0; i < len(plain); {
-		cluster, w := ansi.FirstGraphemeCluster(plain[i:], ansi.GraphemeWidth)
+		cluster, w := ansi.FirstGraphemeCluster(plain[i:], ansi.WcWidth)
 		if cluster == "" {
 			break
 		}
@@ -191,7 +193,7 @@ func lineSegments(line string) []cellSegment {
 	pos := 0
 	wordOpen := false
 	for i := 0; i < len(plain); {
-		cluster, w := ansi.FirstGraphemeCluster(plain[i:], ansi.GraphemeWidth)
+		cluster, w := ansi.FirstGraphemeCluster(plain[i:], ansi.WcWidth)
 		if cluster == "" {
 			break
 		}

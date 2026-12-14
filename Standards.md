@@ -264,7 +264,7 @@ type Stream interface {
 | 入参 | `command`（必填）、`timeout_s`（可选，clamp 到 1–86400）、`detached`（可选）；`stopReason=length` 的截断回合不执行工具，统一回错误结果让模型重发 |
 | 默认超时 | `ezpi.json` 的 `bash_timeout_s`（默认 120） |
 | 工作目录 | 会话 cwd；不限制可写范围（无 sandbox） |
-| 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …` |
+| 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …`；头尾切点对齐 UTF-8 rune 边界（`OutputBuffer` 与 `tool.Truncate` 同一规则），绝不切断多字节字符 |
 | 退出码 | 非零时结果标记 `isError: true`，并在输出尾部追加 `[exit code N]` |
 | 超时 | 杀进程组（Unix `Setpgid`；Windows `taskkill /T`），结果标注 `[timeout after Ns]`；`Cmd.WaitDelay`=2s 兜住被孤儿子进程占用的 stdout/stderr 管道 |
 | 中断（Esc） | 同样杀进程组；最多再等 400ms 拿真实退出码，否则用已捕获输出收尾并标注 `[interrupted: context canceled]`；结果 `isError: true`、`exitCode: -1`，拿不到退出码时追加 `[killed]`；不返回 error，避免 agent 覆盖已捕获输出 |
@@ -391,10 +391,12 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 | 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染 |
 | 大对话 | 10k 条消息下滚动保持流畅；viewport 只渲染可见区间 |
 | 滚动跟随 | 跟随由位置推导（`follow == (scrollTop == maxScrollTop)`）；滚回底部自动续跟；脱钩时分隔线右对齐 `↓ Jump to latest message · ctrl+end`，可点击跳底；运行中 spinner 与药丸同行、spinner 省略耗时，窄到放不下时放弃药丸 |
-| 选区 | 消息区鼠标拖选在渲染层叠加反显（`x/ansi` 解码，不改写缓存行）；双击选词、三击选行；拖出视口边缘 50ms/行自动滚动；坐标用 cell 列，宽字符/emoji 按 grapheme 对齐；松手复制由 `fullscreenCopyOnSelect` 控制 |
+| 选区 | 消息区鼠标拖选在渲染层叠加反显（`x/ansi` 解码，不改写缓存行）；双击选词、三击选行；拖出视口边缘 50ms/行自动滚动；坐标用 cell 列，宽字符/emoji 按 `ansi.WcWidth` 对齐（与渲染同口径，否则选区会偏格）；松手复制由 `fullscreenCopyOnSelect` 控制 |
 | 点击折叠 | 左键单击 tool / thinking 块切换折叠；`EntryAtLine` 在 `starts` 上二分定位（与列无关）；可折叠块内双击 / 三击让位于折叠，拖选仍可用；`hideThinkingBlock` 时 thinking 点击忽略；视图脱钩时锚点重设到被点 entry 的行（clamp 到块高） |
 | 块形状 | rail / 缩进 / 符号见 §9.1；render 层保证每行宽度 ≤ 传入宽度，`flatten` 的 `wrapLines` 不得再折（否则 rail 会断）；间距矩阵在 `flatten` 内一次算完，`starts` 仍按 entry 记录 |
-| 宽度 | 用 `uniseg`/`runewidth` 计算显示宽度，CJK 按 2 列 |
+| 宽度 | 统一 `internal/text`（`Width/Truncate/Cut/Wrap/PadRight`，底层 `ansi.WcWidth`），与 bubbletea/ultraviolet 渲染器的默认口径一致；CJK 2 列，ZWJ emoji 按码点求和（家庭 emoji 8 列）。不跟随 mode 2027：终端上报后渲染器切 grapheme，而 WcWidth 只会高估宽度 → 行偏短，永不溢出，是刻意选的安全方向。禁止再用 `lipgloss.Width`/`ansi.StringWidth`/`runewidth.RuneWidth` 另起口径 |
+| 输入消毒 | 工具输出、markdown/thinking/user 正文、note、启动头、resume 回放、扩展 display 块进入渲染前统一过 `internal/text`：CR/CRLF→LF、tab→4 空格、剥离 CSI/OSC/DCS/APC/SOS/PM（含未终止尾，未终止序列只吞到行尾）、删 C0（保留 LF）/C1/DEL/U+FFF9–FFFB、坏 UTF-8→U+FFFD。只消毒展示副本：模型上下文、会话 JSONL、pi 格式一律不动 |
+| 行宽不变量 | `App.View()` 出口逐行兜底 `clampViewLines`：保留 SGR 的消毒（`SanitizeStyledLine`）→ 超宽按格硬切（`Truncate(…, "")`）→ 补 `\x1b[0m`。任一新渲染路径漏了入口消毒，也不会把导轨或整帧弄乱；picker/组件/编辑器/状态行同一条路径 |
 | 阻塞 | `Update` 内不做长时间 IO：网络、子进程、外部编辑器、会话列表一律通过 `tea.Cmd`；补全的目录扫描有 200 项上限 |
 | 中断 | Esc 取消 `context.Context`；正在跑的命令被杀掉；已收到的文本保留 |
 

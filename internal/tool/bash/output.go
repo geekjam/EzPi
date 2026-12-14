@@ -3,6 +3,7 @@ package bash
 import (
 	"fmt"
 	"sync"
+	"unicode/utf8"
 )
 
 // OutputBuffer merges stdout and stderr into one buffer. When the output
@@ -74,7 +75,9 @@ func (b *OutputBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// String returns the bounded output.
+// String returns the bounded output. The head/tail split is moved to UTF-8
+// rune boundaries so a multi-byte character is never cut in half (the same
+// rule tool.Truncate follows).
 func (b *OutputBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -88,12 +91,39 @@ func (b *OutputBuffer) String() string {
 	if b.total <= int64(b.max) {
 		return string(b.head) + string(tail)
 	}
-	dropped := b.total - int64(b.headCap) - int64(b.tailLen)
+	head := trimPartialTail(b.head)
+	tail = trimPartialHead(tail)
+	dropped := b.total - int64(len(head)) - int64(len(tail))
 	if dropped < 0 {
 		dropped = 0
 	}
 	marker := fmt.Sprintf("\n… [truncated %d chars] …\n", dropped)
-	return string(b.head) + marker + string(tail)
+	return string(head) + marker + string(tail)
+}
+
+// trimPartialTail drops a trailing incomplete UTF-8 sequence. The head is cut
+// at an arbitrary byte, so the last rune may be missing its continuation
+// bytes; printing it would make the whole result invalid UTF-8.
+func trimPartialTail(p []byte) []byte {
+	for i := len(p) - 1; i >= 0 && i >= len(p)-utf8.UTFMax; i-- {
+		if !utf8.RuneStart(p[i]) {
+			continue
+		}
+		if !utf8.FullRune(p[i:]) {
+			return p[:i]
+		}
+		return p
+	}
+	return p
+}
+
+// trimPartialHead drops leading continuation bytes so the tail starts on a rune
+// boundary.
+func trimPartialHead(p []byte) []byte {
+	for len(p) > 0 && !utf8.RuneStart(p[0]) {
+		p = p[1:]
+	}
+	return p
 }
 
 // Total returns the number of bytes written.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // ToolCall is the data the transcript keeps for one tool invocation.
@@ -47,14 +47,17 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 	var out strings.Builder
 	if expanded {
 		// The expanded header keeps the whole command; continuation lines stay
-		// indented under the rail.
-		header := wrapText(head, headWidth)
-		lines := make([]string, 0, len(header))
-		for i, line := range header {
-			if i > 0 {
-				line = blockIndent + line
+		// indented under the rail, which costs two more cells than the first
+		// line, so they must fold at the body width.
+		lines := make([]string, 0, 2)
+		for i, line := range wrapText(head, headWidth) {
+			if i == 0 {
+				lines = append(lines, rail(theme, fg(theme, headRole, line)))
+				continue
 			}
-			lines = append(lines, rail(theme, fg(theme, headRole, line)))
+			for _, cont := range wrapText(line, bodyWidth) {
+				lines = append(lines, rail(theme, fg(theme, headRole, blockIndent+cont)))
+			}
 		}
 		out.WriteString(strings.Join(lines, "\n"))
 	} else {
@@ -62,8 +65,8 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 	}
 	if call.Detached {
 		line := "(detached)"
-		if call.LogPath != "" {
-			line += " log: " + call.LogPath
+		if logPath := text.SanitizeLine(call.LogPath); logPath != "" {
+			line += " log: " + logPath
 		}
 		for _, wrapped := range wrapText(line, bodyWidth) {
 			out.WriteString("\n" + rail(theme, fg(theme, "warning", wrapped)))
@@ -118,24 +121,38 @@ func Tool(theme Colors, call ToolCall, width int, expanded bool, keyExpand strin
 // other block (Standards.md §9.1).
 func toolDisplay(theme Colors, call ToolCall, headWidth, bodyWidth int, expanded bool, keyExpand string) string {
 	var out strings.Builder
-	if call.DisplayTitle != "" {
+	title := text.SanitizeLine(call.DisplayTitle)
+	if title != "" {
 		// The title is already styled by the extension, so it is not wrapped in
 		// another theme color.
 		if expanded {
-			for i, line := range wrapText(call.DisplayTitle, headWidth) {
+			first := true
+			for i, line := range wrapText(title, headWidth) {
+				parts := []string{line}
 				if i > 0 {
-					line = blockIndent + line
+					// Continuation lines carry the rail plus the indent, so
+					// they fold at the body width.
+					parts = wrapText(line, bodyWidth)
 				}
-				out.WriteString(rail(theme, line))
-				if i < len(wrapText(call.DisplayTitle, headWidth))-1 {
-					out.WriteString("\n")
+				for _, part := range parts {
+					if !first {
+						out.WriteString("\n")
+					}
+					first = false
+					if i > 0 {
+						part = blockIndent + part
+					}
+					out.WriteString(rail(theme, part))
 				}
 			}
 		} else {
-			out.WriteString(rail(theme, truncateWidth(call.DisplayTitle, headWidth)))
+			out.WriteString(rail(theme, truncateWidth(title, headWidth)))
 		}
 	}
-	lines := call.DisplayLines
+	lines := make([]string, 0, len(call.DisplayLines))
+	for _, line := range call.DisplayLines {
+		lines = append(lines, text.SanitizeLine(line))
+	}
 	limit := len(lines)
 	if !expanded {
 		limit = 3
@@ -151,10 +168,12 @@ func toolDisplay(theme Colors, call ToolCall, headWidth, bodyWidth int, expanded
 			hint += ", " + keyExpand + " to expand"
 		}
 		hint += ")"
-		if out.Len() > 0 {
-			out.WriteString("\n")
+		for _, line := range wrapText(hint, bodyWidth) {
+			if out.Len() > 0 {
+				out.WriteString("\n")
+			}
+			out.WriteString(rail(theme, blockIndent+fg(theme, "dim", line)))
 		}
-		out.WriteString(rail(theme, blockIndent+fg(theme, "dim", hint)))
 		start = hidden
 	}
 	for _, line := range lines[start:] {
@@ -201,13 +220,13 @@ func toolStatus(call ToolCall) string {
 // the two kinds of call never look alike (Standards.md §9.1).
 func toolHead(call ToolCall) (string, string) {
 	if call.Name != "" && call.Name != "bash" {
-		head := "⚙ " + call.Name
-		if call.Args != "" && call.Args != "{}" {
-			head += " " + call.Args
+		head := "⚙ " + text.SanitizeLine(call.Name)
+		if args := text.SanitizeLine(call.Args); args != "" && args != "{}" {
+			head += " " + args
 		}
 		return head, "accent"
 	}
-	head := "$ " + call.Command
+	head := "$ " + text.SanitizeLine(call.Command)
 	if call.Timeout != "" {
 		head += " (timeout " + call.Timeout + ")"
 	}
@@ -215,21 +234,11 @@ func toolHead(call ToolCall) (string, string) {
 }
 
 func outputLines(output string, width int) []string {
-	output = strings.TrimRight(output, "\n")
+	output = strings.TrimRight(text.Sanitize(output), "\n")
 	if strings.TrimSpace(output) == "" {
 		return nil
 	}
-	lines := strings.Split(output, "\n")
-	wrapped := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.ReplaceAll(line, "\t", "    ")
-		if lipgloss.Width(line) <= width {
-			wrapped = append(wrapped, line)
-			continue
-		}
-		wrapped = append(wrapped, strings.Split(lipgloss.Wrap(line, width, " "), "\n")...)
-	}
-	return wrapped
+	return text.Wrap(output, width)
 }
 
 // WorkedFor renders the end-of-turn summary line:

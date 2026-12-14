@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // FrameInterval is how fast the working line's star animates. It is the only
@@ -40,15 +40,18 @@ func NewSpinner(defaultMessage string) *Spinner {
 	if defaultMessage == "" {
 		defaultMessage = DefaultActivity
 	}
+	defaultMessage = text.SanitizeLine(defaultMessage)
 	return &Spinner{defaultMessage: defaultMessage, message: defaultMessage}
 }
 
-// SetMessage replaces the activity phrase. An empty message falls back to the
-// default; repeating the current phrase is a no-op.
+// SetMessage replaces the activity phrase. The phrase is a bash command in the
+// worst case, so it is sanitized before it reaches the frame; an empty message
+// falls back to the default, and repeating the current phrase is a no-op.
 func (s *Spinner) SetMessage(message string) {
 	if message == "" {
 		message = s.defaultMessage
 	}
+	message = text.SanitizeLine(message)
 	if message == s.message {
 		return
 	}
@@ -85,11 +88,11 @@ func (s *Spinner) Frame() string {
 // border uses to leave room for the caller to append a right-aligned pill
 // (the "jump to latest" hint), so no elapsed time is shown there.
 func (s *Spinner) Line(theme Colors, width int, elapsed time.Duration) string {
-	if width < 30 {
-		width = 30
+	if width < 1 {
+		width = 1
 	}
 	message := s.Message() + "..."
-	if lipgloss.Width(message) > maxActivityWidth {
+	if text.Width(message) > maxActivityWidth {
 		// Truncate the phrase with its ellipsis so a cut command does not end
 		// in both "…" and "...".
 		message = TruncateActivity(message)
@@ -99,9 +102,11 @@ func (s *Spinner) Line(theme Colors, width int, elapsed time.Duration) string {
 	if elapsed > 0 {
 		suffix = " (" + FormatElapsed(elapsed) + ") "
 	}
-	remaining := width - lipgloss.Width(label) - lipgloss.Width(suffix)
+	remaining := width - text.Width(label) - text.Width(suffix)
 	if remaining < 3 {
-		return fg(theme, "borderMuted", s.Frame()+"  "+message)
+		// Too narrow for the dashes: keep the phrase but never overflow.
+		line := s.Frame() + "  " + message
+		return fg(theme, "borderMuted", text.Truncate(line, width, ""))
 	}
 	return fg(theme, "borderMuted", label+strings.Repeat("─", remaining)+suffix)
 }
@@ -109,12 +114,8 @@ func (s *Spinner) Line(theme Colors, width int, elapsed time.Duration) string {
 // TruncateActivity cuts an activity phrase to maxActivityWidth columns, adding
 // "…" when it does not fit.
 func TruncateActivity(message string) string {
-	if lipgloss.Width(message) <= maxActivityWidth {
+	if text.Width(message) <= maxActivityWidth {
 		return message
 	}
-	runes := []rune(message)
-	for len(runes) > 0 && lipgloss.Width(string(runes))+1 > maxActivityWidth {
-		runes = runes[:len(runes)-1]
-	}
-	return string(runes) + "…"
+	return text.Truncate(message, maxActivityWidth, "…")
 }

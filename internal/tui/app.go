@@ -12,12 +12,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/cnjam/ezpi/internal/agent"
 	"github.com/cnjam/ezpi/internal/keymap"
 	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/cnjam/ezpi/internal/text"
 	"github.com/cnjam/ezpi/internal/tui/picker"
 	"github.com/cnjam/ezpi/internal/tui/render"
 )
@@ -344,7 +344,7 @@ func New(opts Options) *App {
 		ContextWindow: app.contextWindow(),
 	}
 	for _, line := range opts.Startup.Header() {
-		app.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
+		app.transcript.Add(&Entry{Kind: EntryHeader, Text: text.SanitizeLine(line)})
 	}
 	if opts.AskTrust {
 		list := picker.NewList("Trust this directory?")
@@ -654,15 +654,38 @@ func (a *App) View() tea.View {
 		lines = append(lines, FormatCwd(a.status, width, a.theme))
 		lines = append(lines, FormatStatus(a.status, width, a.theme))
 	}
-	content := strings.Join(lines, "\n")
+	lines = clampViewLines(lines, width)
 
-	view := tea.NewView(content)
+	view := tea.NewView(strings.Join(lines, "\n"))
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
 	if cursorY >= 0 && cursorY < len(lines) {
 		view.Cursor = tea.NewCursor(cursorCol, cursorY)
 	}
 	return view
+}
+
+// styleReset ends a styled line so a missing or truncated reset cannot bleed
+// the last color into the next row.
+const styleReset = "\x1b[0m"
+
+// clampViewLines is the exit invariant of the whole frame: every line is
+// sanitized (keeping SGR color), hard-cut to the terminal width, and closed
+// with a reset. The entry-side sanitizing in the renderers is the first line of
+// defense; this pass catches any new path that forgets it, because one hostile
+// byte in one line is enough to garble the frame (Standards.md §9.2).
+func clampViewLines(lines []string, width int) []string {
+	for i, line := range lines {
+		line = text.SanitizeStyledLine(line)
+		if width > 0 && text.Width(line) > width {
+			line = text.Truncate(line, width, "")
+		}
+		if strings.ContainsRune(line, 0x1b) && !strings.HasSuffix(line, styleReset) {
+			line += styleReset
+		}
+		lines[i] = line
+	}
+	return lines
 }
 
 // separatorLine renders the input area's top border. While a run is active the
@@ -678,7 +701,7 @@ func (a *App) separatorLine(width int, detached bool) (line string, x, w int, sh
 		if detached {
 			if pill, pillX, pillW, ok := a.jumpPill(width); ok {
 				activity := a.spinner.Line(a.theme, width-pillW, 0)
-				if width-pillW >= minSeparatorActivityWidth && lipgloss.Width(activity) == width-pillW {
+				if width-pillW >= minSeparatorActivityWidth && text.Width(activity) == width-pillW {
 					return activity + pill, pillX, pillW, true
 				}
 			}
@@ -706,7 +729,7 @@ func (a *App) jumpPill(width int) (pill string, x, w int, shown bool) {
 	}
 	label += " "
 	pill = a.theme.Bg("selectedBg", a.theme.Fg("text", label))
-	w = lipgloss.Width(pill)
+	w = text.Width(pill)
 	if w >= width {
 		return "", 0, 0, false
 	}
@@ -1719,9 +1742,13 @@ func toolCallFromEvent(tool *agent.ToolEvent) render.ToolCall {
 	call := render.ToolCall{Name: tool.Name}
 	if tool.Display != nil {
 		// The tool rendered its own block; the display replaces the default
-		// header and output (Standards.md §9.1).
-		call.DisplayTitle = tool.Display.Title
-		call.DisplayLines = tool.Display.Lines
+		// header and output (Standards.md §9.1). The lines are untrusted, so
+		// they are sanitized before they reach the renderer.
+		call.DisplayTitle = text.SanitizeLine(tool.Display.Title)
+		call.DisplayLines = make([]string, 0, len(tool.Display.Lines))
+		for _, line := range tool.Display.Lines {
+			call.DisplayLines = append(call.DisplayLines, text.SanitizeLine(line))
+		}
 	}
 	if tool.Name == "" || tool.Name == "bash" {
 		call.Command = stringArg(tool.Args, "command")
@@ -1787,11 +1814,12 @@ func (a *App) contextWindow() int {
 	return a.runner.ContextWindow()
 }
 
-func (a *App) note(text string) {
-	if text == "" {
+func (a *App) note(note string) {
+	note = text.SanitizeLine(note)
+	if note == "" {
 		return
 	}
-	a.transcript.Add(&Entry{Kind: EntryNote, Text: text})
+	a.transcript.Add(&Entry{Kind: EntryNote, Text: note})
 }
 
 func (a *App) runShell(mode Mode, command string) tea.Cmd {
@@ -2012,7 +2040,7 @@ func (a *App) rebuildTranscript(history []pi.Message) {
 	a.transcript.SetKeyExpand(a.keys.Key(keymap.ActionToolsExpand))
 	a.transcript.SetHideThinking(a.meta.HideThinking)
 	for _, line := range a.startup.Header() {
-		a.transcript.Add(&Entry{Kind: EntryHeader, Text: line})
+		a.transcript.Add(&Entry{Kind: EntryHeader, Text: text.SanitizeLine(line)})
 	}
 	for _, entry := range historyEntries(history) {
 		a.transcript.Add(entry)
@@ -2111,7 +2139,7 @@ func historyEntries(history []pi.Message) []*Entry {
 			}
 		case pi.RoleToolResult:
 			if index, ok := toolIndex[message.ToolCallID]; ok && index < len(entries) {
-				entries[index].Tool.Output = message.TextContent()
+				entries[index].Tool.Output = text.Sanitize(message.TextContent())
 				entries[index].Tool.IsError = message.IsError
 			}
 		}
@@ -2212,7 +2240,7 @@ func (a *App) mouseClickSelection(m tea.Mouse) tea.Cmd {
 		a.sel.anchor = selPoint{line: point.line, start: wordFrom, end: wordFrom}
 		a.sel.focus = selPoint{line: point.line, start: wordTo, end: wordTo}
 	case count == 3:
-		width := ansi.StringWidth(line)
+		width := text.Width(line)
 		a.sel.anchor = selPoint{line: point.line}
 		a.sel.focus = selPoint{line: point.line, start: width, end: width}
 	default:
@@ -2340,7 +2368,7 @@ func (a *App) applySelectionScrollTick(msg selectionScrollTickMsg) tea.Cmd {
 		row = 0
 	}
 	line := visible[row]
-	from, to := cellRange(line, clamp(a.sel.focus.start, 0, ansi.StringWidth(line)))
+	from, to := cellRange(line, clamp(a.sel.focus.start, 0, text.Width(line)))
 	a.sel.focus = selPoint{line: first + row, start: from, end: to}
 	a.sel.dragged = true
 	return a.selectionScrollTick(msg.gen)
@@ -2393,7 +2421,7 @@ func (a *App) selectedSpan(line string, abs int) (from, to int, ok bool) {
 	if !ok || abs < start.line || abs > end.line {
 		return 0, 0, false
 	}
-	width := ansi.StringWidth(line)
+	width := text.Width(line)
 	from, to = 0, width
 	if abs == start.line {
 		from = clamp(start.start, 0, width)

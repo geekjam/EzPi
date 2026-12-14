@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func newTestBash(t *testing.T, mutate func(*Config)) *Bash {
@@ -340,5 +341,30 @@ func TestOutputBufferTruncation(t *testing.T) {
 	}
 	if buffer.Total() != 60 {
 		t.Errorf("total = %d", buffer.Total())
+	}
+}
+
+// TestOutputBufferTruncationKeepsUTF8Valid cuts through multi-byte characters
+// on purpose: the head/tail split must move to rune boundaries, otherwise the
+// transcript prints a replacement glyph wherever the cut landed.
+func TestOutputBufferTruncationKeepsUTF8Valid(t *testing.T) {
+	for _, unit := range []string{"中文", "🙂", "e\u0301"} {
+		for boundary := 1; boundary <= 8; boundary++ {
+			buffer := NewOutputBuffer(boundary, nil)
+			body := strings.Repeat(unit, 40)
+			if _, err := buffer.Write([]byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			text := buffer.String()
+			if !utf8.ValidString(text) {
+				t.Fatalf("max=%d unit=%q: invalid UTF-8 %q", boundary, unit, text)
+			}
+			if !strings.Contains(text, "[truncated") {
+				t.Fatalf("max=%d unit=%q: no marker %q", boundary, unit, text)
+			}
+			if strings.ContainsRune(text, utf8.RuneError) {
+				t.Fatalf("max=%d unit=%q: replacement rune in %q", boundary, unit, text)
+			}
+		}
 	}
 }

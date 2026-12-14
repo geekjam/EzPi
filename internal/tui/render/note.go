@@ -2,6 +2,8 @@ package render
 
 import (
 	"strings"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // noteGlyph introduces a transcript note (turn summary, interrupt notice).
@@ -11,12 +13,12 @@ const noteGlyph = "· "
 // "interrupting…", "queued follow-up". The bullet plus the dim color keep it
 // quieter than tool output, so it reads as a separator rather than content
 // (Standards.md §9.1).
-func Note(theme Colors, text string, width int) string {
-	text = strings.TrimRight(text, "\n")
-	if text == "" {
+func Note(theme Colors, s string, width int) string {
+	s = strings.TrimRight(text.Sanitize(s), "\n")
+	if s == "" {
 		return ""
 	}
-	lines := wrapLines(text, max(width-2, 8))
+	lines := wrapLines(s, max(width-2, 8))
 	var out strings.Builder
 	for i, line := range lines {
 		if i > 0 {

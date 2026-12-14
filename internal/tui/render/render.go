@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/cnjam/ezpi/internal/text"
 )
 
 // Colors is the subset of tui.Theme that the renderer needs.
@@ -58,46 +60,33 @@ func railEnd(theme Colors, text string) string {
 	return fg(theme, "borderMuted", railEndPrefix) + text
 }
 
-// truncateWidth cuts text to width display cells and marks the cut with "…".
-// It only sees plain text, so callers truncate before styling.
-func truncateWidth(text string, width int) string {
+// truncateWidth cuts s to width display cells and marks the cut with "…". It
+// only sees plain text, so callers truncate before styling.
+func truncateWidth(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if lipgloss.Width(text) <= width {
-		return text
+	if text.Width(s) <= width {
+		return s
 	}
-	runes := []rune(text)
-	keep := 0
-	for i := range runes {
-		if lipgloss.Width(string(runes[:i+1])) > width-1 {
-			break
-		}
-		keep = i + 1
-	}
-	return string(runes[:keep]) + "…"
+	return text.Truncate(s, width, "…")
 }
 
-// wrapText breaks text into lines of at most width cells. Unlike truncation it
+// wrapText breaks s into lines of at most width cells. Unlike truncation it
 // keeps the whole text, which is what an expanded command header needs.
-func wrapText(text string, width int) []string {
-	if width <= 0 || lipgloss.Width(text) <= width {
-		return []string{text}
+func wrapText(s string, width int) []string {
+	if width <= 0 || text.Width(s) <= width {
+		return []string{s}
 	}
-	return strings.Split(lipgloss.Wrap(text, width, " "), "\n")
+	return text.Wrap(s, width)
 }
 
 // wrapLines wraps every input line separately, so callers can measure the
 // rendered line count of a block before drawing it.
-func wrapLines(text string, width int) []string {
-	text = strings.TrimRight(text, "\n")
-	if text == "" {
+func wrapLines(s string, width int) []string {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
-	wrapped := make([]string, 0, len(lines))
-	for _, line := range lines {
-		wrapped = append(wrapped, wrapText(line, width)...)
-	}
-	return wrapped
+	return text.Wrap(s, width)
 }

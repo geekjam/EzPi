@@ -5,9 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"charm.land/lipgloss/v2"
-	"github.com/mattn/go-runewidth"
-
+	"github.com/cnjam/ezpi/internal/text"
 	"github.com/cnjam/ezpi/internal/tui/render"
 )
 
@@ -480,33 +478,34 @@ func (t *Transcript) renderEntry(index int, entry *Entry) []string {
 // wrapHeader wraps startup header lines while keeping their leading
 // indentation on continuation lines, so a joined resource list stays aligned
 // under its [Section] label.
-func wrapHeader(text string, width int) []string {
-	text = strings.TrimRight(text, "\n")
-	if text == "" {
+func wrapHeader(s string, width int) []string {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(s, "\n")
 	if width <= 0 {
 		return lines
 	}
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if lipgloss.Width(line) <= width {
+		line = text.SanitizeLine(line)
+		if text.Width(line) <= width {
 			out = append(out, line)
 			continue
 		}
 		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
-		if lipgloss.Width(indent) >= width {
+		if text.Width(indent) >= width {
 			indent = ""
 		}
-		out = append(out, wrapWords(strings.TrimSpace(line), width-lipgloss.Width(indent), indent)...)
+		out = append(out, wrapWords(strings.TrimSpace(line), width-text.Width(indent), indent)...)
 	}
 	return out
 }
 
 // wrapWords greedily wraps text to width, prefixing every line with indent and
 // hard-breaking words that are wider than the available space.
-func wrapWords(text string, width int, indent string) []string {
+func wrapWords(s string, width int, indent string) []string {
 	if width < 1 {
 		width = 1
 	}
@@ -522,11 +521,11 @@ func wrapWords(text string, width int, indent string) []string {
 			lineWidth = 0
 		}
 	}
-	for _, word := range strings.Fields(text) {
-		wordWidth := lipgloss.Width(word)
+	for _, word := range strings.Fields(s) {
+		wordWidth := text.Width(word)
 		if wordWidth > width {
 			for _, r := range word {
-				rw := runewidth.RuneWidth(r)
+				rw := text.RuneWidth(r)
 				if lineWidth > 0 && lineWidth+rw > width {
 					flush()
 				}
@@ -549,21 +548,12 @@ func wrapWords(text string, width int, indent string) []string {
 	return out
 }
 
-func wrapLines(text string, width int) []string {
-	text = strings.TrimRight(text, "\n")
-	if text == "" {
+func wrapLines(s string, width int) []string {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if lipgloss.Width(line) <= width {
-			out = append(out, line)
-			continue
-		}
-		out = append(out, strings.Split(lipgloss.Wrap(line, width, " "), "\n")...)
-	}
-	return out
+	return text.Wrap(s, width)
 }
 
 func clamp(value, low, high int) int {
