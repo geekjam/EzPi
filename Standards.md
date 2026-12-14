@@ -242,6 +242,7 @@ type Stream interface {
 | 取消 | `ctx` 取消立即关闭连接；已收到的文本保留给界面（与 pi/FreeHand 一致） |
 | 不支持的 api | 启动即报错并列出支持的三种 api 与出错的 provider 名 |
 | 参数截断 | `tool_use` 的 `input_json_delta` 解析失败时不判死本轮，参数改为 `{"_raw": "<原文>"}` 照常发出 `toolCall`，由 agent 侧识别并给模型错误结果 |
+| 空工具结果 | 工具结果文本为空白（`bash true` 这类静默命令、只有图片的结果）时，三个适配器统一发 `provider.EmptyToolResultText`（`(no tool output)`）：Anthropic 的 `tool_result.content` 与 Responses 的 `function_call_output.output` 都是可选字段，留空会被 `omitempty` 整块丢掉（Responses 直接 400，`invalid_request` 不重试，本轮 run 终止）。`Content`/`Output` 因此是 `*string`：其他块类型不出现该字段，工具结果则总是带上。文本与 pi 逐字一致，两个客户端的模型看到相同上下文 |
 
 ### 5.3 协议覆盖
 
@@ -332,7 +333,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 阈值判据优先用 provider 真实回报的 usage 作锚点：`tokens = 锚点 + CountMessages(锚点之后的消息)`。锚点取 `context.json` 里最后一条有效 assistant 的 usage（`stopReason` 不是 `error`/`aborted` 且 `ContextTokens()` 非零）。没有锚点时 `tokens = CountMessages(全部消息) + requestOverheadTokens`，即再加上 system 提示词与每个工具声明的粗略估算（这些字段随请求单独发送，不在 `context.json` 里）。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间策展。`cutPoint` 保证 tool call 与 tool result 不被拆开。
 - 流程：归档原 `context.json` → `outputs/memory-archive-<ts>.json` → 无工具策展调用（`curate`，system = `curationSystemPrompt`）→ 解析 `<!-- topic -->`、`<!-- gist -->` 与正文 → 写 `memory/<slug>.md` → 追加 `memory/INDEX.md` → 用指针 user 消息替换被裁区间。
-- 页面正文**不占上下文窗口**，所以 `buildCurationPrompt` 把 tool result 全文喂给策展调用（不再截断到 2000 字符），提示词要求逐字保留命令输出、diff、报错与决策理由。
+- 页面正文**不占上下文窗口**，所以 `buildCurationPrompt` 把 tool result 全文喂给策展调用（不再截断到 2000 字符），提示词要求逐字保留命令输出、diff、报错与决策理由。文本为空的 tool result（`bash true` 这类静默命令）不写 `[Tool result]:` 空行，与 pi 的 `serializeConversation` 一致。
 - 指针格式固定：`[memory] <scope> (<n> tokens) offloaded to <page> — <gist>. Read the page when these details matter.`；gist 上限 200 字节，超出截断加 `…`。
 - 安全阀：`after >= before` 时返回 `ErrNotShrinking`，**不写页面、不追加索引**、上下文保持未替换；策展调用失败同样不写页面。归档失败时不发起策展调用。
 - `memory/INDEX.md` 由框架追加（`| page | source | gist |`，管道符与换行转义）；追加失败不影响策展结果，`RebuildIndex` 可从页面重建。

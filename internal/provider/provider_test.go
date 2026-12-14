@@ -56,3 +56,21 @@ func TestRegistryAPIs(t *testing.T) {
 		t.Errorf("APIs = %v", apis)
 	}
 }
+
+func TestToolResultText(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", EmptyToolResultText},
+		{"whitespace", " \n\t", EmptyToolResultText},
+		{"text", "ok", "ok"},
+		{"keeps inner whitespace", " a b ", " a b "},
+	}
+	for _, test := range cases {
+		if got := ToolResultText(test.in); got != test.want {
+			t.Errorf("%s: ToolResultText(%q) = %q, want %q", test.name, test.in, got, test.want)
+		}
+	}
+}

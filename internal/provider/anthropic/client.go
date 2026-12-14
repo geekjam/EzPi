@@ -136,9 +136,12 @@ type wireBlock struct {
 	Name      string         `json:"name,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
 	ToolUseID string         `json:"tool_use_id,omitempty"`
-	Content   string         `json:"content,omitempty"`
-	IsError   *bool          `json:"is_error,omitempty"`
-	Source    *wireSource    `json:"source,omitempty"`
+	// Content is a pointer so the field is dropped for every other block type
+	// but still sent, empty or not, for a tool result: a tool_result without
+	// its content field loses the block's payload entirely.
+	Content *string     `json:"content,omitempty"`
+	IsError *bool       `json:"is_error,omitempty"`
+	Source  *wireSource `json:"source,omitempty"`
 }
 
 type wireSource struct {
@@ -251,12 +254,12 @@ func convertMessages(messages []pi.Message, compat provider.Compat) ([]wireMsg, 
 			}
 			out = append(out, wireMsg{Role: "assistant", Content: blocks})
 		case pi.RoleToolResult:
-			text := msg.TextContent()
+			text := provider.ToolResultText(msg.TextContent())
 			isError := msg.IsError
 			block := wireBlock{
 				Type:      "tool_result",
 				ToolUseID: msg.ToolCallID,
-				Content:   text,
+				Content:   &text,
 				IsError:   &isError,
 			}
 			// Consecutive tool results share one user message.

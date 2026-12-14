@@ -189,3 +189,28 @@ func TestCompletionsCompatMessages(t *testing.T) {
 		t.Errorf("assistant after tool = %#v", body.Messages[4].Content)
 	}
 }
+
+// TestCompletionsEmptyToolResult covers a tool that produced no text: an empty
+// content string is ambiguous on OpenAI-compatible endpoints (some reject it,
+// some treat it as a missing result), so the adapter sends the pi placeholder.
+func TestCompletionsEmptyToolResult(t *testing.T) {
+	request := testCompletionsRequest()
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("run it"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			pi.NewToolCallBlock("call_a", "bash", map[string]any{"command": "true"}),
+		}},
+		pi.NewToolResultMessage("call_a", "bash", "   \n", false),
+	}
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	tool := body.Messages[len(body.Messages)-1]
+	if tool.Role != "tool" || tool.ToolCallID != "call_a" {
+		t.Fatalf("tool message = %+v", tool)
+	}
+	if tool.Content != provider.EmptyToolResultText {
+		t.Errorf("content = %#v, want %q", tool.Content, provider.EmptyToolResultText)
+	}
+}

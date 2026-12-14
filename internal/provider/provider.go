@@ -123,6 +123,27 @@ func ClassifyTransport(err error) *Error {
 	return &Error{Kind: kind, Message: err.Error(), Err: err}
 }
 
+// EmptyToolResultText is what adapters send when a tool result carries no text.
+//
+// Every protocol drops empty strings: Anthropic's `content` and the Responses
+// API's `output` are optional on the wire, so an empty result would ship a tool
+// result block without any payload — and the Responses API rejects
+// `function_call_output` without `output` with a 400, which ends the run because
+// invalid_request is not retryable. pi sends the same placeholder, so the model
+// sees identical context from both clients.
+const EmptyToolResultText = "(no tool output)"
+
+// ToolResultText returns the text an adapter should send for a tool result,
+// substituting EmptyToolResultText when the result carries nothing but
+// whitespace. Results that only have images reach this as empty text; the
+// adapters keep the image blocks and this placeholder keeps the block legal.
+func ToolResultText(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return EmptyToolResultText
+	}
+	return text
+}
+
 // ContextOverflowText reports whether an error body describes a context
 // window overflow rather than a generic bad request.
 func ContextOverflowText(text string) bool {

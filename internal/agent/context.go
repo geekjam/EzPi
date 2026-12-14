@@ -431,8 +431,12 @@ func buildCurationPrompt(messages []pi.Message) string {
 			}
 		case pi.RoleToolResult:
 			// Memory pages are not bound by the context window: keep the
-			// whole result instead of a summary excerpt.
-			fmt.Fprintf(&b, "[Tool result]: %s\n", message.TextContent())
+			// whole result instead of a summary excerpt. A result with no text
+			// (a silent command, an image-only tool) contributes nothing, so it
+			// adds no line; pi's serializeConversation skips it the same way.
+			if text := message.TextContent(); text != "" {
+				fmt.Fprintf(&b, "[Tool result]: %s\n", text)
+			}
 		}
 	}
 	return b.String()

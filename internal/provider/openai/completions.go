@@ -191,7 +191,7 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 		case pi.RoleToolResult:
 			item := completionsMsg{
 				Role:       "tool",
-				Content:    msg.TextContent(),
+				Content:    provider.ToolResultText(msg.TextContent()),
 				ToolCallID: msg.ToolCallID,
 			}
 			if toolResultName {

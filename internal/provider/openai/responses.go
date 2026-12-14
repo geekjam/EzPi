@@ -153,13 +153,16 @@ type responsesTool struct {
 }
 
 type responsesItem struct {
-	Type             string             `json:"type,omitempty"`
-	Role             string             `json:"role,omitempty"`
-	Content          []responsesPart    `json:"content,omitempty"`
-	CallID           string             `json:"call_id,omitempty"`
-	Name             string             `json:"name,omitempty"`
-	Arguments        string             `json:"arguments,omitempty"`
-	Output           string             `json:"output,omitempty"`
+	Type      string          `json:"type,omitempty"`
+	Role      string          `json:"role,omitempty"`
+	Content   []responsesPart `json:"content,omitempty"`
+	CallID    string          `json:"call_id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Arguments string          `json:"arguments,omitempty"`
+	// Output is a pointer so the field is dropped for every other item type but
+	// still sent, empty or not, for a tool result: the Responses API rejects a
+	// function_call_output that omits it.
+	Output           *string            `json:"output,omitempty"`
 	ID               string             `json:"id,omitempty"`
 	Summary          []reasoningSummary `json:"summary,omitempty"`
 	EncryptedContent string             `json:"encrypted_content,omitempty"`
@@ -323,10 +326,11 @@ func responsesInput(messages []pi.Message) []responsesItem {
 			}
 			flushText()
 		case pi.RoleToolResult:
+			text := provider.ToolResultText(msg.TextContent())
 			items = append(items, responsesItem{
 				Type:   "function_call_output",
 				CallID: msg.ToolCallID,
-				Output: msg.TextContent(),
+				Output: &text,
 			})
 		}
 	}

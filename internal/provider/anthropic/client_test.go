@@ -355,3 +355,35 @@ func TestUserImageBlock(t *testing.T) {
 		t.Errorf("blocks = %#v", blocks)
 	}
 }
+
+// TestBuildRequestEmptyToolResult covers a tool that produced no text (bash
+// "true", a silent mkdir). The block must still carry its content field: a
+// tool_result without one drops the payload the model is supposed to see, and
+// some Anthropic-compatible proxies reject it outright.
+func TestBuildRequestEmptyToolResult(t *testing.T) {
+	request := testRequest()
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("run it"),
+		pi.NewAssistantMessage(pi.NewToolCallBlock("call_1", "bash", map[string]any{"command": "true"})),
+		pi.NewToolResultMessage("call_1", "bash", "", false),
+	}
+	body, err := buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	results := body.Messages[2].Content
+	if len(results) != 1 || results[0].Type != "tool_result" {
+		t.Fatalf("tool results = %#v", results)
+	}
+	if results[0].Content == nil || *results[0].Content != provider.EmptyToolResultText {
+		t.Errorf("content = %v, want %q", results[0].Content, provider.EmptyToolResultText)
+	}
+	// The field must survive encoding, not just the struct.
+	data, err := json.Marshal(results[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"content":"`+provider.EmptyToolResultText+`"`) {
+		t.Errorf("encoded block = %s", data)
+	}
+}

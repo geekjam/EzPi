@@ -50,6 +50,7 @@
 
 ### 修复
 
+- 空工具结果不再让请求变成非法：`bash true`、静默 `mkdir` 这类命令产出空文本，旧实现把它原样发给 provider——Anthropic 的 `tool_result.content` 与 Responses 的 `function_call_output.output` 都带 `omitempty`，字段被整块丢掉，Responses API 直接返回 400；`invalid_request` 不在重试范围，本轮 run 因此终止。现在 `provider.ToolResultText` 在三个适配器统一把空白结果换成 `(no tool output)`（与 pi 逐字一致），`Content`/`Output` 改为 `*string`，使工具结果总是带上字段、其他块类型不受影响。策展提示词同时跳过空的 tool result 行，不再留一行空的 `[Tool result]:`。
 - 自动策展阈值改用 provider 真实回报的 usage 作锚点（`pi.Usage.ContextTokens()`，与 pi 的
   `calculateContextTokens` 同义）：此前只按字符估算（ASCII 一律 4 字符/token），对代码/JSON
   密度低估约 1.45×，system 提示词与工具声明（一个 bash 声明约 100 token）也完全没算，长会话

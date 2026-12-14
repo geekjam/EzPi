@@ -687,3 +687,26 @@ func assistantForTest(text string) pi.Message {
 	message.StopReason = pi.StopReasonStop
 	return message
 }
+
+// TestBuildCurationPromptSkipsEmptyToolResult covers a silent command (bash
+// "true") in the offloaded range: an empty "[Tool result]: " line carries no
+// detail into the memory page, so the prompt leaves it out, as pi's
+// serializeConversation does.
+func TestBuildCurationPromptSkipsEmptyToolResult(t *testing.T) {
+	messages := []pi.Message{
+		pi.NewAssistantMessage(pi.NewToolCallBlock("call_1", "bash", map[string]any{"command": "true"})),
+		pi.NewToolResultMessage("call_1", "bash", "", false),
+		pi.NewAssistantMessage(pi.NewToolCallBlock("call_2", "bash", map[string]any{"command": "ls"})),
+		pi.NewToolResultMessage("call_2", "bash", "a.txt", false),
+	}
+	prompt := buildCurationPrompt(messages)
+	if strings.Contains(prompt, "[Tool result]: \n") || strings.HasSuffix(prompt, "[Tool result]: ") {
+		t.Errorf("prompt kept an empty tool result line:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "[Tool result]: a.txt") {
+		t.Errorf("prompt dropped the non-empty result:\n%s", prompt)
+	}
+	if got := strings.Count(prompt, "[Tool result]:"); got != 1 {
+		t.Errorf("tool result lines = %d, want 1:\n%s", got, prompt)
+	}
+}

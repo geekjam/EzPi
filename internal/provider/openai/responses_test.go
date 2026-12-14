@@ -195,3 +195,43 @@ func TestResponsesInputItems(t *testing.T) {
 		t.Errorf("function call arguments = %q", body.Input[3].Arguments)
 	}
 }
+
+// TestResponsesInputEmptyToolResult covers a tool that produced no text: the
+// Responses API rejects a function_call_output without an output field, and
+// invalid_request is not retryable, so the omission used to end the run.
+func TestResponsesInputEmptyToolResult(t *testing.T) {
+	request := testResponsesRequest()
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("run it"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			pi.NewToolCallBlock("call_a", "bash", map[string]any{"command": "true"}),
+		}},
+		pi.NewToolResultMessage("call_a", "bash", "", false),
+	}
+	body, err := buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	output := body.Input[len(body.Input)-1]
+	if output.Type != "function_call_output" || output.CallID != "call_a" {
+		t.Fatalf("output item = %+v", output)
+	}
+	if output.Output == nil || *output.Output != provider.EmptyToolResultText {
+		t.Errorf("output = %v, want %q", output.Output, provider.EmptyToolResultText)
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"output":"`+provider.EmptyToolResultText+`"`) {
+		t.Errorf("encoded item = %s", data)
+	}
+	// Other item types must not grow an output field.
+	user, err := json.Marshal(body.Input[0])
+	if err != nil {
+		t.Fatalf("marshal user: %v", err)
+	}
+	if strings.Contains(string(user), `"output"`) {
+		t.Errorf("user item carries output: %s", user)
+	}
+}
