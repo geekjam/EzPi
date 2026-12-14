@@ -314,7 +314,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		}
 	}()
 
-	initialHistory, err := pi.BuildContext(session)
+	initialHistory, err := pi.BuildRequestContext(session)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}

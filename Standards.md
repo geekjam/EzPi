@@ -319,7 +319,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ### 7.2 用量报告（只给界面）
 
 - **用量绝不进入 `context.json`**：框架不追加任何仪表盘行、不写 `ezpi.meter` 会话条目（与 pi 一致）。
-- TUI 状态行（`internal/tui/status.go`）显示 `↑输入 ↓输出 R缓存 CHxx% $费用`；`CHxx%` = 本次请求输入 token / 模型窗口，窗口未知时省略该段。
+- TUI 状态行（`internal/tui/status.go`）显示 `↑输入 ↓输出 R缓存 CHxx% $费用`；`CHxx%` = 本次请求的上下文 token / 模型窗口。上下文 token 取 provider 回报的 `Usage.ContextTokens()`（`totalTokens`，为 0 时回退 `input+output+cacheRead+cacheWrite`，与 pi 的 `calculateContextTokens` 同义），窗口未知时省略该段。
 - `--json` 通过 `usage` 事件（`EventUsage`）报告每轮用量；`result` 事件带会话累计 `usage`。
 - 累计口径由 `internal/meter.Meter` 维护：`Agent.recordJournal` 在每次模型调用后 `Record`，`seedMeter` 在 resume 时从会话条目回放，策展调用在 `compact` 里单独 `Record`。
 - 费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有时显示 `—`。
@@ -329,6 +329,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 
 - 默认关闭（`settings.json` 未写 `compaction` 时）；配置项与阈值语义沿用 pi 的 `compaction`，但产物是记忆页而不是摘要。
 - 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算，阈值 229376（87.5%）。
+- 阈值判据优先用 provider 真实回报的 usage 作锚点：`tokens = 锚点 + CountMessages(锚点之后的消息)`。锚点取 `context.json` 里最后一条有效 assistant 的 usage（`stopReason` 不是 `error`/`aborted` 且 `ContextTokens()` 非零）。没有锚点时 `tokens = CountMessages(全部消息) + requestOverheadTokens`，即再加上 system 提示词与每个工具声明的粗略估算（这些字段随请求单独发送，不在 `context.json` 里）。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间策展。`cutPoint` 保证 tool call 与 tool result 不被拆开。
 - 流程：归档原 `context.json` → `outputs/memory-archive-<ts>.json` → 无工具策展调用（`curate`，system = `curationSystemPrompt`）→ 解析 `<!-- topic -->`、`<!-- gist -->` 与正文 → 写 `memory/<slug>.md` → 追加 `memory/INDEX.md` → 用指针 user 消息替换被裁区间。
 - 页面正文**不占上下文窗口**，所以 `buildCurationPrompt` 把 tool result 全文喂给策展调用（不再截断到 2000 字符），提示词要求逐字保留命令输出、diff、报错与决策理由。
@@ -340,6 +341,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 关闭时的兜底：请求超过 `窗口 - reserveTokens` 或服务端返回 overflow 时策展一次并重试；仍失败则以 `context_overflow` 结束本轮。
 - 阈值策展失败只发 `memory_curate_failed` 并写 journal，本轮继续（上下文保持未策展）；`/compact` 仍把错误返回界面。
 - 任何策展都写 `journal.jsonl`（kind=`compaction`）与会话的 `compaction` 条目。
+- 过期锚点会被清掉：`Compact` 替换上下文时保留尾部的 usage 置空（它们描述的是还包含被裁区间的旧上下文）；`/tree` 导航重建上下文时、以及 resume 时 `context.json` 不存在而由 `pi.BuildRequestContext` 从会话 JSONL 重建时，都清掉最后一次 compaction 条目之前的 usage（含 kept 尾部），之后的保留。
 
 ## 8. 提示词（`internal/prompt`）
 

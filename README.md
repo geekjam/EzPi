@@ -431,7 +431,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 
 ### 5.7 用量与费用
 
-用量**只报给界面，不进入模型上下文**（与 pi 一致）：TUI 状态行实时显示 `↑输入 ↓输出 R缓存 CHxx% $费用`，`--json` 通过 `usage` 事件报告每轮用量。`context.json` 里只有真实的 user / assistant / tool 消息，没有任何仪表盘行。
+用量**只报给界面，不进入模型上下文**（与 pi 一致）：TUI 状态行实时显示 `↑输入 ↓输出 R缓存 CHxx% $费用`，`--json` 通过 `usage` 事件报告每轮用量。`CHxx%` 用本轮 provider 回报的上下文 token（`Usage.ContextTokens()`，即 `totalTokens`，缺失时回退 `input+output+cacheRead+cacheWrite`）除以模型窗口。`context.json` 里只有真实的 user / assistant / tool 消息，没有任何仪表盘行。
 
 费用来自 `models.json` 的 `cost`（每百万 token 的 input/output/cacheRead/cacheWrite），缺省用内置价格表；都没有显示 `—`。策展调用的 usage 同样计入费用并写入会话 `compaction` 条目，resume 后继续累计。
 
@@ -498,6 +498,7 @@ cmd/ezpi
 - 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。替换结果在落页**之前**先过 `pi.SanitizeForRequest` 与 `Context.Validate`：被裁区间以 tool result 收尾时，cut 会把配对的 tool call 一并留在尾部（找不到配对则整轮保留），所以不会产生「孤儿 tool result」。
 - **离开分支**：在 `/tree` 里把位置移到别的分支时，选择 `No summary` 只移动；选择 `Curate the branch into a memory page` 会把离开的整段分支策展成一页记忆（同一套页面 / INDEX / 归档规则），并在**原分支点**下追加一条 `custom_message` 指针（`customType: ezpi.branch`，`display:false`），模型看得到指针、读得到页面。位置本身由隐藏的 `ezpi.tree` `custom` 标记持久化：重开会话仍在原处，标记不进 `context.json`、也不显示在树里。
 - 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即策展阈值 229376（87.5%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
+- 阈值判据优先用 provider 真实回报的 usage：`锚点 + 锚点之后消息的字符估算`（锚点取 `context.json` 里最后一条有效 assistant 的 `totalTokens`，与 pi 的 `calculateContextTokens` 同义）。新会话或没有可用报告时退回全量字符估算，并补上 system 提示词与工具声明的估算——它们随请求单独发送，不在 `context.json` 里。压缩后保留尾部的 usage 会被清空，`/tree` 导航重建上下文时、以及 resume 时 `context.json` 不存在由会话 JSONL 重建时，也会清掉最后一次 compaction 之前的 usage，避免拿描述旧上下文的报告当锚点。
 
 ### 6.5 与 FreeHand / pi 的取舍
 

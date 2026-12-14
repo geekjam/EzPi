@@ -110,7 +110,13 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	newMessages := make([]pi.Message, 0, len(messages)-cut+1)
 	newMessages = append(newMessages, head)
 	for _, message := range messages[cut:] {
-		newMessages = append(newMessages, message.Clone())
+		kept := message.Clone()
+		// The kept tail was generated while the offloaded messages were still
+		// in the context, so its usage describes a larger request. Dropping it
+		// keeps a stale report from anchoring the next threshold check
+		// (Standards.md §7.3).
+		kept.Usage = nil
+		newMessages = append(newMessages, kept)
 	}
 	// The replacement must survive the same request repair as any other
 	// context: a cut can leave a trailing tool result (or an aborted turn)

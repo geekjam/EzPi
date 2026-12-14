@@ -1668,7 +1668,7 @@ func (a *App) applyEvent(event agent.Event) {
 	case agent.EventUsage:
 		a.refreshStatus()
 		if event.Usage != nil {
-			a.status.ContextTokens = event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheWrite
+			a.status.ContextTokens = event.Usage.ContextTokens()
 		}
 	case agent.EventRetry:
 		if event.Retry != nil {

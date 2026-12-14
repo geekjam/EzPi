@@ -170,3 +170,60 @@ func TestBuildContextCustomMessageBecomesUser(t *testing.T) {
 		t.Errorf("messages = %+v", messages)
 	}
 }
+
+func TestBuildRequestContextClearsStaleUsage(t *testing.T) {
+	session := newContextSession(t)
+	defer session.Close()
+	usage := func(total int) *Usage { return &Usage{Input: total - 10, Output: 10, TotalTokens: total} }
+	appendText(t, session, RoleUser, "dropped question")
+	keptUser := appendText(t, session, RoleUser, "kept question")
+	kept := Message{Role: RoleAssistant, Content: []ContentBlock{NewTextBlock("kept answer")}, Usage: usage(500)}
+	keptEntry, err := session.AppendMessage(kept)
+	if err != nil {
+		t.Fatalf("kept assistant: %v", err)
+	}
+	if err := session.Append(&Entry{
+		Type: EntryTypeCompaction, Summary: "old part",
+		FirstKeptEntryID: keptUser.ID, TokensBefore: 5000,
+	}); err != nil {
+		t.Fatalf("compaction: %v", err)
+	}
+	fresh := Message{Role: RoleAssistant, Content: []ContentBlock{NewTextBlock("fresh answer")}, Usage: usage(900)}
+	if _, err := session.AppendMessage(fresh); err != nil {
+		t.Fatalf("fresh assistant: %v", err)
+	}
+
+	messages, err := BuildRequestContext(session)
+	if err != nil {
+		t.Fatalf("BuildRequestContext: %v", err)
+	}
+	got := map[string]*Usage{}
+	for i := range messages {
+		got[messages[i].TextContent()] = messages[i].Usage
+	}
+	if got[compactionSummaryPrefix+"old part"] != nil {
+		t.Errorf("summary message carries usage: %+v", got[compactionSummaryPrefix+"old part"])
+	}
+	if got["kept answer"] != nil {
+		t.Errorf("kept tail usage = %+v, want nil (stale anchor)", got["kept answer"])
+	}
+	// Dropped messages are not in the projection at all; only the kept tail
+	// before the compaction can leak, which is what the check above covers.
+	if entry := session.Entry(keptEntry.ID); entry == nil || entry.Message == nil || entry.Message.Usage == nil {
+		t.Error("the session entry itself must keep its usage")
+	}
+	if got["fresh answer"] == nil || got["fresh answer"].TotalTokens != 900 {
+		t.Errorf("post-compaction usage = %+v, want 900", got["fresh answer"])
+	}
+
+	// BuildContext stays the plain projection: it never rewrites usage.
+	plain, err := BuildContext(session)
+	if err != nil {
+		t.Fatalf("BuildContext: %v", err)
+	}
+	for _, message := range plain {
+		if message.TextContent() == "kept answer" && message.Usage == nil {
+			t.Error("BuildContext must not clear usage")
+		}
+	}
+}

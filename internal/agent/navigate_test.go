@@ -442,3 +442,53 @@ func TestNavigateTreeKeepsPositionWhenProjectionFails(t *testing.T) {
 		}
 	}
 }
+
+// TestNavigateTreeClearsStaleUsage covers a branch that already has a
+// compaction: navigating to it rebuilds the context, and usage reported before
+// the compaction must be dropped while usage after it stays (Standards.md §7.3).
+func TestNavigateTreeClearsStaleUsage(t *testing.T) {
+	ag, session, _ := twoTurnTreeAgent(t)
+	entries := messageEntries(t, session)
+	assistant1, assistant2 := entries[2], entries[4]
+	compaction := &pi.Entry{
+		Type:             pi.EntryTypeCompaction,
+		Summary:          "old work",
+		FirstKeptEntryID: assistant1.ID,
+		TokensBefore:     99,
+	}
+	if err := session.Append(compaction); err != nil {
+		t.Fatalf("append compaction: %v", err)
+	}
+	if _, err := session.AppendMessage(pi.NewUserMessage("third question")); err != nil {
+		t.Fatalf("append user: %v", err)
+	}
+	assistant3 := pi.NewAssistantMessage(pi.NewTextBlock("third answer"))
+	assistant3.Usage = &pi.Usage{Input: 40, Output: 10, TotalTokens: 50}
+	assistant3.StopReason = pi.StopReasonStop
+	entry3, err := session.AppendMessage(assistant3)
+	if err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+	// Rewind to the pre-compaction leaf, then navigate to the tip so the
+	// compaction is part of the rebuilt path.
+	if err := session.SetLeaf(assistant2.ID); err != nil {
+		t.Fatalf("SetLeaf: %v", err)
+	}
+	if _, err := ag.NavigateTree(context.Background(), entry3.ID, false); err != nil {
+		t.Fatalf("NavigateTree: %v", err)
+	}
+	messages := ag.History()
+	byText := map[string]pi.Message{}
+	for _, message := range messages {
+		byText[message.TextContent()] = message
+	}
+	if tokens := usageTokens(byText["first answer"]); tokens != 0 {
+		t.Errorf("pre-compaction usage = %d, want 0", tokens)
+	}
+	if tokens := usageTokens(byText["second answer"]); tokens != 0 {
+		t.Errorf("kept-tail usage = %d, want 0", tokens)
+	}
+	if tokens := usageTokens(byText["third answer"]); tokens != 50 {
+		t.Errorf("post-compaction usage = %d, want 50", tokens)
+	}
+}

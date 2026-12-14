@@ -57,7 +57,7 @@ ezpi/
 │   │   ├── frontmatter.go        # SKILL.md / 模板的 front-matter（含 >- 与 | 块标量）
 │   │   ├── message.go            # AgentMessage、content blocks、Usage、stopReason
 │   │   ├── session.go            # v3 JSONL：读写、id/parentId 树、resume、fork、clone
-│   │   ├── context.go            # 会话树 → 模型消息（compaction/firstKeptEntryId 语义）
+│   │   ├── context.go            # 会话树 → 模型消息（compaction/firstKeptEntryId 语义、过期 usage 清理）
 │   │   ├── request.go            # 请求边界兜底：工具调用/结果配对、丢弃 aborted/error 轮次
 │   │   ├── sanitize.go           # 会话目录名：--path-- 规则
 │   │   ├── skills.go             # SKILL.md 发现、名称/描述校验、正文按需读取
@@ -95,7 +95,7 @@ ezpi/
 │   ├── meter/                    # 用量与费用（只给界面）
 │   │   ├── meter.go              # 累计 token/费用；不生成给模型的文本
 │   │   ├── pricing.go            # models.json cost + 内置价格表
-│   │   └── tokens.go             # 粗略 token 估算（窗口兜底判断用）
+│   │   └── tokens.go             # token 估算：字符回退 + provider usage 锚点（阈值判断）
 │   ├── tool/                     # 工具层
 │   │   ├── tool.go               # 注册表、规范、调用与结果类型
 │   │   ├── truncate.go           # 非流式结果的头尾截断（与 bash 输出同一标记）

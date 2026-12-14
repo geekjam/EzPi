@@ -30,6 +30,33 @@ func CountMessages(messages []pi.Message) int {
 	return total
 }
 
+// ContextTokens returns the size of the request context in tokens. When the
+// provider has reported usage for the latest assistant turn, that report is the
+// anchor: the anchor already covers everything the provider saw, so only the
+// messages after it are estimated. Without an anchor every message is
+// estimated and anchored is false, letting the caller add the request overhead
+// (system prompt and tool declarations) that no message carries
+// (Standards.md §7.3).
+func ContextTokens(messages []pi.Message) (tokens int, anchored bool) {
+	for i := len(messages) - 1; i >= 0; i-- {
+		message := messages[i]
+		if message.Role != pi.RoleAssistant || message.Usage == nil {
+			continue
+		}
+		// An aborted or failed turn reports the tokens of a request that was
+		// not part of the conversation (Standards.md §7.1).
+		if message.StopReason == pi.StopReasonError || message.StopReason == pi.StopReasonAborted {
+			continue
+		}
+		anchor := message.Usage.ContextTokens()
+		if anchor <= 0 {
+			continue
+		}
+		return anchor + CountMessages(messages[i+1:]), true
+	}
+	return CountMessages(messages), false
+}
+
 // Estimate approximates tokens for text: ASCII at 4 characters per token, CJK
 // at one token per character, and other scripts at two characters per token.
 func Estimate(text string) int {

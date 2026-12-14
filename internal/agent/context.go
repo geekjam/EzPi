@@ -54,8 +54,27 @@ func (a *Agent) initContext() error {
 		MemoryDir:   a.options.MemoryDir,
 		Now:         a.now,
 	}
+	// The system prompt and the tool declarations travel next to the messages
+	// and no message carries them, so they are counted once here for contexts
+	// that have no provider usage anchor yet (Standards.md §7.3).
+	a.requestOverhead = requestOverheadTokens(a.options.System, a.options.Tools.Specs())
 	a.seedMeter()
 	return nil
+}
+
+// requestOverheadTokens estimates the part of a request that is not in the
+// message list: the system prompt and the tool declarations. It is only added
+// when the messages have no usage anchor, because a provider usage report
+// already covers them.
+func requestOverheadTokens(system string, specs []provider.ToolSpec) int {
+	tokens := meter.Estimate(system)
+	for _, spec := range specs {
+		tokens += meter.Estimate(spec.Name) + meter.Estimate(spec.Description)
+		if data, err := json.Marshal(spec.Parameters); err == nil {
+			tokens += meter.Estimate(string(data))
+		}
+	}
+	return tokens
 }
 
 // seedMeter adds the usage already recorded in the session so a resumed
@@ -185,7 +204,14 @@ func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 	if a.ctx == nil || a.compactor == nil {
 		return nil
 	}
-	tokens := meter.CountMessages(a.ctx.Current.Messages)
+	// A provider usage report is the anchor: it already includes the system
+	// prompt, the tool declarations, and every message before it. Only the
+	// messages after the anchor are estimated. Without one, the whole message
+	// list is estimated and the request overhead is added (Standards.md §7.3).
+	tokens, anchored := meter.ContextTokens(a.ctx.Current.Messages)
+	if !anchored {
+		tokens += a.requestOverhead
+	}
 	if !a.options.Compaction.Needed(tokens) {
 		return nil
 	}

@@ -471,6 +471,162 @@ func TestRunResumeDropsAbortedAssistant(t *testing.T) {
 	}
 }
 
+// curatedEvent reports whether a memory curation completed.
+func curatedEvent(events []Event) bool {
+	for _, event := range events {
+		if event.Type == EventMemoryCurated {
+			return true
+		}
+	}
+	return false
+}
+
+// usageTokens is the context size a message reports, or 0 when it has none.
+func usageTokens(message pi.Message) int {
+	if message.Usage == nil {
+		return 0
+	}
+	return message.Usage.ContextTokens()
+}
+
+// TestMaybeCompactUsesUsageAnchor pins the anchor rule: the text estimate sits
+// below the threshold, but the latest provider usage report is above it, so
+// curation must start anyway (task 023).
+func TestMaybeCompactUsesUsageAnchor(t *testing.T) {
+	dir := t.TempDir()
+	curationReply := "<!-- topic: Anchored Curate -->\n<!-- gist: anchored by provider usage -->\n## Body\n\ndetail"
+	history := []pi.Message{
+		pi.NewUserMessage(strings.Repeat("a", 400)), // 4 + 100
+		{
+			Role:       pi.RoleAssistant,
+			Content:    []pi.ContentBlock{pi.NewTextBlock("ok")},
+			Usage:      &pi.Usage{Input: 500, Output: 100, TotalTokens: 600},
+			StopReason: pi.StopReasonStop,
+		},
+		pi.NewUserMessage(strings.Repeat("b", 400)), // 4 + 100
+	}
+	config := ctxstore.CompactionConfig{ReserveTokens: 50, KeepRecentTokens: 100, ContextWindow: 500}
+	if estimated := meter.CountMessages(history); estimated >= config.Threshold() {
+		t.Fatalf("setup: text estimate %d already crosses threshold %d", estimated, config.Threshold())
+	}
+	p := fake.New(fake.Step{Text: curationReply}, fake.Step{Text: "done"})
+	ag, events := contextAgent(t, p, dir, filepath.Join(dir, "context.json"), func(options *Options) {
+		options.InitialHistory = history
+		options.Compaction = config
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !curatedEvent(*events) {
+		t.Fatalf("no curation despite the usage anchor (text estimate %d < threshold %d): %v",
+			meter.CountMessages(history), config.Threshold(), eventTypes(*events))
+	}
+	messages := ag.History()
+	if len(messages) == 0 || !strings.Contains(messages[0].TextContent(), "[memory]") {
+		t.Errorf("first message = %+v, want the pointer", messages)
+	}
+}
+
+// TestMaybeCompactCountsRequestOverhead pins the no-anchor path: the system
+// prompt and tool declarations are not in context.json, so they are added to
+// the estimate and can push a run over the threshold on their own.
+func TestMaybeCompactCountsRequestOverhead(t *testing.T) {
+	history := []pi.Message{
+		pi.NewUserMessage(strings.Repeat("a", 400)),
+		pi.NewUserMessage(strings.Repeat("b", 400)),
+	}
+	config := ctxstore.CompactionConfig{ReserveTokens: 100, KeepRecentTokens: 100, ContextWindow: 400}
+	if estimated := meter.CountMessages(history); estimated >= config.Threshold() {
+		t.Fatalf("setup: text estimate %d already crosses threshold %d", estimated, config.Threshold())
+	}
+	system := strings.Repeat("s", 800) // 200 estimated tokens
+	if tokens := meter.CountMessages(history) + requestOverheadTokens(system, nil); tokens <= config.Threshold() {
+		t.Fatalf("setup: estimate %d with overhead does not cross %d", tokens, config.Threshold())
+	}
+	curationReply := "<!-- topic: Overhead Curate -->\n<!-- gist: overhead counts -->\n## Body\n\ndetail"
+
+	t.Run("counts system and tools", func(t *testing.T) {
+		dir := t.TempDir()
+		p := fake.New(fake.Step{Text: curationReply}, fake.Step{Text: "done"})
+		ag, events := contextAgent(t, p, dir, filepath.Join(dir, "context.json"), func(options *Options) {
+			options.InitialHistory = history
+			options.System = system
+			options.Compaction = config
+		})
+		if _, err := ag.Run(context.Background(), "continue"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !curatedEvent(*events) {
+			t.Fatalf("no curation despite the request overhead: %v", eventTypes(*events))
+		}
+	})
+
+	t.Run("below threshold without the overhead", func(t *testing.T) {
+		dir := t.TempDir()
+		p := fake.New(fake.Step{Text: "done"})
+		ag, events := contextAgent(t, p, dir, filepath.Join(dir, "context.json"), func(options *Options) {
+			options.InitialHistory = history
+			options.Compaction = config
+		})
+		if _, err := ag.Run(context.Background(), "continue"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if curatedEvent(*events) {
+			t.Errorf("curated without the request overhead: %v", eventTypes(*events))
+		}
+	})
+}
+
+// TestCompactionClearsKeptTailUsage pins the stale-anchor rule: the kept tail
+// was generated in a larger context, so its usage must not survive the
+// replacement (Standards.md §7.3).
+func TestCompactionClearsKeptTailUsage(t *testing.T) {
+	dir := t.TempDir()
+	curationReply := "<!-- topic: Tail Usage -->\n<!-- gist: kept tail usage cleared -->\n## Body\n\ndetail"
+	history := []pi.Message{
+		pi.NewUserMessage(strings.Repeat("a", 400)),                       // 4 + 100
+		pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))), // 4 + 100
+		pi.NewUserMessage(strings.Repeat("c", 400)),                       // 4 + 100
+		{
+			Role:       pi.RoleAssistant,
+			Content:    []pi.ContentBlock{pi.NewTextBlock("latest answer")},
+			Usage:      &pi.Usage{Input: 600, Output: 100, TotalTokens: 700},
+			StopReason: pi.StopReasonStop,
+		},
+	}
+	config := ctxstore.CompactionConfig{ReserveTokens: 50, KeepRecentTokens: 100, ContextWindow: 500}
+	if estimated := meter.CountMessages(history); estimated >= config.Threshold() {
+		t.Fatalf("setup: text estimate %d already crosses threshold %d", estimated, config.Threshold())
+	}
+	p := fake.New(fake.Step{Text: curationReply}, fake.Step{Text: "done"})
+	ag, events := contextAgent(t, p, dir, filepath.Join(dir, "context.json"), func(options *Options) {
+		options.InitialHistory = history
+		options.Compaction = config
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !curatedEvent(*events) {
+		t.Fatalf("setup: no curation happened: %v", eventTypes(*events))
+	}
+	messages := ag.History()
+	var kept *pi.Message
+	for i := range messages {
+		if messages[i].Role == pi.RoleAssistant && messages[i].TextContent() == "latest answer" {
+			kept = &messages[i]
+		}
+	}
+	if kept == nil {
+		t.Fatalf("kept assistant missing from the context: %+v", messages)
+	}
+	if tokens := usageTokens(*kept); tokens != 0 {
+		t.Errorf("kept tail usage = %d, want 0", tokens)
+	}
+	if _, anchored := meter.ContextTokens(messages); anchored {
+		t.Errorf("the replacement context is still anchored by a stale usage report")
+	}
+}
+
 func pricingForTest() meter.Pricing {
 	return meter.Pricing{Model: &pi.Cost{Input: 1, Output: 2, CacheRead: 0.5}}
 }

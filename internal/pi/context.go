@@ -18,6 +18,51 @@ func BuildContext(session *Session) ([]Message, error) {
 	return ProjectEntries(path)
 }
 
+// BuildRequestContext is BuildContext for a context that is about to be sent:
+// besides the projection it drops the usage reports of messages generated
+// before the latest compaction on the branch. Those reports describe a request
+// that still held the offloaded messages, so they must not anchor the
+// compaction threshold (Standards.md §7.3).
+func BuildRequestContext(session *Session) ([]Message, error) {
+	path, err := session.PathToLeaf()
+	if err != nil {
+		return nil, err
+	}
+	messages, ids, err := ProjectEntriesWithIDs(path)
+	if err != nil {
+		return nil, err
+	}
+	ClearStaleUsage(path, messages, ids)
+	return messages, nil
+}
+
+// ClearStaleUsage drops the usage reports of messages generated before the
+// latest compaction entry on path. messages and ids are the projection of the
+// same path, so index i of both refers to the same session entry.
+func ClearStaleUsage(path []*Entry, messages []Message, ids []string) {
+	compaction := -1
+	for i, entry := range path {
+		if entry.Type == EntryTypeCompaction {
+			compaction = i
+		}
+	}
+	if compaction < 0 {
+		return
+	}
+	positions := make(map[string]int, len(path))
+	for i, entry := range path {
+		positions[entry.ID] = i
+	}
+	for i := range messages {
+		if i >= len(ids) {
+			break
+		}
+		if position, ok := positions[ids[i]]; ok && position < compaction {
+			messages[i].Usage = nil
+		}
+	}
+}
+
 // ProjectEntries converts session entries in root-to-leaf order into model
 // messages. It returns an error when a compaction points at an entry that is
 // not on the branch.

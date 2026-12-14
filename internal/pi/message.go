@@ -76,6 +76,18 @@ type Usage struct {
 	extra extras
 }
 
+// ContextTokens is the size of the request context reported by the provider,
+// the same quantity pi's calculateContextTokens uses: the turn's total tokens,
+// falling back to input plus output plus cache reads and writes. It anchors the
+// compaction threshold so a real usage report wins over text estimation
+// (Standards.md §7.3).
+func (u Usage) ContextTokens() int {
+	if u.TotalTokens > 0 {
+		return u.TotalTokens
+	}
+	return u.Input + u.Output + u.CacheRead + u.CacheWrite
+}
+
 // Message is a pi agent message: a user prompt, an assistant turn, or a tool
 // result. User content is written as a plain string when it is a single text
 // block, matching pi's own output.

@@ -187,3 +187,22 @@ func TestMessageArgumentsAsJSONString(t *testing.T) {
 		t.Errorf("arguments = %#v", msg.Content[0].Arguments)
 	}
 }
+
+func TestUsageContextTokens(t *testing.T) {
+	cases := []struct {
+		name  string
+		usage Usage
+		want  int
+	}{
+		{"total wins", Usage{Input: 10, Output: 5, CacheRead: 100, CacheWrite: 2, TotalTokens: 117}, 117},
+		{"falls back to parts", Usage{Input: 10, Output: 5, CacheRead: 100, CacheWrite: 2}, 117},
+		{"zero", Usage{}, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.usage.ContextTokens(); got != c.want {
+				t.Errorf("ContextTokens() = %d, want %d", got, c.want)
+			}
+		})
+	}
+}

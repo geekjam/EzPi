@@ -50,6 +50,15 @@
 
 ### 修复
 
+- 自动策展阈值改用 provider 真实回报的 usage 作锚点（`pi.Usage.ContextTokens()`，与 pi 的
+  `calculateContextTokens` 同义）：此前只按字符估算（ASCII 一律 4 字符/token），对代码/JSON
+  密度低估约 1.45×，system 提示词与工具声明（一个 bash 声明约 100 token）也完全没算，长会话
+  可能整段不触发策展。现在判据为 `锚点 + 锚点之后消息的估算`，没有锚点时退回全量估算并补上
+  `requestOverheadTokens`；状态行 `CH%` 也改用 `totalTokens` 口径。压缩后保留尾部的 usage
+  会被清空，`/tree` 导航重建上下文时清掉最后一次 compaction 之前的 usage，避免过期报告把
+  阈值判断锚在更大的旧上下文上；resume 时 `context.json` 不存在而由会话 JSONL 重建（新增
+  `pi.BuildRequestContext`）走同一套清理。`TestE2EMemoryOffload` 的窗口随之上调（700 → 900），
+  否则策展后的上下文加上工具声明会再次越过阈值。
 - 空 assistant 回合不再弄坏 `context.json`：provider 以 `stop` 结束一个没有任何内容块的回合时，
   旧实现会把它原样写入 `context.json`，下次打开（`/resume`、`-r`、下一条消息）在
   `context.Validate` 报 `message N: assistant content is empty`，整个会话永久打不开。现在

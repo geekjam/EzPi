@@ -82,6 +82,7 @@ type Agent struct {
 	ctx             *ctxstore.Store
 	ctxMeter        *meter.Meter
 	compactor       *ctxstore.Compactor
+	requestOverhead int
 	compacted       bool
 	overflowRetried bool
 }

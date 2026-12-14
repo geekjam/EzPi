@@ -69,8 +69,11 @@ func TestE2EMemoryOffload(t *testing.T) {
 		MemoryDir:         memoryDir,
 		ContextWindow:     100_000,
 		Retry:             agent.RetryPolicy{Enabled: false},
+		// Threshold 800: the seeded turns (832 tokens) cross it, while the
+		// post-curation context (~567 tokens) plus the bash declaration
+		// (~100 tokens, counted when there is no usage anchor) stays below.
 		Compaction: ctxstore.CompactionConfig{
-			Enabled: true, ContextWindow: 700, ReserveTokens: 100, KeepRecentTokens: 450,
+			Enabled: true, ContextWindow: 900, ReserveTokens: 100, KeepRecentTokens: 450,
 		},
 	})
 	if err != nil {

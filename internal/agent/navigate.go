@@ -113,10 +113,11 @@ func (a *Agent) NavigateTree(ctx context.Context, targetID string, curate bool) 
 	if err != nil {
 		return NavigateResult{}, err
 	}
-	messages, err := pi.ProjectEntries(path)
+	messages, ids, err := pi.ProjectEntriesWithIDs(path)
 	if err != nil {
 		return NavigateResult{}, err
 	}
+	pi.ClearStaleUsage(path, messages, ids)
 	if compaction != nil {
 		messages = append(messages, pi.NewUserMessage(compaction.Pointer))
 		messages = pi.SanitizeForRequest(messages)
@@ -182,7 +183,7 @@ func (a *Agent) rebuildContext() error {
 	if a.session == nil {
 		return nil
 	}
-	messages, err := pi.BuildContext(a.session)
+	messages, err := pi.BuildRequestContext(a.session)
 	if err != nil {
 		return err
 	}
