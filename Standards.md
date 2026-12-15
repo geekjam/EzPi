@@ -112,6 +112,8 @@ Go 侧实现一个字符级扫描器，并覆盖这些用例：
 - **baseUrl 拼接**：三家适配器都自己拼 `/v1/...`（`anthropic` → `/v1/messages`，`openai-completions` → `/v1/chat/completions`，`openai-responses` → `/v1/responses`），所以 `models.json` 的 `baseUrl` **不带** `/v1`。pi 的 OpenAI 配置常用 `https://api.openai.com/v1`，迁移后会变成 `/v1/v1/...`：`ezpi setup`/`ezpi models add` 写入时自动规范化，`ezpi doctor` 对既有配置报警。
 - **`modelOverrides` 生效顺序**：provider 的 `compat` → 模型自身字段 → `modelOverrides[id]`（最顶层，字段级合并，`cost`/`compat` 按字段覆盖，未知 ID 忽略）。与 pi 的 `provider-composer.js` 一致；`ezpi models` 显示合并后的值。
 - **默认值**：`settings.json` 缺省时思考等级 `high`、自动压缩开启；`ezpi setup` / `ezpi models add` 给模型条目写 `reasoning: true`（`--no-reasoning` 关闭），已有条目只在缺 `reasoning` 字段时补上（显式 `false` 不改）；模型条目缺该字段而思考等级不是 `off` 时，启动与 `ezpi doctor` 都要给出警告。
+- **上下文窗口**：`ezpi setup` 可选 `285k`（285000）/ `385k`（385000）/ 不设置，`ezpi models add --context-window` 接受这两个短名或纯 token 数；写入模型条目的 `contextWindow`（新建条目直接带上，缺字段的已有条目补上，已有值不覆盖）；未写时读取端仍按 262144 兜底（`config.DefaultContextWindow`）。
+- **窗口与压缩预算配对**：两个短名各自带一组 compaction token（`285k` → `reserveTokens` 49152 / `keepRecentTokens` 24576，`385k` → 65536 / 32768），经 `compaction.reserveTokens`/`compaction.keepRecentTokens` 写入 `settings.json`（逐键 `Set`，其它 compaction 键与未知键保留，已有值覆盖，改动逐条报告）；自定义 token 数与「不设置」不动 compaction，`--no-compaction` 可关闭该副作用。`settings.json` 仍走 §3.3 的备份 + 原子写。
 
 ### 3.4 密钥解析
 

@@ -285,7 +285,7 @@ func TestModelsSaveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := models.UpsertProvider("new", "openai-completions", "https://new.invalid", []string{"m1", "m2"}, false, false); err != nil {
+	if _, err := models.UpsertProvider("new", "openai-completions", "https://new.invalid", []string{"m1", "m2"}, false, false, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -342,7 +342,7 @@ func TestModelsUpsertProviderMerge(t *testing.T) {
 	}
 	// Appending keeps existing entries and their settings and ignores the
 	// blank api/baseUrl.
-	if _, err := models.UpsertProvider("p", "", "", []string{"b", "c"}, false, false); err != nil {
+	if _, err := models.UpsertProvider("p", "", "", []string{"b", "c"}, false, false, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -364,7 +364,7 @@ func TestModelsUpsertProviderMerge(t *testing.T) {
 		t.Errorf("existing model entry was rewritten: %#v", items[0])
 	}
 	// Replacing rewrites the list but keeps the other provider keys.
-	if _, err := models.UpsertProvider("p", "openai-completions", "https://p2.invalid", []string{"z"}, true, false); err != nil {
+	if _, err := models.UpsertProvider("p", "openai-completions", "https://p2.invalid", []string{"z"}, true, false, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -394,7 +394,7 @@ func TestModelsUpsertProviderNewFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := models.UpsertProvider("p", "anthropic-messages", "https://p.invalid", []string{"m"}, false, false); err != nil {
+	if _, err := models.UpsertProvider("p", "anthropic-messages", "https://p.invalid", []string{"m"}, false, false, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -407,7 +407,7 @@ func TestModelsUpsertProviderNewFile(t *testing.T) {
 	if got := reloaded.Providers["p"]; got == nil || len(got.Models) != 1 {
 		t.Fatalf("reloaded = %+v", got)
 	}
-	if _, err := models.UpsertProvider("", "anthropic-messages", "", []string{"m"}, false, false); err == nil {
+	if _, err := models.UpsertProvider("", "anthropic-messages", "", []string{"m"}, false, false, 0); err == nil {
 		t.Error("empty provider id should fail")
 	}
 }
@@ -441,7 +441,7 @@ func TestModelsUpsertProviderReasoning(t *testing.T) {
 		t.Fatal(err)
 	}
 	// New entries get reasoning: true; the existing entry keeps its value.
-	if _, err := models.UpsertProvider("p", "", "", []string{"new", "old"}, false, true); err != nil {
+	if _, err := models.UpsertProvider("p", "", "", []string{"new", "old"}, false, true, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -476,7 +476,7 @@ func TestModelsUpsertProviderAddsMissingReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notes, err := models.UpsertProvider("p", "", "", []string{"old", "explicit"}, false, true)
+	notes, err := models.UpsertProvider("p", "", "", []string{"old", "explicit"}, false, true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +506,96 @@ func TestModelsUpsertProviderAddsMissingReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if notes, err := models2.UpsertProvider("p", "", "", []string{"explicit"}, false, false); err != nil || len(notes) != 0 {
+	if notes, err := models2.UpsertProvider("p", "", "", []string{"explicit"}, false, false, 0); err != nil || len(notes) != 0 {
 		t.Errorf("notes = %v err = %v", notes, err)
+	}
+}
+
+func TestModelsUpsertProviderContextWindow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	original := `{"providers":{"p":{"api":"anthropic-messages","models":[{"id":"has","contextWindow":200000},{"id":"missing","maxTokens":2048},{"id":"untouched"}]}}}`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// New entries get the chosen window, entries without one gain it, and an
+	// explicit value is never overwritten.
+	notes, err := models.UpsertProvider("p", "", "", []string{"has", "missing", "new"}, false, true, 285000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw := readJSONFile(t, path)
+	items, _ := raw["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)
+	if len(items) != 4 {
+		t.Fatalf("models = %#v", items)
+	}
+	has, _ := items[0].(map[string]any)
+	if asInt(has["contextWindow"]) != 200000 {
+		t.Errorf("explicit contextWindow was overwritten: %#v", has)
+	}
+	missing, _ := items[1].(map[string]any)
+	if asInt(missing["contextWindow"]) != 285000 {
+		t.Errorf("entry without contextWindow did not gain it: %#v", missing)
+	}
+	if asInt(missing["maxTokens"]) != 2048 {
+		t.Errorf("existing entry lost its settings: %#v", missing)
+	}
+	untouched, _ := items[2].(map[string]any)
+	if _, ok := untouched["contextWindow"]; ok {
+		t.Errorf("unrequested entry was edited: %#v", untouched)
+	}
+	added, _ := items[3].(map[string]any)
+	if added["id"] != "new" || asInt(added["contextWindow"]) != 285000 || added["reasoning"] != true {
+		t.Errorf("added = %#v", added)
+	}
+	found := false
+	for _, note := range notes {
+		if strings.Contains(note, `model "missing"`) && strings.Contains(note, `"contextWindow": 285000`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("notes = %v", notes)
+	}
+	if typed := models.Providers["p"].Models; typed[1].ContextWindow != 285000 || typed[3].ContextWindow != 285000 || typed[0].ContextWindow != 200000 {
+		t.Errorf("typed view = %+v", typed)
+	}
+
+	// Zero leaves every entry alone (the default 262144 fallback applies at
+	// read time instead).
+	models2, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes, err := models2.UpsertProvider("p", "", "", []string{"untouched"}, false, false, 0); err != nil || len(notes) != 0 {
+		t.Errorf("notes = %v err = %v", notes, err)
+	} else if _, ok := readJSONFile(t, path)["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)[2].(map[string]any)["contextWindow"]; ok {
+		t.Error("zero contextWindow wrote a value")
+	}
+
+	// Replacing rebuilds the list with the chosen window.
+	models3, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := models3.UpsertProvider("p", "", "", []string{"z"}, true, true, 385000); err != nil {
+		t.Fatal(err)
+	}
+	if err := models3.Save(); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = readJSONFile(t, path)["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("models = %#v", items)
+	}
+	if z, _ := items[0].(map[string]any); asInt(z["contextWindow"]) != 385000 {
+		t.Errorf("replaced entry = %#v", z)
 	}
 }

@@ -89,7 +89,7 @@ Windows 上 `make` 请在 Git Bash 或 WSL 中运行；也可以直接 `go build
 
 ```bash
 ezpi init                       # 1. 创建 ~/.ezpi
-ezpi setup                      # 2. 交互向导：协议 / baseUrl / 模型 / API key 一次配好
+ezpi setup                      # 2. 交互向导：协议 / baseUrl / 模型 / 上下文窗口 / API key 一次配好
 ezpi models                     # 3. 确认模型
 ezpi -p "echo hi"               # 4. 先跑一个无头冒烟
 cd your/project && ezpi         # 5. 开始交互会话
@@ -195,12 +195,17 @@ ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
                 --model gpt-5 --model gpt-5-mini --api-key-stdin
 ```
 
+`ezpi setup` 的问题顺序：协议 → baseUrl → provider id → 模型 id（逐行，空行结束）→ 上下文窗口
+（`1) 285k`、`2) 385k`、`3) 不设置`，回车取 `285k`；选前两项会一并写入配套的 compaction 预算）→
+API key → 是否设为默认 → 汇总确认。
+
 `ezpi models add` 的常用 flag：`--protocol anthropic|openai-chat|openai-responses`（也接受原值
 `anthropic-messages`/`openai-completions`）、`--provider ID`（缺省由 baseUrl 主机名推导）、
 `--base-url URL`、`--model ID`（可重复/逗号分隔）、`--api-key KEY` 或 `--api-key-stdin`（写入 `auth.json`，
-0600）、`--replace`（替换而非追加模型）、`--no-default`、`--no-reasoning`、`--dry-run`。它会同时把第一个模型
-写为 `settings.json` 的默认模型，并给模型条目加上 `"reasoning": true`：新建的条目直接带上，已存在、但没有
-`reasoning` 字段的同名条目也会补上（其他字段保留，显式写的 `"reasoning": false` 不改），并在输出里说明。
+0600）、`--context-window N`、`--replace`（替换而非追加模型）、`--no-default`、`--no-reasoning`、`--dry-run`。
+它会同时把第一个模型写为 `settings.json` 的默认模型，并给模型条目加上 `"reasoning": true`：新建的条目直接带上，
+已存在、但没有 `reasoning` 字段的同名条目也会补上（其他字段保留，显式写的 `"reasoning": false` 不改），并在输出里说明。
+`--context-window` 接受短名 `285k`/`385k` 或纯 token 数（如 `285000`），不给则不写。
 
 手编的最小示例：
 
@@ -236,6 +241,12 @@ ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
   未知模型 ID 忽略）；`ezpi models` 显示合并后的值，agent、压缩阈值与计费都使用合并后的值。
 - **费用**：`cost` 缺省时用内置价格表；都没有则显示 `—`，不瞎猜。
 - **窗口缺省**：未写 `contextWindow` 时按 262144 估算（同时作用于策展阈值与状态行的占用百分比）；未写 `maxTokens` 时按 16384。
+  `ezpi setup` / `ezpi models add --context-window` 可以按条目写入 `285k`（285000）或 `385k`（385000）：
+  新建条目直接带上，缺这个字段的已有条目补上，已有值不覆盖。
+- **窗口与压缩预算是配对的**：这两个短名同时把 `settings.json` 的 `compaction.reserveTokens` /
+  `compaction.keepRecentTokens` 改成对应值（`285k` → 49152 / 24576，`385k` → 65536 / 32768），
+  已有值直接覆盖（`enabled`、`modelOverrides` 等其它键保留），改动的键会在输出里逐条报告；
+  选「不设置」或传自定义 token 数时不动 `compaction`（`ezpi models add --no-compaction` 可只改窗口）。
 
 字段全集、兼容端点与模型覆盖的完整说明以 pi 官方文档为准：
 
@@ -253,7 +264,7 @@ ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
 | `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；缺省 `high`（模型 `reasoning: true` 时才真正发送 thinking 参数，缺这个字段会警告）；`/thinking` 写回 |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
-| `compaction` | `enabled`（缺省 `true`）、`reserveTokens`（默认 32768）、`keepRecentTokens`（默认 40000）、`modelOverrides`（与 pi 同义） |
+| `compaction` | `enabled`（缺省 `true`）、`reserveTokens`（默认 32768）、`keepRecentTokens`（默认 40000）、`modelOverrides`（与 pi 同义）；`ezpi setup`/`ezpi models add --context-window 285k\|385k` 会改写这两个 token 值（285k → 49152/24576，385k → 65536/32768） |
 | `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs` |
 | `sessionDir` | 会话存储目录 |
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
@@ -264,7 +275,7 @@ ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
 
-> **默认值**：ezpi 的默认配置是「打开即用」——思考等级缺省 `high`，自动压缩缺省开启（与 pi 一致），`ezpi setup` / `ezpi models add` 新建的模型条目带 `"reasoning": true`。不需要时用 `--thinking off`、`"compaction": {"enabled": false}` 或 `ezpi models add --no-reasoning` 关闭。自动压缩的 token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
+> **默认值**：ezpi 的默认配置是「打开即用」——思考等级缺省 `high`，自动压缩缺省开启（与 pi 一致），`ezpi setup` / `ezpi models add` 新建的模型条目带 `"reasoning": true`。不需要时用 `--thinking off`、`"compaction": {"enabled": false}` 或 `ezpi models add --no-reasoning` 关闭。自动压缩的 token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）；`ezpi setup` 选了 `285k`/`385k` 时，配套的 `reserveTokens`/`keepRecentTokens` 会一起写入 `settings.json`。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
 
 ### 4.4 ezpi.json（可选扩展）
 
@@ -338,7 +349,7 @@ ezpi init --from DIR           # 或指定目录；--force 覆盖、--dry-run �
 ezpi [flags] [message]                       交互会话
 ezpi init [--from-pi] [--from DIR] [--force] [--dry-run]
                                              创建配置根或从 pi 复制
-ezpi setup                                   交互式配置模型（协议/baseUrl/密钥）
+ezpi setup                                   交互式配置模型（协议/baseUrl/上下文窗口/密钥）
 ezpi models [--provider P]                   列出 models.json 中的模型（含 modelOverrides）
 ezpi models add --protocol P ...             非交互地新增/更新 provider
 ezpi auth list|set|remove                    管理 auth.json 中的 API key

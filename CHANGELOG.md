@@ -7,13 +7,19 @@
 
 ### 新增
 
-- 模型配置命令：`ezpi setup`（交互向导：协议 → baseUrl → provider id → 模型 id → API key → 设为默认 →
-  汇总确认，非终端报用法错误并提示用 `ezpi models add`）与 `ezpi models add`（非交互，`--protocol`/
-  `--provider`/`--base-url`/`--model`/`--api-key`/`--api-key-stdin`/`--replace`/`--no-default`/`--dry-run`）。
-  两者共用 `applyProviderSpec`：写 `models.json`（保留其它 provider 与 provider 内未知键）、把密钥写进
-  `auth.json`（0600，`models.json` 不写 `apiKey`）、把第一个模型写为 `settings.json` 的默认模型；新建的模型
-  条目写入 `"reasoning": true`（`--no-reasoning` 关闭）；已有条目只在缺 `reasoning` 字段时补上（其他字段保留，
-  显式 `false` 不改），并输出 `model "x": added "reasoning": true` 说明。
+- 模型配置命令：`ezpi setup`（交互向导：协议 → baseUrl → provider id → 模型 id → 上下文窗口 → API key →
+  设为默认 → 汇总确认，非终端报用法错误并提示用 `ezpi models add`）与 `ezpi models add`（非交互，`--protocol`/
+  `--provider`/`--base-url`/`--model`/`--api-key`/`--api-key-stdin`/`--context-window`/`--replace`/
+  `--no-default`/`--dry-run`）。两者共用 `applyProviderSpec`：写 `models.json`（保留其它 provider 与 provider
+  内未知键）、把密钥写进 `auth.json`（0600，`models.json` 不写 `apiKey`）、把第一个模型写为 `settings.json`
+  的默认模型；新建的模型条目写入 `"reasoning": true`（`--no-reasoning` 关闭）；已有条目只在缺 `reasoning`
+  字段时补上（其他字段保留，显式 `false` 不改），并输出 `model "x": added "reasoning": true` 说明。
+- 上下文窗口选项：`ezpi setup` 在模型 id 之后询问默认窗口（`1) 285k`、`2) 385k`、`3) 不设置`，回车取 285k），
+  `ezpi models add --context-window` 接受短名 `285k`/`385k` 或纯 token 数；写入模型条目的 `contextWindow`
+  （新建条目直接带上，缺字段的已有条目补上，已有值不覆盖），不给则仍按 262144 兜底。
+  两个短名同时把 `settings.json` 的 `compaction.reserveTokens`/`compaction.keepRecentTokens` 改成配对值
+  （285k → 49152/24576，385k → 65536/32768；已有值直接覆盖，其它 compaction 键保留，改动逐条报告）；
+  选「不设置」或传自定义数字时不动 compaction，`ezpi models add --no-compaction` 可只改窗口。
 - baseUrl 按协议规范化：`--protocol` 取 `anthropic | openai-chat | openai-responses`（兼容原值
   `anthropic-messages | openai-completions`），写入时去掉尾部 `/v1` 与整段端点后缀并提示原因；
   `ezpi models add` 缺省用协议默认端点，provider id 缺省由主机名首段推导（`aihub.1zz.one` → `aihub`）。

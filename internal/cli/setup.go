@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/cnjam/ezpi/internal/config"
@@ -124,6 +125,143 @@ func normalizeBaseURL(preset protocolPreset, raw string) (string, []string) {
 	return value, notes
 }
 
+// contextWindowPreset is one context window the setup wizard offers as a menu
+// entry and ezpi models add accepts as a short name. Two sizes for now; grow
+// this table to add options.
+//
+// Each preset also carries the compaction token budget that belongs with it
+// (ReserveTokens/KeepRecentTokens, written to settings.json). The pairs keep
+// the curation threshold and the verbatim tail proportional to the window:
+// 285k reserves 17.2% and keeps 8.6%, 385k reserves 17.0% and keeps 8.5%.
+type contextWindowPreset struct {
+	Name             string // menu label and --context-window short name ("285k")
+	Tokens           int    // value written as contextWindow in models.json
+	ReserveTokens    int    // compaction.reserveTokens for this window
+	KeepRecentTokens int    // compaction.keepRecentTokens for this window
+}
+
+var contextWindowPresets = []contextWindowPreset{
+	{Name: "285k", Tokens: 285000, ReserveTokens: 49152, KeepRecentTokens: 24576},
+	{Name: "385k", Tokens: 385000, ReserveTokens: 65536, KeepRecentTokens: 32768},
+}
+
+// presetForWindow returns the preset whose window equals tokens. Custom token
+// counts and the "not set" answer have no preset, so they leave settings.json
+// alone (only the two menu sizes imply a compaction budget).
+func presetForWindow(tokens int) (contextWindowPreset, bool) {
+	for _, preset := range contextWindowPresets {
+		if preset.Tokens == tokens {
+			return preset, true
+		}
+	}
+	return contextWindowPreset{}, false
+}
+
+// applyCompaction writes the preset's compaction budget into settings and
+// returns one report line per changed key. Existing values are overwritten on
+// purpose: the pair is what keeps the threshold proportional to the window the
+// user just chose. Other compaction keys (enabled, modelOverrides) stay.
+func applyCompaction(settings *config.Settings, preset contextWindowPreset) []string {
+	var report []string
+	if settings.Compaction.ReserveTokens != preset.ReserveTokens {
+		report = append(report, fmt.Sprintf("settings.json: compaction.reserveTokens %d -> %d",
+			settings.Compaction.ReserveTokens, preset.ReserveTokens))
+		settings.Set("compaction.reserveTokens", preset.ReserveTokens)
+	}
+	if settings.Compaction.KeepRecentTokens != preset.KeepRecentTokens {
+		report = append(report, fmt.Sprintf("settings.json: compaction.keepRecentTokens %d -> %d",
+			settings.Compaction.KeepRecentTokens, preset.KeepRecentTokens))
+		settings.Set("compaction.keepRecentTokens", preset.KeepRecentTokens)
+	}
+	return report
+}
+
+// compactionSummary describes the settings.json side effect in the wizard's
+// confirmation block.
+func compactionSummary(tokens int) string {
+	preset, ok := presetForWindow(tokens)
+	if !ok {
+		return "unchanged (settings.json)"
+	}
+	return fmt.Sprintf("reserve %d / keep %d (settings.json)", preset.ReserveTokens, preset.KeepRecentTokens)
+}
+
+// defaultContextWindowChoice is the wizard's default answer (the first preset,
+// 285k) and the value an empty --context-window means: write nothing and let
+// the 262144 fallback apply (README.md §4.2).
+const defaultContextWindowChoice = 1
+
+// contextWindowKeys lists the accepted short names for error messages.
+func contextWindowKeys() string {
+	names := make([]string, 0, len(contextWindowPresets))
+	for _, preset := range contextWindowPresets {
+		names = append(names, preset.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// parseContextWindow maps a preset short name ("285k", case-insensitive) or a
+// plain token count ("285000") to a context window. An empty value returns 0,
+// which means "do not write contextWindow"; anything else is a usage error.
+func parseContextWindow(raw string) (int, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0, nil
+	}
+	lower := strings.ToLower(value)
+	for _, preset := range contextWindowPresets {
+		if lower == strings.ToLower(preset.Name) {
+			return preset.Tokens, nil
+		}
+	}
+	if tokens, err := strconv.Atoi(value); err == nil && tokens > 0 {
+		return tokens, nil
+	}
+	return 0, fmt.Errorf("%w: unknown context window %q (use %s or a plain token count)", ErrUsage, raw, contextWindowKeys())
+}
+
+// resolveContextWindowChoice accepts the wizard menu number ("1", "2"), the
+// "not set" entry after the presets, a short name or a plain token count.
+func resolveContextWindowChoice(choice string) (int, error) {
+	trimmed := strings.TrimSpace(choice)
+	if len(trimmed) == 1 && trimmed[0] >= '1' && trimmed[0] <= '9' {
+		index := int(trimmed[0] - '1')
+		if index < len(contextWindowPresets) {
+			return contextWindowPresets[index].Tokens, nil
+		}
+		if index == len(contextWindowPresets) {
+			// The "not set" entry right after the presets.
+			return 0, nil
+		}
+		return 0, fmt.Errorf("%w: unknown context window %q (use 1-%d, %s or a token count)", ErrUsage, choice, len(contextWindowPresets)+1, contextWindowKeys())
+	}
+	switch strings.ToLower(trimmed) {
+	case "none", "no", "off", "unset", "default":
+		return 0, nil
+	}
+	return parseContextWindow(trimmed)
+}
+
+// contextWindowLabel names a token count the way the menus do ("285k"); values
+// without a preset keep the plain number.
+func contextWindowLabel(tokens int) string {
+	for _, preset := range contextWindowPresets {
+		if preset.Tokens == tokens {
+			return preset.Name
+		}
+	}
+	return strconv.Itoa(tokens)
+}
+
+// contextWindowSummary describes the wizard's choice for the confirmation
+// block: "285k (285000 tokens)" or "default (262144 tokens)".
+func contextWindowSummary(tokens int) string {
+	if tokens <= 0 {
+		return fmt.Sprintf("default (%d tokens)", config.DefaultContextWindow)
+	}
+	return fmt.Sprintf("%s (%d tokens)", contextWindowLabel(tokens), tokens)
+}
+
 // deriveProviderID suggests a provider key from the base URL host: the first
 // meaningful DNS label ("aihub.1zz.one" -> "aihub", "api.anthropic.com" ->
 // "anthropic"), "local" for IP addresses and localhost, "custom" otherwise.
@@ -170,9 +308,13 @@ type providerSpec struct {
 	APIKey        string
 	ModelIDs      []string
 	Reasoning     bool
-	ReplaceModels bool
-	SetDefault    bool
-	DryRun        bool
+	ContextWindow int
+	// SkipCompaction keeps settings.json's compaction tokens as they are even
+	// when the window is one of the presets (ezpi models add --no-compaction).
+	SkipCompaction bool
+	ReplaceModels  bool
+	SetDefault     bool
+	DryRun         bool
 }
 
 // applyProviderSpec writes the provider into models.json, its API key into
@@ -194,7 +336,7 @@ func applyProviderSpec(agentDir string, spec providerSpec) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
-	notes, err := models.UpsertProvider(spec.ProviderID, spec.Protocol.API, spec.BaseURL, spec.ModelIDs, spec.ReplaceModels, spec.Reasoning)
+	notes, err := models.UpsertProvider(spec.ProviderID, spec.Protocol.API, spec.BaseURL, spec.ModelIDs, spec.ReplaceModels, spec.Reasoning, spec.ContextWindow)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
@@ -230,20 +372,36 @@ func applyProviderSpec(agentDir string, spec providerSpec) ([]string, error) {
 			spec.Protocol.KeyEnv, spec.ProviderID))
 	}
 
-	if spec.SetDefault {
+	compactionPreset, withCompaction := presetForWindow(spec.ContextWindow)
+	withCompaction = withCompaction && !spec.SkipCompaction
+	if spec.SetDefault || withCompaction {
 		settings, err := config.LoadSettings(settingsPath)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 		}
-		settings.Set("defaultProvider", spec.ProviderID)
-		settings.Set("defaultModel", spec.ModelIDs[0])
-		if spec.DryRun {
-			report = append(report, "would write "+settingsPath)
-		} else {
-			if err := settings.Save(); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		changed := false
+		if spec.SetDefault {
+			settings.Set("defaultProvider", spec.ProviderID)
+			settings.Set("defaultModel", spec.ModelIDs[0])
+			changed = true
+		}
+		if withCompaction {
+			// The preset window implies its compaction budget; an unchanged
+			// budget writes nothing.
+			if notes := applyCompaction(settings, compactionPreset); len(notes) > 0 {
+				report = append(report, notes...)
+				changed = true
 			}
-			report = append(report, "wrote "+settingsPath)
+		}
+		if changed {
+			if spec.DryRun {
+				report = append(report, "would write "+settingsPath)
+			} else {
+				if err := settings.Save(); err != nil {
+					return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+				}
+				report = append(report, "wrote "+settingsPath)
+			}
 		}
 	}
 	return report, nil
@@ -280,6 +438,11 @@ Flags:
       --model ID         model id, repeatable (comma-separated allowed)
       --api-key KEY      store KEY in auth.json (prefer --api-key-stdin)
       --api-key-stdin    read the API key from stdin instead
+      --context-window N context window written to the model entries
+                         (285k | 385k | a token count; empty = leave unset);
+                         the two short names also set compaction.reserveTokens
+                         and compaction.keepRecentTokens in settings.json
+      --no-compaction    keep settings.json compaction tokens as they are
       --replace          replace the provider's models instead of appending
       --no-default       do not set the provider/model as the default
       --no-reasoning     do not mark new model entries reasoning: true
@@ -299,6 +462,8 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 		baseURL    string
 		apiKey     string
 		apiKeyIn   bool
+		contextWin string
+		noCompact  bool
 		replace    bool
 		noDefault  bool
 		dryRun     bool
@@ -312,6 +477,8 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 	fs.Var(&modelFlags, "model", "model id (repeatable)")
 	fs.StringVar(&apiKey, "api-key", "", "API key to store in auth.json")
 	fs.BoolVar(&apiKeyIn, "api-key-stdin", false, "read the API key from stdin")
+	fs.StringVar(&contextWin, "context-window", "", "context window for the model entries")
+	fs.BoolVar(&noCompact, "no-compaction", false, "do not change settings.json compaction tokens")
 	fs.BoolVar(&replace, "replace", false, "replace the provider's models")
 	fs.BoolVar(&noDefault, "no-default", false, "do not set the default model")
 	fs.BoolVar(&noReason, "no-reasoning", false, "do not mark new model entries reasoning: true")
@@ -354,6 +521,10 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 			return fmt.Errorf("%w: --api-key-stdin read an empty key", ErrUsage)
 		}
 	}
+	contextWindow, err := parseContextWindow(contextWin)
+	if err != nil {
+		return err
+	}
 	normalized, notes := normalizeBaseURL(preset, baseURL)
 	for _, note := range notes {
 		fmt.Fprintln(s.Out, "note: "+note)
@@ -366,15 +537,17 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	spec := providerSpec{
-		Protocol:      preset,
-		ProviderID:    provider,
-		BaseURL:       normalized,
-		APIKey:        apiKey,
-		ModelIDs:      modelFlags,
-		Reasoning:     !noReason,
-		ReplaceModels: replace,
-		SetDefault:    !noDefault,
-		DryRun:        dryRun,
+		Protocol:       preset,
+		ProviderID:     provider,
+		BaseURL:        normalized,
+		APIKey:         apiKey,
+		ModelIDs:       modelFlags,
+		Reasoning:      !noReason,
+		ContextWindow:  contextWindow,
+		SkipCompaction: noCompact,
+		ReplaceModels:  replace,
+		SetDefault:     !noDefault,
+		DryRun:         dryRun,
 	}
 	report, err := applyProviderSpec(agentDir, spec)
 	if err != nil {
@@ -392,7 +565,8 @@ func printSetupUsage(w io.Writer) {
 
 Interactive one-step model setup: choose the protocol (Anthropic messages,
 OpenAI Chat Completions, OpenAI Responses), the base URL, the provider id, the
-model ids and the API key, then write models.json, auth.json and settings.json.
+model ids, the context window (285k / 385k / not set) and the API key, then
+write models.json, auth.json and settings.json.
 
 Needs an interactive terminal. Scripts and CI should use ezpi models add.
 `)
@@ -583,6 +757,21 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 		return providerSpec{}, false, fmt.Errorf("%w: at least one model id is required", ErrUsage)
 	}
 
+	fmt.Fprintln(out, "Select the default context window:")
+	for i, preset := range contextWindowPresets {
+		fmt.Fprintf(out, "  %d. %s (%d tokens; compaction reserve %d, keep %d)\n",
+			i+1, preset.Name, preset.Tokens, preset.ReserveTokens, preset.KeepRecentTokens)
+	}
+	fmt.Fprintf(out, "  %d. not set (fall back to %d, compaction unchanged)\n", len(contextWindowPresets)+1, config.DefaultContextWindow)
+	windowAnswer, err := p.ask(fmt.Sprintf("context window [%d]: ", defaultContextWindowChoice), strconv.Itoa(defaultContextWindowChoice))
+	if err != nil {
+		return providerSpec{}, false, err
+	}
+	contextWindow, err := resolveContextWindowChoice(windowAnswer)
+	if err != nil {
+		return providerSpec{}, false, err
+	}
+
 	apiKey, err := p.secret(fmt.Sprintf("API key for %q (hidden, empty to skip): ", providerID))
 	if err != nil {
 		return providerSpec{}, false, err
@@ -606,6 +795,8 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 	fmt.Fprintf(out, "  protocol  %s\n", preset.API)
 	fmt.Fprintf(out, "  base URL  %s\n", baseURL)
 	fmt.Fprintf(out, "  models    %s (reasoning: true)\n", strings.Join(modelIDs, ", "))
+	fmt.Fprintf(out, "  context   %s\n", contextWindowSummary(contextWindow))
+	fmt.Fprintf(out, "  compact   %s\n", compactionSummary(contextWindow))
 	fmt.Fprintf(out, "  api key   %s\n", keyLine)
 	fmt.Fprintf(out, "  default   %s\n", defaultLine)
 
@@ -620,6 +811,7 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 		APIKey:        apiKey,
 		ModelIDs:      modelIDs,
 		Reasoning:     true,
+		ContextWindow: contextWindow,
 		ReplaceModels: replace,
 		SetDefault:    setDefault,
 	}

@@ -38,6 +38,11 @@ const (
 	defaultMaxTokens     = 16384
 )
 
+// DefaultContextWindow is the window a models.json entry without contextWindow
+// is read as. Callers that describe the fallback (ezpi setup's confirmation
+// block) use it instead of repeating the number (README.md §4.2).
+const DefaultContextWindow = defaultContextWindow
+
 // Models is the parsed models.json. ezpi only writes this file from the
 // explicit configuration commands (ezpi setup, ezpi models add); the agent and
 // every other command treat it as read-only (Standards.md §3.3).

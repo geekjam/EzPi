@@ -225,7 +225,7 @@ func TestModelsAddGolden(t *testing.T) {
 	err, out, _ := runCommand(t, []string{
 		"models", "add", "--agent-dir", dir,
 		"--protocol", "openai-chat", "--base-url", "https://api.openai.com/v1",
-		"--model", "gpt-5", "--api-key", "sk-test",
+		"--model", "gpt-5", "--api-key", "sk-test", "--context-window", "285k",
 	}, strings.NewReader(""))
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +243,7 @@ func TestSetupWizardScripted(t *testing.T) {
 		"",                         // provider id: derived
 		"gpt-5, gpt-5-mini",        // model ids
 		"",                         // end of model ids
+		"",                         // context window: default (285k)
 		"sk-test",                  // API key
 		"y",                        // set as default
 		"y",                        // write
@@ -294,7 +295,7 @@ func TestSetupWizardExistingProviderAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "b", "", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "b", "", "", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
 		t.Fatalf("wizard: %v\n%s", err, out.String())
@@ -314,7 +315,7 @@ func TestSetupWizardExistingProviderAsks(t *testing.T) {
 	}
 
 	// The replace branch drops the old list.
-	input = strings.Join([]string{"1", "https://p.invalid", "p", "1", "z", "", "", "n", "y"}, "\n") + "\n"
+	input = strings.Join([]string{"1", "https://p.invalid", "p", "1", "z", "", "", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed || !spec.ReplaceModels {
 		t.Fatalf("replace branch: spec = %+v confirmed = %v err = %v", spec, confirmed, err)
@@ -330,7 +331,7 @@ func TestSetupWizardExistingProviderAsks(t *testing.T) {
 
 func TestSetupWizardAbort(t *testing.T) {
 	dir := t.TempDir()
-	input := strings.Join([]string{"1", "", "", "m", "", "sk", "y", "n"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "", "", "sk", "y", "n"}, "\n") + "\n"
 	var out bytes.Buffer
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
@@ -425,5 +426,353 @@ func TestModelsAddReasoningFlag(t *testing.T) {
 	}
 	if models := readFileString(t, filepath.Join(dir, "models.json")); strings.Contains(models, "reasoning") {
 		t.Errorf("--no-reasoning still wrote the field: %s", models)
+	}
+}
+
+func TestParseContextWindow(t *testing.T) {
+	cases := map[string]int{
+		"":        0,
+		"   ":     0,
+		"285k":    285000,
+		"285K":    285000,
+		" 385k  ": 385000,
+		"385k":    385000,
+		"285000":  285000,
+		"385000":  385000,
+		"1":       1,
+	}
+	for input, want := range cases {
+		got, err := parseContextWindow(input)
+		if err != nil {
+			t.Errorf("%q: %v", input, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("%q = %d, want %d", input, got, want)
+		}
+	}
+	for _, bad := range []string{"0", "abc", "999k", "-1", "285kb", "1.5k"} {
+		if _, err := parseContextWindow(bad); err == nil || !strings.Contains(err.Error(), "unknown context window") {
+			t.Errorf("%q: err = %v", bad, err)
+		}
+	}
+}
+
+func TestResolveContextWindowChoice(t *testing.T) {
+	cases := map[string]int{
+		"1":      285000,
+		"2":      385000,
+		"3":      0,
+		"285k":   285000,
+		"385k":   385000,
+		"285000": 285000,
+		"none":   0,
+		"off":    0,
+	}
+	for input, want := range cases {
+		got, err := resolveContextWindowChoice(input)
+		if err != nil {
+			t.Errorf("%q: %v", input, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("%q = %d, want %d", input, got, want)
+		}
+	}
+	if _, err := resolveContextWindowChoice("9"); err == nil || !strings.Contains(err.Error(), "unknown context window") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestSetupWizardContextWindow(t *testing.T) {
+	// 385k through the menu number.
+	dir := t.TempDir()
+	var out bytes.Buffer
+	input := strings.Join([]string{"1", "", "", "m", "", "2", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil {
+		t.Fatalf("wizard: %v\n%s", err, out.String())
+	}
+	if !confirmed || spec.ContextWindow != 385000 {
+		t.Fatalf("spec = %+v confirmed = %v", spec, confirmed)
+	}
+	if _, err := applyProviderSpec(dir, spec); err != nil {
+		t.Fatal(err)
+	}
+	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 385000`) {
+		t.Errorf("models.json = %s", models)
+	}
+	if !strings.Contains(out.String(), "385k (385000 tokens)") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
+	// The 385k preset also sets the compaction budget in settings.json.
+	settings := readFileString(t, filepath.Join(dir, "settings.json"))
+	for _, want := range []string{`"reserveTokens": 65536`, `"keepRecentTokens": 32768`} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("settings.json missing %s:\n%s", want, settings)
+		}
+	}
+
+	// The default answer (an empty line) is the first preset, 285k.
+	out.Reset()
+	dir = t.TempDir()
+	input = strings.Join([]string{"1", "", "", "m", "", "", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil || !confirmed {
+		t.Fatalf("default: spec = %+v err = %v\n%s", spec, err, out.String())
+	}
+	if spec.ContextWindow != 285000 {
+		t.Errorf("default choice = %d, want 285000", spec.ContextWindow)
+	}
+	if _, err := applyProviderSpec(dir, spec); err != nil {
+		t.Fatal(err)
+	}
+	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 285000`) {
+		t.Errorf("models.json = %s", models)
+	}
+	if !strings.Contains(out.String(), "285k (285000 tokens)") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
+	if settings := readFileString(t, filepath.Join(dir, "settings.json")); !strings.Contains(settings, `"reserveTokens": 49152`) || !strings.Contains(settings, `"keepRecentTokens": 24576`) {
+		t.Errorf("settings.json = %s", settings)
+	}
+}
+
+func TestSetupWizardCompactionOverwritesAndKeepsKeys(t *testing.T) {
+	dir := t.TempDir()
+	// Existing compaction values and neighbouring keys; the preset replaces the
+	// two token keys and leaves the rest alone.
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"compaction":{"enabled":false,"reserveTokens":65536,"keepRecentTokens":65536},"theme":"dark"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	// Not the default model ("n") on purpose: compaction is still written.
+	input := strings.Join([]string{"1", "", "", "m", "", "1", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil || !confirmed {
+		t.Fatalf("wizard: %v %v\n%s", err, confirmed, out.String())
+	}
+	if spec.ContextWindow != 285000 || spec.SetDefault {
+		t.Fatalf("spec = %+v", spec)
+	}
+	report, err := applyProviderSpec(dir, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := readFileString(t, filepath.Join(dir, "settings.json"))
+	for _, want := range []string{`"reserveTokens": 49152`, `"keepRecentTokens": 24576`, `"enabled": false`, `"theme": "dark"`} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("settings.json missing %s:\n%s", want, settings)
+		}
+	}
+	if strings.Contains(settings, "defaultProvider") {
+		t.Errorf("settings.json gained a default model on n:\n%s", settings)
+	}
+	joined := strings.Join(report, "\n")
+	if !strings.Contains(joined, "compaction.reserveTokens 65536 -> 49152") || !strings.Contains(joined, "compaction.keepRecentTokens 65536 -> 24576") {
+		t.Errorf("report = %v", report)
+	}
+
+	// Re-running with the same preset changes nothing and writes nothing.
+	again, err := applyProviderSpec(dir, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(again, "\n"), "compaction.") {
+		t.Errorf("report = %v", again)
+	}
+}
+
+func TestSetupWizardCustomWindowLeavesCompaction(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"compaction":{"reserveTokens":65536,"keepRecentTokens":65536}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	// A plain token count has no preset, so compaction stays as it is.
+	input := strings.Join([]string{"1", "", "", "m", "", "300000", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil || !confirmed || spec.ContextWindow != 300000 {
+		t.Fatalf("wizard: spec = %+v err = %v\n%s", spec, err, out.String())
+	}
+	report, err := applyProviderSpec(dir, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := readFileString(t, filepath.Join(dir, "settings.json"))
+	if settings != `{"compaction":{"reserveTokens":65536,"keepRecentTokens":65536}}` {
+		t.Errorf("settings.json was rewritten: %s", settings)
+	}
+	if !strings.Contains(out.String(), "unchanged (settings.json)") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
+	if strings.Contains(strings.Join(report, "\n"), "compaction.") {
+		t.Errorf("report = %v", report)
+	}
+}
+
+func TestSetupWizardContextWindowNotSet(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "models.json"),
+		[]byte(`{"providers":{"p":{"api":"anthropic-messages","baseUrl":"https://p.invalid","models":[{"id":"old","contextWindow":200000}]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	// Existing provider, append; "3" leaves the window unset.
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "new", "", "3", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil {
+		t.Fatalf("wizard: %v\n%s", err, out.String())
+	}
+	if !confirmed || spec.ContextWindow != 0 {
+		t.Fatalf("spec = %+v confirmed = %v", spec, confirmed)
+	}
+	if _, err := applyProviderSpec(dir, spec); err != nil {
+		t.Fatal(err)
+	}
+	models := readFileString(t, filepath.Join(dir, "models.json"))
+	if !strings.Contains(models, `"contextWindow": 200000`) {
+		t.Errorf("existing window lost:\n%s", models)
+	}
+	if strings.Count(models, "contextWindow") != 1 {
+		t.Errorf("unset choice wrote a window:\n%s", models)
+	}
+	if !strings.Contains(out.String(), "default (262144 tokens)") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
+}
+
+func TestSetupWizardContextWindowGapFill(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "models.json"),
+		[]byte(`{"providers":{"p":{"api":"anthropic-messages","baseUrl":"https://p.invalid","models":[{"id":"old","contextWindow":200000},{"id":"bare"}]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "bare", "", "2", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil || !confirmed {
+		t.Fatalf("wizard: %v %v\n%s", err, confirmed, out.String())
+	}
+	report, err := applyProviderSpec(dir, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := readFileString(t, filepath.Join(dir, "models.json"))
+	if !strings.Contains(models, `"contextWindow": 200000`) {
+		t.Errorf("explicit window overwritten:\n%s", models)
+	}
+	if !strings.Contains(models, `"contextWindow": 385000`) {
+		t.Errorf("entry without a window was not filled in:\n%s", models)
+	}
+	if !strings.Contains(strings.Join(report, "\n"), `model "bare": added "contextWindow": 385000`) {
+		t.Errorf("report = %v", report)
+	}
+}
+
+func TestSetupWizardContextWindowInvalid(t *testing.T) {
+	var out bytes.Buffer
+	input := strings.Join([]string{"1", "", "", "m", "", "abc", "sk", "y", "y"}, "\n") + "\n"
+	if _, _, err := runSetupWizard(strings.NewReader(input), &out, t.TempDir()); err == nil ||
+		!strings.Contains(err.Error(), "unknown context window") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestModelsAddContextWindow(t *testing.T) {
+	dir := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--context-window", "385k", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 385000`) {
+		t.Errorf("models.json = %s", models)
+	}
+
+	// Adding a second model keeps the first window and fills in missing ones.
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--model", "b", "--context-window", "285k", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	models := readFileString(t, filepath.Join(dir, "models.json"))
+	if strings.Count(models, `"contextWindow": 385000`) != 1 || strings.Count(models, `"contextWindow": 285000`) != 1 {
+		t.Errorf("models.json = %s", models)
+	}
+
+	// Without the flag nothing is written.
+	dir2 := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir2, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if models := readFileString(t, filepath.Join(dir2, "models.json")); strings.Contains(models, "contextWindow") {
+		t.Errorf("models.json = %s", models)
+	}
+}
+
+func TestModelsAddContextWindowInvalid(t *testing.T) {
+	err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", t.TempDir(), "--protocol", "anthropic", "--model", "m",
+		"--context-window", "abc",
+	}, strings.NewReader(""))
+	if err == nil || !strings.Contains(err.Error(), "unknown context window") {
+		t.Fatalf("err = %v", err)
+	}
+	if ExitCode(err) != 2 {
+		t.Errorf("exit = %d", ExitCode(err))
+	}
+}
+
+func TestModelsAddCompaction(t *testing.T) {
+	dir := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--context-window", "385k", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	settings := readFileString(t, filepath.Join(dir, "settings.json"))
+	if !strings.Contains(settings, `"reserveTokens": 65536`) || !strings.Contains(settings, `"keepRecentTokens": 32768`) {
+		t.Errorf("settings.json = %s", settings)
+	}
+
+	// --no-compaction keeps the window but leaves the compaction tokens alone.
+	dir2 := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir2, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--context-window", "285k", "--no-compaction",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	models := readFileString(t, filepath.Join(dir2, "models.json"))
+	if !strings.Contains(models, `"contextWindow": 285000`) {
+		t.Errorf("models.json = %s", models)
+	}
+	if settings := readFileString(t, filepath.Join(dir2, "settings.json")); strings.Contains(settings, "compaction") {
+		t.Errorf("settings.json gained compaction keys:\n%s", settings)
+	}
+	// The default model is still written, as before.
+	if settings := readFileString(t, filepath.Join(dir2, "settings.json")); !strings.Contains(settings, `"defaultProvider": "p"`) {
+		t.Errorf("settings.json = %s", settings)
+	}
+
+	// A custom token count has no preset and leaves compaction untouched.
+	dir3 := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir3, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--context-window", "300000", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir3, "settings.json")); !os.IsNotExist(err) {
+		t.Errorf("settings.json written for a custom window (err %v)", err)
 	}
 }

@@ -54,10 +54,15 @@ func (m *Models) Save() error {
 // configured through ezpi setup / ezpi models add think by default
 // (README.md §4.2). An existing requested entry that simply has no "reasoning"
 // key gains it too (its other settings are kept and an explicit false is
-// never overridden); the returned notes describe those edits. The typed view
-// is rebuilt from the written value so follow-up code sees the same data a
-// reload would.
-func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, replace bool, reasoning bool) ([]string, error) {
+// never overridden); the returned notes describe those edits.
+//
+// contextWindow follows the same rule for the context window: a positive value
+// is written to new entries and added to requested entries that have no
+// "contextWindow" key (an existing value is never overwritten); zero leaves
+// every entry untouched and falls back to the default window at read time
+// (README.md §4.2). The typed view is rebuilt from the written value so
+// follow-up code sees the same data a reload would.
+func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, replace bool, reasoning bool, contextWindow int) ([]string, error) {
 	if id == "" {
 		return nil, errors.New("models.json: provider id must not be empty")
 	}
@@ -102,13 +107,20 @@ func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, repl
 			continue
 		}
 		seen[existingID] = true
-		if _, ok := raw["reasoning"]; ok || !reasoning || !requested[existingID] {
-			continue
+		if requested[existingID] {
+			if _, ok := raw["reasoning"]; !ok && reasoning {
+				// The entry predates the reasoning default (or was hand-written
+				// without the key): add it instead of leaving thinking silently off.
+				raw["reasoning"] = true
+				notes = append(notes, fmt.Sprintf("model %q: added %s: true (the entry had no reasoning setting)", existingID, "\"reasoning\""))
+			}
+			if _, ok := raw["contextWindow"]; !ok && contextWindow > 0 {
+				// Same for the window: fill in the chosen value without
+				// overwriting an explicit setting.
+				raw["contextWindow"] = contextWindow
+				notes = append(notes, fmt.Sprintf("model %q: added %s: %d (the entry had no context window)", existingID, "\"contextWindow\"", contextWindow))
+			}
 		}
-		// The entry predates the reasoning default (or was hand-written
-		// without the key): add it instead of leaving thinking silently off.
-		raw["reasoning"] = true
-		notes = append(notes, fmt.Sprintf("model %q: added %s: true (the entry had no reasoning setting)", existingID, "\"reasoning\""))
 	}
 	models := append([]any(nil), existing...)
 	for _, modelID := range modelIDs {
@@ -119,6 +131,9 @@ func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, repl
 		entry := map[string]any{"id": modelID}
 		if reasoning {
 			entry["reasoning"] = true
+		}
+		if contextWindow > 0 {
+			entry["contextWindow"] = contextWindow
 		}
 		models = append(models, entry)
 	}
