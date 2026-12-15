@@ -46,7 +46,7 @@ type Settings struct {
 
 // Compaction mirrors the pi compaction settings. Enabled defaults to true when
 // settings.json does not say otherwise, matching pi (README.md §4.3). The token
-// defaults assume a 256k window: 12.5% reserved, 15% kept verbatim.
+// defaults assume the 385k fallback window: 17% reserved, 8.5% kept verbatim.
 type Compaction struct {
 	Enabled          bool
 	ReserveTokens    int
@@ -69,13 +69,13 @@ type Retry struct {
 }
 
 // Defaults used when settings.json omits a key. The compaction values are
-// sized for the 256k fallback window (README.md §4.2).
+// sized for the 385k fallback window (README.md §4.2).
 const (
 	defaultThinkingLevel     = "high"
 	defaultTheme             = "system"
 	defaultTreeFilterMode    = "default"
-	defaultReserveTokens     = 32768
-	defaultKeepRecentTokens  = 40000
+	defaultReserveTokens     = 65536
+	defaultKeepRecentTokens  = 32768
 	defaultHTTPIdleTimeoutMs = 300000
 	defaultOutputPad         = 1
 	defaultAutocompleteMax   = 5

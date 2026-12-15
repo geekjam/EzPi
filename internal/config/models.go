@@ -31,10 +31,10 @@ func supportedAPIList() string {
 	return strings.Join(SupportedAPIs, ", ")
 }
 
-// Defaults for models.json entries that omit a value. The 256k window pairs
+// Defaults for models.json entries that omit a value. The 385k window pairs
 // with the compaction token defaults (README.md §4.2).
 const (
-	defaultContextWindow = 262144
+	defaultContextWindow = 385000
 	defaultMaxTokens     = 16384
 )
 

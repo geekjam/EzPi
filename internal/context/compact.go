@@ -283,8 +283,8 @@ func (c *Compactor) writeMemory(name string, curation Curation, now time.Time, a
 func (c *Compactor) cutPoint(messages []pi.Message, count func([]pi.Message) int) int {
 	keep := c.Config.KeepRecentTokens
 	if keep <= 0 {
-		// Matches the 256k-window default in internal/config (README.md §4.3).
-		keep = 40000
+		// Matches the 385k-window default in internal/config (README.md §4.3).
+		keep = 32768
 	}
 	tokens := 0
 	cut := len(messages)

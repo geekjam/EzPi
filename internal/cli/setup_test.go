@@ -460,8 +460,8 @@ func TestParseContextWindow(t *testing.T) {
 
 func TestResolveContextWindowChoice(t *testing.T) {
 	cases := map[string]int{
-		"1":      285000,
-		"2":      385000,
+		"1":      385000,
+		"2":      285000,
 		"3":      0,
 		"285k":   285000,
 		"385k":   385000,
@@ -485,10 +485,11 @@ func TestResolveContextWindowChoice(t *testing.T) {
 }
 
 func TestSetupWizardContextWindow(t *testing.T) {
-	// 385k through the menu number.
+	// Menu 1 is the 385k preset (the default); the compaction budget matches
+	// the built-in defaults, so settings.json needs no token overrides.
 	dir := t.TempDir()
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "", "", "m", "", "2", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "", "1", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
 		t.Fatalf("wizard: %v\n%s", err, out.String())
@@ -505,15 +506,13 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	if !strings.Contains(out.String(), "385k (385000 tokens)") {
 		t.Errorf("wizard output:\n%s", out.String())
 	}
-	// The 385k preset also sets the compaction budget in settings.json.
-	settings := readFileString(t, filepath.Join(dir, "settings.json"))
-	for _, want := range []string{`"reserveTokens": 65536`, `"keepRecentTokens": 32768`} {
-		if !strings.Contains(settings, want) {
-			t.Errorf("settings.json missing %s:\n%s", want, settings)
-		}
+	// The 385k preset's compaction budget equals the built-in defaults, so a
+	// pristine directory needs no settings.json write at all.
+	if _, err := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(err) {
+		t.Errorf("settings.json written although the 385k budget matches the defaults (err %v)", err)
 	}
 
-	// The default answer (an empty line) is the first preset, 285k.
+	// The default answer (an empty line) is the first preset, 385k.
 	out.Reset()
 	dir = t.TempDir()
 	input = strings.Join([]string{"1", "", "", "m", "", "", "", "n", "y"}, "\n") + "\n"
@@ -521,8 +520,29 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	if err != nil || !confirmed {
 		t.Fatalf("default: spec = %+v err = %v\n%s", spec, err, out.String())
 	}
-	if spec.ContextWindow != 285000 {
-		t.Errorf("default choice = %d, want 285000", spec.ContextWindow)
+	if spec.ContextWindow != 385000 {
+		t.Errorf("default choice = %d, want 385000", spec.ContextWindow)
+	}
+	if _, err := applyProviderSpec(dir, spec); err != nil {
+		t.Fatal(err)
+	}
+	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 385000`) {
+		t.Errorf("models.json = %s", models)
+	}
+	if !strings.Contains(out.String(), "385k (385000 tokens)") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(err) {
+		t.Errorf("settings.json written although the 385k budget matches the defaults (err %v)", err)
+	}
+
+	// Menu 2 is the 285k preset with its own compaction budget.
+	out.Reset()
+	dir = t.TempDir()
+	input = strings.Join([]string{"1", "", "", "m", "", "2", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, dir)
+	if err != nil || !confirmed || spec.ContextWindow != 285000 {
+		t.Fatalf("285k: spec = %+v confirmed = %v err = %v\n%s", spec, confirmed, err, out.String())
 	}
 	if _, err := applyProviderSpec(dir, spec); err != nil {
 		t.Fatal(err)
@@ -548,7 +568,8 @@ func TestSetupWizardCompactionOverwritesAndKeepsKeys(t *testing.T) {
 	}
 	var out bytes.Buffer
 	// Not the default model ("n") on purpose: compaction is still written.
-	input := strings.Join([]string{"1", "", "", "m", "", "1", "", "n", "y"}, "\n") + "\n"
+	// Menu 2 is 285k, which differs from the 65536/65536 already in settings.json.
+	input := strings.Join([]string{"1", "", "", "m", "", "2", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed {
 		t.Fatalf("wizard: %v %v\n%s", err, confirmed, out.String())
@@ -639,7 +660,7 @@ func TestSetupWizardContextWindowNotSet(t *testing.T) {
 	if strings.Count(models, "contextWindow") != 1 {
 		t.Errorf("unset choice wrote a window:\n%s", models)
 	}
-	if !strings.Contains(out.String(), "default (262144 tokens)") {
+	if !strings.Contains(out.String(), "default (385000 tokens)") {
 		t.Errorf("wizard output:\n%s", out.String())
 	}
 }
@@ -651,7 +672,7 @@ func TestSetupWizardContextWindowGapFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "bare", "", "2", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "bare", "", "1", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed {
 		t.Fatalf("wizard: %v %v\n%s", err, confirmed, out.String())
@@ -732,6 +753,8 @@ func TestModelsAddContextWindowInvalid(t *testing.T) {
 }
 
 func TestModelsAddCompaction(t *testing.T) {
+	// 385k matches the built-in defaults, so a pristine directory needs no
+	// settings.json write; an older settings.json is brought back in line.
 	dir := t.TempDir()
 	if err, _, _ := runCommand(t, []string{
 		"models", "add", "--agent-dir", dir, "--protocol", "anthropic", "--provider", "p",
@@ -739,9 +762,28 @@ func TestModelsAddCompaction(t *testing.T) {
 	}, strings.NewReader("")); err != nil {
 		t.Fatal(err)
 	}
-	settings := readFileString(t, filepath.Join(dir, "settings.json"))
+	if _, err := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(err) {
+		t.Errorf("settings.json written although the 385k budget matches the defaults (err %v)", err)
+	}
+
+	dirOld := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirOld, "settings.json"),
+		[]byte(`{"compaction":{"reserveTokens":32768,"keepRecentTokens":40000}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err, out, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dirOld, "--protocol", "anthropic", "--provider", "p",
+		"--model", "a", "--context-window", "385k", "--no-default",
+	}, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := readFileString(t, filepath.Join(dirOld, "settings.json"))
 	if !strings.Contains(settings, `"reserveTokens": 65536`) || !strings.Contains(settings, `"keepRecentTokens": 32768`) {
 		t.Errorf("settings.json = %s", settings)
+	}
+	if !strings.Contains(out.String(), "compaction.reserveTokens 32768 -> 65536") {
+		t.Errorf("output = %q", out.String())
 	}
 
 	// --no-compaction keeps the window but leaves the compaction tokens alone.

@@ -132,17 +132,21 @@ func normalizeBaseURL(preset protocolPreset, raw string) (string, []string) {
 // Each preset also carries the compaction token budget that belongs with it
 // (ReserveTokens/KeepRecentTokens, written to settings.json). The pairs keep
 // the curation threshold and the verbatim tail proportional to the window:
-// 285k reserves 17.2% and keeps 8.6%, 385k reserves 17.0% and keeps 8.5%.
+// 385k reserves 17.0% and keeps 8.5%, 285k reserves 17.2% and keeps 8.6%.
+//
+// 385k comes first because it matches the built-in defaults
+// (config.DefaultContextWindow, config compaction tokens), so the default menu
+// answer changes nothing when settings.json is absent.
 type contextWindowPreset struct {
-	Name             string // menu label and --context-window short name ("285k")
+	Name             string // menu label and --context-window short name ("385k")
 	Tokens           int    // value written as contextWindow in models.json
 	ReserveTokens    int    // compaction.reserveTokens for this window
 	KeepRecentTokens int    // compaction.keepRecentTokens for this window
 }
 
 var contextWindowPresets = []contextWindowPreset{
-	{Name: "285k", Tokens: 285000, ReserveTokens: 49152, KeepRecentTokens: 24576},
 	{Name: "385k", Tokens: 385000, ReserveTokens: 65536, KeepRecentTokens: 32768},
+	{Name: "285k", Tokens: 285000, ReserveTokens: 49152, KeepRecentTokens: 24576},
 }
 
 // presetForWindow returns the preset whose window equals tokens. Custom token
@@ -187,8 +191,9 @@ func compactionSummary(tokens int) string {
 }
 
 // defaultContextWindowChoice is the wizard's default answer (the first preset,
-// 285k) and the value an empty --context-window means: write nothing and let
-// the 262144 fallback apply (README.md §4.2).
+// 385k, which matches the built-in defaults) and the value an empty
+// --context-window means: write nothing and let the 385000 fallback apply
+// (README.md §4.2).
 const defaultContextWindowChoice = 1
 
 // contextWindowKeys lists the accepted short names for error messages.
@@ -254,7 +259,7 @@ func contextWindowLabel(tokens int) string {
 }
 
 // contextWindowSummary describes the wizard's choice for the confirmation
-// block: "285k (285000 tokens)" or "default (262144 tokens)".
+// block: "385k (385000 tokens)" or "default (385000 tokens)".
 func contextWindowSummary(tokens int) string {
 	if tokens <= 0 {
 		return fmt.Sprintf("default (%d tokens)", config.DefaultContextWindow)
@@ -565,7 +570,7 @@ func printSetupUsage(w io.Writer) {
 
 Interactive one-step model setup: choose the protocol (Anthropic messages,
 OpenAI Chat Completions, OpenAI Responses), the base URL, the provider id, the
-model ids, the context window (285k / 385k / not set) and the API key, then
+model ids, the context window (385k / 285k / not set) and the API key, then
 write models.json, auth.json and settings.json.
 
 Needs an interactive terminal. Scripts and CI should use ezpi models add.
@@ -762,7 +767,7 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 		fmt.Fprintf(out, "  %d. %s (%d tokens; compaction reserve %d, keep %d)\n",
 			i+1, preset.Name, preset.Tokens, preset.ReserveTokens, preset.KeepRecentTokens)
 	}
-	fmt.Fprintf(out, "  %d. not set (fall back to %d, compaction unchanged)\n", len(contextWindowPresets)+1, config.DefaultContextWindow)
+	fmt.Fprintf(out, "  %d. not set (default %s, compaction unchanged)\n", len(contextWindowPresets)+1, contextWindowLabel(config.DefaultContextWindow))
 	windowAnswer, err := p.ask(fmt.Sprintf("context window [%d]: ", defaultContextWindowChoice), strconv.Itoa(defaultContextWindowChoice))
 	if err != nil {
 		return providerSpec{}, false, err

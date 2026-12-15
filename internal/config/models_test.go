@@ -120,8 +120,8 @@ func TestLoadModelsDefaultsForMissingValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := models.Providers["p"].Models[0]
-	if m.ContextWindow != 262144 {
-		t.Errorf("default contextWindow = %d, want 262144", m.ContextWindow)
+	if m.ContextWindow != 385000 {
+		t.Errorf("default contextWindow = %d, want 385000", m.ContextWindow)
 	}
 	if m.MaxTokens != 16384 {
 		t.Errorf("default maxTokens = %d, want 16384", m.MaxTokens)
@@ -568,7 +568,7 @@ func TestModelsUpsertProviderContextWindow(t *testing.T) {
 		t.Errorf("typed view = %+v", typed)
 	}
 
-	// Zero leaves every entry alone (the default 262144 fallback applies at
+	// Zero leaves every entry alone (the default 385000 fallback applies at
 	// read time instead).
 	models2, err := LoadModels(path)
 	if err != nil {

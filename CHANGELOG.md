@@ -14,12 +14,12 @@
   内未知键）、把密钥写进 `auth.json`（0600，`models.json` 不写 `apiKey`）、把第一个模型写为 `settings.json`
   的默认模型；新建的模型条目写入 `"reasoning": true`（`--no-reasoning` 关闭）；已有条目只在缺 `reasoning`
   字段时补上（其他字段保留，显式 `false` 不改），并输出 `model "x": added "reasoning": true` 说明。
-- 上下文窗口选项：`ezpi setup` 在模型 id 之后询问默认窗口（`1) 285k`、`2) 385k`、`3) 不设置`，回车取 285k），
-  `ezpi models add --context-window` 接受短名 `285k`/`385k` 或纯 token 数；写入模型条目的 `contextWindow`
-  （新建条目直接带上，缺字段的已有条目补上，已有值不覆盖），不给则仍按 262144 兜底。
+- 上下文窗口选项：`ezpi setup` 在模型 id 之后询问默认窗口（`1) 385k`、`2) 285k`、`3) not set (default 385k)`，
+  回车取 385k），`ezpi models add --context-window` 接受短名 `385k`/`285k` 或纯 token 数；写入模型条目的
+  `contextWindow`（新建条目直接带上，缺字段的已有条目补上，已有值不覆盖），不给则按默认的 385000 兜底。
   两个短名同时把 `settings.json` 的 `compaction.reserveTokens`/`compaction.keepRecentTokens` 改成配对值
-  （285k → 49152/24576，385k → 65536/32768；已有值直接覆盖，其它 compaction 键保留，改动逐条报告）；
-  选「不设置」或传自定义数字时不动 compaction，`ezpi models add --no-compaction` 可只改窗口。
+  （385k → 65536/32768，285k → 49152/24576；已有值直接覆盖，其它 compaction 键保留，改动逐条报告）；
+  选「not set」或传自定义数字时不动 compaction，`ezpi models add --no-compaction` 可只改窗口。
 - baseUrl 按协议规范化：`--protocol` 取 `anthropic | openai-chat | openai-responses`（兼容原值
   `anthropic-messages | openai-completions`），写入时去掉尾部 `/v1` 与整段端点后缀并提示原因；
   `ezpi models add` 缺省用协议默认端点，provider id 缺省由主机名首段推导（`aihub.1zz.one` → `aihub`）。
@@ -46,6 +46,9 @@
 
 - 默认配置改为「打开即用」：`defaultThinkingLevel` 缺省 `high`（原 `medium`），`compaction.enabled` 缺省
   `true`（与 pi 一致，原默认关闭），`provider.ParseThinkingLevel("")` 也返回 `high`。
+- 初始默认值改为 385k 口径：未声明 `contextWindow` 的模型按 385000 估算（原 262144），`compaction.reserveTokens`
+  默认 65536（原 32768）、`keepRecentTokens` 默认 32768（原 40000），策展阈值 319464（约 83%）；`context` 包在
+  `keepRecentTokens=0` 时的兜底同样取 32768。
 - `compaction` 配置项保留，产物从「摘要」改为「记忆页」：`CurateFunc` 取代 `SummaryFunc`，
   `CompactionResult.Summary` 拆成 `PagePath`/`Pointer`，归档文件名改为
   `memory-archive-<ts>.json`；会话条目仍是 `compaction`，`Summary` 放指针文本 + 页面路径，

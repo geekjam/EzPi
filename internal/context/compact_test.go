@@ -144,7 +144,7 @@ func TestCutPointDefaultKeepTokens(t *testing.T) {
 		messages[i] = pi.NewUserMessage("m")
 	}
 	compactor := &Compactor{CountTokens: func(ms []pi.Message) int { return len(ms) * 10_000 }}
-	// The zero KeepRecentTokens fallback keeps the last 40000 tokens, so the
+	// The zero KeepRecentTokens fallback keeps the last 32768 tokens, so the
 	// cut lands after the first of five 10k messages.
 	if got := compactor.cutPoint(messages, compactor.CountTokens); got != 1 {
 		t.Errorf("cut = %d, want 1", got)

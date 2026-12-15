@@ -112,8 +112,8 @@ Go 侧实现一个字符级扫描器，并覆盖这些用例：
 - **baseUrl 拼接**：三家适配器都自己拼 `/v1/...`（`anthropic` → `/v1/messages`，`openai-completions` → `/v1/chat/completions`，`openai-responses` → `/v1/responses`），所以 `models.json` 的 `baseUrl` **不带** `/v1`。pi 的 OpenAI 配置常用 `https://api.openai.com/v1`，迁移后会变成 `/v1/v1/...`：`ezpi setup`/`ezpi models add` 写入时自动规范化，`ezpi doctor` 对既有配置报警。
 - **`modelOverrides` 生效顺序**：provider 的 `compat` → 模型自身字段 → `modelOverrides[id]`（最顶层，字段级合并，`cost`/`compat` 按字段覆盖，未知 ID 忽略）。与 pi 的 `provider-composer.js` 一致；`ezpi models` 显示合并后的值。
 - **默认值**：`settings.json` 缺省时思考等级 `high`、自动压缩开启；`ezpi setup` / `ezpi models add` 给模型条目写 `reasoning: true`（`--no-reasoning` 关闭），已有条目只在缺 `reasoning` 字段时补上（显式 `false` 不改）；模型条目缺该字段而思考等级不是 `off` 时，启动与 `ezpi doctor` 都要给出警告。
-- **上下文窗口**：`ezpi setup` 可选 `285k`（285000）/ `385k`（385000）/ 不设置，`ezpi models add --context-window` 接受这两个短名或纯 token 数；写入模型条目的 `contextWindow`（新建条目直接带上，缺字段的已有条目补上，已有值不覆盖）；未写时读取端仍按 262144 兜底（`config.DefaultContextWindow`）。
-- **窗口与压缩预算配对**：两个短名各自带一组 compaction token（`285k` → `reserveTokens` 49152 / `keepRecentTokens` 24576，`385k` → 65536 / 32768），经 `compaction.reserveTokens`/`compaction.keepRecentTokens` 写入 `settings.json`（逐键 `Set`，其它 compaction 键与未知键保留，已有值覆盖，改动逐条报告）；自定义 token 数与「不设置」不动 compaction，`--no-compaction` 可关闭该副作用。`settings.json` 仍走 §3.3 的备份 + 原子写。
+- **上下文窗口**：`ezpi setup` 菜单为 `1) 385k`、`2) 285k`、`3) not set`（默认 1）；`ezpi models add --context-window` 接受这两个短名或纯 token 数；写入模型条目的 `contextWindow`（新建条目直接带上，缺字段的已有条目补上，已有值不覆盖）；未写时读取端按 385000 兜底（`config.DefaultContextWindow`）。
+- **窗口与压缩预算配对**：两个短名各自带一组 compaction token（`385k` → `reserveTokens` 65536 / `keepRecentTokens` 32768，`285k` → 49152 / 24576），经 `compaction.reserveTokens`/`compaction.keepRecentTokens` 写入 `settings.json`（逐键 `Set`，其它 compaction 键与未知键保留，已有值覆盖，改动逐条报告）；自定义 token 数与「不设置」不动 compaction，`--no-compaction` 可关闭该副作用。`settings.json` 仍走 §3.3 的备份 + 原子写。
 
 ### 3.4 密钥解析
 
@@ -337,7 +337,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ### 7.3 策展（记忆页外置）
 
 - 默认开启（`settings.json` 未写 `compaction` 时，与 pi 一致；显式 `compaction.enabled: false` 才关，届时每轮只兜底策展一次）。配置项与阈值语义沿用 pi 的 `compaction`，但产物是记忆页而不是摘要。
-- 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算，阈值 229376（87.5%）。
+- 默认 token 值按 385k 窗口设定：`reserveTokens = 65536`（17%）、`keepRecentTokens = 32768`（8.5%）；未声明窗口的模型按 385000 估算，阈值 319464（约 83%）。
 - 阈值判据优先用 provider 真实回报的 usage 作锚点：`tokens = 锚点 + CountMessages(锚点之后的消息)`。锚点取 `context.json` 里最后一条有效 assistant 的 usage（`stopReason` 不是 `error`/`aborted` 且 `ContextTokens()` 非零）。没有锚点时 `tokens = CountMessages(全部消息) + requestOverheadTokens`，即再加上 system 提示词与每个工具声明的粗略估算（这些字段随请求单独发送，不在 `context.json` 里）。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间策展。`cutPoint` 保证 tool call 与 tool result 不被拆开。
 - 流程：归档原 `context.json` → `outputs/memory-archive-<ts>.json` → 无工具策展调用（`curate`，system = `curationSystemPrompt`）→ 解析 `<!-- topic -->`、`<!-- gist -->` 与正文 → 校验结尾标记 → 写 `memory/<slug>.md` → 追加 `memory/INDEX.md` → 用指针 user 消息替换被裁区间。

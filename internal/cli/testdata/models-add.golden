@@ -1,7 +1,7 @@
 note: openai-completions appends /v1/chat/completions; dropped the trailing /v1 -> https://api.openai.com
 wrote $TMP/models.json
 wrote $TMP/auth.json
-settings.json: compaction.reserveTokens 32768 -> 49152
-settings.json: compaction.keepRecentTokens 40000 -> 24576
+settings.json: compaction.reserveTokens 65536 -> 49152
+settings.json: compaction.keepRecentTokens 32768 -> 24576
 wrote $TMP/settings.json
 next: ezpi doctor
