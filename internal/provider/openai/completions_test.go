@@ -214,3 +214,28 @@ func TestCompletionsEmptyToolResult(t *testing.T) {
 		t.Errorf("content = %#v, want %q", tool.Content, provider.EmptyToolResultText)
 	}
 }
+
+// TestCompletionsReasoningEffortDefault covers the compat default: an unset
+// supportsReasoningEffort means the endpoint supports it (pi's detectCompat
+// default), so a reasoning model with a thinking level still sends
+// reasoning_effort. Only an explicit false disables it.
+func TestCompletionsReasoningEffortDefault(t *testing.T) {
+	request := testCompletionsRequest()
+	request.Model.Compat = provider.Compat{MaxTokensField: "max_tokens"}
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	if body.ReasoningEffort != "high" {
+		t.Errorf("reasoning_effort = %#v, want high", body.ReasoningEffort)
+	}
+
+	request.Model.Compat.SupportsReasoningEffort = boolPtr(false)
+	body, err = buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	if body.ReasoningEffort != "" || body.Reasoning != nil {
+		t.Errorf("explicit false still sent reasoning: effort=%#v reasoning=%+v", body.ReasoningEffort, body.Reasoning)
+	}
+}

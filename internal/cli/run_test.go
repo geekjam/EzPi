@@ -100,17 +100,37 @@ data: {"type":"message_stop"}
 
 func writeAgentDir(t *testing.T, baseURL string) string {
 	t.Helper()
+	return writeAgentDirWithOverrides(t, baseURL, "")
+}
+
+// writeAgentDirWithOverrides builds the local-provider agent dir, optionally
+// with a modelOverrides entry for test-model (empty means none).
+func writeAgentDirWithOverrides(t *testing.T, baseURL, overrides string) string {
+	t.Helper()
+	// reasoning: true matches what ezpi setup / ezpi models add write.
+	return writeAgentDirModel(t, baseURL, `{"id": "test-model", "maxTokens": 1024, "reasoning": true}`, overrides)
+}
+
+// writeAgentDirModel builds the local-provider agent dir with a custom model
+// entry, e.g. one that sets "reasoning": true.
+func writeAgentDirModel(t *testing.T, baseURL, modelEntry, overrides string) string {
+	t.Helper()
 	agentDir := t.TempDir()
+	overrideJSON := ""
+	if overrides != "" {
+		overrideJSON = `,
+      "modelOverrides": ` + overrides
+	}
 	models := fmt.Sprintf(`{
   "providers": {
     "local": {
       "api": "anthropic-messages",
       "baseUrl": %q,
       "apiKey": "local-key",
-      "models": [{"id": "test-model", "maxTokens": 1024}]
+      "models": [%s]%s
     }
   }
-}`, baseURL)
+}`, baseURL, modelEntry, overrideJSON)
 	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(models), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +178,34 @@ func TestRunHeadlessWithLocalProvider(t *testing.T) {
 	// The session event path uses pi's directory naming under the agent dir.
 	if !strings.Contains(out.String(), "Hello") {
 		t.Errorf("unexpected output")
+	}
+}
+
+func TestRunHeadlessAppliesModelOverrides(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		raw := new(bytes.Buffer)
+		_, _ = raw.ReadFrom(r.Body)
+		_ = json.Unmarshal(raw.Bytes(), &requestBody)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(testAnthropicSSE))
+	}))
+	defer server.Close()
+
+	// maxTokens is above the thinking budget so the assertion is not masked by
+	// the adapter raising max_tokens for the thinking block.
+	agentDir := writeAgentDirWithOverrides(t, server.URL, `{"test-model": {"maxTokens": 20000}}`)
+	var out, errOut bytes.Buffer
+	if err := Run(context.Background(), []string{"-p", "say hello", "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := requestBody["max_tokens"]; got != float64(20000) {
+		t.Errorf("max_tokens = %#v, want 20000 (modelOverrides not applied)", got)
 	}
 }
 
@@ -214,5 +262,65 @@ func TestRunUnknownModel(t *testing.T) {
 	})
 	if !errors.Is(err, ErrConfig) {
 		t.Fatalf("err = %v, want ErrConfig", err)
+	}
+}
+
+func TestRunHeadlessDefaultsToHighThinking(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := new(bytes.Buffer)
+		_, _ = raw.ReadFrom(r.Body)
+		_ = json.Unmarshal(raw.Bytes(), &requestBody)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(testAnthropicSSE))
+	}))
+	defer server.Close()
+
+	// No defaultThinkingLevel in settings.json: the default must be high, and
+	// a reasoning model must get a thinking block with the high budget.
+	agentDir := writeAgentDirModel(t, server.URL, `{"id": "test-model", "maxTokens": 1024, "reasoning": true}`, "")
+	var out, errOut bytes.Buffer
+	if err := Run(context.Background(), []string{"-p", "say hello", "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	}); err != nil {
+		t.Fatalf("Run: %v\nstderr: %s", err, errOut.String())
+	}
+	thinking, _ := requestBody["thinking"].(map[string]any)
+	if thinking == nil || thinking["type"] != "enabled" {
+		t.Fatalf("thinking = %#v", requestBody["thinking"])
+	}
+	if got := thinking["budget_tokens"]; got != float64(16384) {
+		t.Errorf("budget_tokens = %#v, want 16384 (high)", got)
+	}
+}
+
+func TestRunWarnsWhenModelLacksReasoning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(testAnthropicSSE))
+	}))
+	defer server.Close()
+
+	// A model entry without "reasoning": true silently drops the thinking
+	// level, so ezpi says so on stderr.
+	agentDir := writeAgentDirModel(t, server.URL, `{"id": "test-model", "maxTokens": 1024}`, "")
+	var out, errOut bytes.Buffer
+	if err := Run(context.Background(), []string{"-p", "say hello", "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(errOut.String(), `"reasoning": true`) {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+	// --thinking off is an explicit choice and stays quiet.
+	errOut.Reset()
+	if err := Run(context.Background(), []string{"-p", "--thinking", "off", "say hello", "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr with --thinking off = %q", errOut.String())
 	}
 }

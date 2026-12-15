@@ -115,8 +115,11 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 	if includeUsage {
 		body.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
-	if req.Model.Reasoning && req.Thinking != provider.ThinkingOff &&
-		compat.SupportsReasoningEffort != nil && *compat.SupportsReasoningEffort {
+	// An unset supportsReasoningEffort means "the endpoint supports it", which
+	// is what pi's detectCompat assumes for OpenAI-compatible providers and
+	// what the responses adapter does. Only an explicit false disables it.
+	supportsReasoningEffort := compat.SupportsReasoningEffort == nil || *compat.SupportsReasoningEffort
+	if req.Model.Reasoning && req.Thinking != provider.ThinkingOff && supportsReasoningEffort {
 		switch compat.ThinkingFormat {
 		case "openrouter", "reasoning":
 			body.Reasoning = &completionsReason{Effort: responsesEffort(req.Thinking)}

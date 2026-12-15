@@ -211,6 +211,8 @@ func (h *tuiHost) Models() []picker.ModelEntry {
 	var entries []picker.ModelEntry
 	for _, providerID := range h.models.ProviderList() {
 		for _, model := range providerID.Models {
+			// The picker shows the values the agent would use.
+			model = providerID.EffectiveModel(model)
 			api := providerID.APIFor(model)
 			if !config.IsSupportedAPI(api) {
 				continue

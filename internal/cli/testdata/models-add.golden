@@ -1,0 +1,5 @@
+note: openai-completions appends /v1/chat/completions; dropped the trailing /v1 -> https://api.openai.com
+wrote $TMP/models.json
+wrote $TMP/auth.json
+wrote $TMP/settings.json
+next: ezpi doctor

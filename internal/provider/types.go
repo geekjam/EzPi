@@ -34,10 +34,11 @@ var thinkingLevels = []ThinkingLevel{
 	ThinkingHigh, ThinkingXHigh, ThinkingMax,
 }
 
-// ParseThinkingLevel validates a thinking level name.
+// ParseThinkingLevel validates a thinking level name. An empty name means the
+// default level, high (README.md §4.3).
 func ParseThinkingLevel(name string) (ThinkingLevel, error) {
 	if name == "" {
-		return ThinkingMedium, nil
+		return ThinkingHigh, nil
 	}
 	for _, level := range thinkingLevels {
 		if string(level) == name {

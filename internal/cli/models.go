@@ -12,14 +12,32 @@ import (
 
 func printModelsUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage: ezpi models [--provider P]
+       ezpi models add --provider ID --protocol P [flags]
 
-List the models configured in models.json. The --provider flag limits the
-output to one provider ID.
+List the models configured in models.json. Displayed values already include any
+modelOverrides entry, so they match what the agent sends.
+
+Flags for add:
+      --protocol P       anthropic | openai-chat | openai-responses
+                         (also anthropic-messages | openai-completions)
+      --provider ID      provider key in models.json (default: from the base URL)
+      --base-url URL     API base URL (default: the protocol's public endpoint)
+      --model ID         model id, repeatable (comma-separated allowed)
+      --api-key KEY      store KEY in auth.json (prefer --api-key-stdin)
+      --api-key-stdin    read the API key from stdin instead
+      --replace          replace the provider's models instead of appending
+      --no-default       do not set the provider/model as the default
+      --no-reasoning     do not mark new model entries reasoning: true
+      --dry-run          print the change without writing anything
+  -h, --help             show this help
 `)
 }
 
-// cmdModels implements ezpi models.
+// cmdModels implements ezpi models and its add subcommand.
 func cmdModels(g globalFlags, args []string, s Streams) error {
+	if len(args) > 0 && args[0] == "add" {
+		return cmdModelsAdd(g, args[1:], s)
+	}
 	fs := flag.NewFlagSet("models", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
@@ -64,11 +82,13 @@ func cmdModels(g globalFlags, args []string, s Streams) error {
 	rows := 0
 	for _, p := range providers {
 		for _, m := range p.Models {
+			// Show the values the agent would use, modelOverrides included.
+			effective := p.EffectiveModel(m)
 			reasoning := "no"
-			if m.Reasoning {
+			if effective.Reasoning {
 				reasoning = "yes"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", p.ID, m.ID, m.ContextWindow, m.MaxTokens, reasoning)
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", p.ID, effective.ID, effective.ContextWindow, effective.MaxTokens, reasoning)
 			rows++
 		}
 	}

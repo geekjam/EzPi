@@ -19,14 +19,14 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.DefaultThinkingLevel != "medium" {
-		t.Errorf("thinking = %q, want medium", s.DefaultThinkingLevel)
+	if s.DefaultThinkingLevel != "high" {
+		t.Errorf("thinking = %q, want high", s.DefaultThinkingLevel)
 	}
 	if s.Theme != "system" {
 		t.Errorf("theme = %q, want system", s.Theme)
 	}
-	if s.Compaction.Enabled {
-		t.Error("compaction should default to disabled in ezpi")
+	if !s.Compaction.Enabled {
+		t.Error("compaction should default to enabled (same as pi)")
 	}
 	if s.Compaction.ReserveTokens != 32768 || s.Compaction.KeepRecentTokens != 40000 {
 		t.Errorf("compaction tokens = %+v", s.Compaction)

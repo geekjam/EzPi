@@ -14,6 +14,7 @@ import (
 	"github.com/cnjam/ezpi/internal/config"
 	"github.com/cnjam/ezpi/internal/ext"
 	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/cnjam/ezpi/internal/provider"
 	"github.com/cnjam/ezpi/internal/version"
 )
 
@@ -103,6 +104,21 @@ func cmdDoctor(g globalFlags, args []string, s Streams) error {
 				level = "warn"
 			}
 			rep.line("models.json", issue.Message, level)
+		}
+		for _, provider := range models.ProviderList() {
+			for _, msg := range baseURLIssues(provider, nil) {
+				rep.line("models.json", msg, "warn")
+			}
+			for _, model := range provider.Models {
+				for _, msg := range baseURLIssues(provider, model) {
+					rep.line("models.json", msg, "warn")
+				}
+			}
+		}
+		if settingsErr == nil && settings != nil {
+			if msg := thinkingIssue(models, settings); msg != "" {
+				rep.line("models.json", msg, "warn")
+			}
 		}
 	}
 
@@ -233,6 +249,52 @@ type doctorReport struct {
 
 func newDoctorReport(w io.Writer) *doctorReport {
 	return &doctorReport{w: w}
+}
+
+// thinkingIssue reports the default model when its thinking level would be
+// dropped because the model entry does not declare "reasoning": true. A missing
+// field is legal but is almost always an oversight, and the level silently
+// doing nothing is hard to spot (README.md §4.2).
+func thinkingIssue(models *config.Models, settings *config.Settings) string {
+	providerID, model, err := selectModel(models, settings, "", "")
+	if err != nil || model == nil {
+		return ""
+	}
+	if provider := models.Providers[providerID]; provider != nil {
+		model = provider.EffectiveModel(model)
+	}
+	level, err := selectThinking(settings, providerID, model.ID, "")
+	if err != nil || level == provider.ThinkingOff || model.Reasoning {
+		return ""
+	}
+	return fmt.Sprintf("provider %q model %q does not set \"reasoning\": true, so thinking level %q is not sent (use --thinking off to silence this)",
+		providerID, model.ID, level)
+}
+
+// baseURLIssues reports base URLs that would make the adapter request a
+// doubled "/v1/v1/..." path. model is nil for the provider-level URL; with a
+// model only its own baseUrl is checked.
+func baseURLIssues(provider *config.Provider, model *config.Model) []string {
+	api := provider.APIFor(model)
+	path := protocolPath(api)
+	if path == "" {
+		return nil
+	}
+	baseURL := provider.BaseURL
+	where := fmt.Sprintf("provider %q", provider.ID)
+	if model != nil {
+		// Only an explicit model-level baseUrl adds a second check; an
+		// inherited one is already covered by the provider line.
+		baseURL = model.BaseURL
+		where = fmt.Sprintf("provider %q model %q", provider.ID, model.ID)
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	if !strings.HasSuffix(baseURL, "/v1") {
+		return nil
+	}
+	return []string{fmt.Sprintf(
+		"%s baseUrl ends with /v1 but api %s appends %s (request path /v1%s); pi's models.json often includes /v1",
+		where, api, path, path)}
 }
 
 func (r *doctorReport) line(label, detail, level string) {

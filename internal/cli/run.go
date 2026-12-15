@@ -226,6 +226,9 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	providerConfig := models.Providers[providerID]
+	// modelOverrides is the topmost user layer (README §4.2): resolve it once
+	// here so the agent, compaction and the meter all see the same values.
+	model = providerConfig.EffectiveModel(model)
 	api := providerConfig.APIFor(model)
 	if !config.IsSupportedAPI(api) {
 		return nil, nil, fmt.Errorf("%w: provider %q model %q uses unsupported api %q (supported: %s)",
@@ -238,6 +241,14 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	thinking, err := selectThinking(settings, providerID, model.ID, flags.Thinking)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
+	if thinking != provider.ThinkingOff && !model.Reasoning {
+		// Sending no thinking parameter is legal, but it is usually a missing
+		// "reasoning": true in models.json rather than intent, so report it as a
+		// warning instead of silently dropping the level (README.md §4.2).
+		warnings = append(warnings, fmt.Sprintf(
+			"provider %q model %q does not set \"reasoning\": true in models.json; thinking level %q is not sent",
+			providerID, model.ID, thinking))
 	}
 	shellPath, err := bash.ResolveShell(settings.ShellPath, runtime.GOOS, os.Getenv, exec.LookPath)
 	if err != nil {
@@ -650,6 +661,9 @@ func toEnvPolicy(policy *config.ShellEnvPolicy) bash.EnvPolicy {
 	}
 }
 
+// toProviderModel converts a resolved model for the provider adapter. The
+// caller passes a model already run through Provider.EffectiveModel, so
+// modelOverrides is included in model.Compat and the metadata fields.
 func toProviderModel(model *config.Model, providerConfig *config.Provider) provider.Model {
 	converted := provider.Model{
 		ID:            model.ID,
@@ -673,7 +687,10 @@ func toProviderModel(model *config.Model, providerConfig *config.Provider) provi
 	return converted
 }
 
-func convertCompat(providerCompat, modelCompat *config.Compat) provider.Compat {
+// convertCompat folds compat layers in order, later sources winning per field.
+// Callers pass provider compat, then model compat (which already carries any
+// modelOverrides entry).
+func convertCompat(sources ...*config.Compat) provider.Compat {
 	var out provider.Compat
 	apply := func(source *config.Compat) {
 		if source == nil {
@@ -731,8 +748,9 @@ func convertCompat(providerCompat, modelCompat *config.Compat) provider.Compat {
 			out.SupportsStrictTools = source.SupportsStrictTools
 		}
 	}
-	apply(providerCompat)
-	apply(modelCompat)
+	for _, source := range sources {
+		apply(source)
+	}
 	return out
 }
 

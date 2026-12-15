@@ -89,14 +89,16 @@ Windows 上 `make` 请在 Git Bash 或 WSL 中运行；也可以直接 `go build
 
 ```bash
 ezpi init                       # 1. 创建 ~/.ezpi
-# 2. 编辑 ~/.ezpi/models.json 配置模型（见 §4.2）
-ezpi auth set <provider>        # 3. 写入 API key（0600）
-ezpi models                     # 4. 确认模型
-ezpi -p "echo hi"               # 5. 先跑一个无头冒烟
-cd your/project && ezpi         # 6. 开始交互会话
+ezpi setup                      # 2. 交互向导：协议 / baseUrl / 模型 / API key 一次配好
+ezpi models                     # 3. 确认模型
+ezpi -p "echo hi"               # 4. 先跑一个无头冒烟
+cd your/project && ezpi         # 5. 开始交互会话
 ```
 
-从 pi 搬家可以跳过第 1–3 步：
+`ezpi setup` 会写 `models.json`、`auth.json`（0600）与 `settings.json` 的默认模型；脚本或 CI 用非交互的
+`ezpi models add`（见 §4.2）。也可以手编 `~/.ezpi/models.json`（格式见 §4.2）。
+
+从 pi 搬家可以跳过第 1–2 步：
 
 ```bash
 ezpi init --from-pi                         # 复制 ~/.pi/agent 的配置，不复制会话
@@ -179,14 +181,35 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 
 ### 4.2 模型与密钥
 
-`models.json` 描述供应商与模型，ezpi **只读不写**。最小示例：
+`models.json` 描述供应商与模型。运行时**只读**；只有显式配置命令（`ezpi setup`、`ezpi models add`）会写它。
+两种配置方式：
+
+```bash
+# 交互向导（需要终端）
+ezpi setup
+
+# 非交互（脚本 / CI）
+ezpi models add --protocol anthropic --base-url https://api.anthropic.com \
+                --model claude-sonnet-5 --api-key-stdin
+ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
+                --model gpt-5 --model gpt-5-mini --api-key-stdin
+```
+
+`ezpi models add` 的常用 flag：`--protocol anthropic|openai-chat|openai-responses`（也接受原值
+`anthropic-messages`/`openai-completions`）、`--provider ID`（缺省由 baseUrl 主机名推导）、
+`--base-url URL`、`--model ID`（可重复/逗号分隔）、`--api-key KEY` 或 `--api-key-stdin`（写入 `auth.json`，
+0600）、`--replace`（替换而非追加模型）、`--no-default`、`--no-reasoning`、`--dry-run`。它会同时把第一个模型
+写为 `settings.json` 的默认模型，并给模型条目加上 `"reasoning": true`：新建的条目直接带上，已存在、但没有
+`reasoning` 字段的同名条目也会补上（其他字段保留，显式写的 `"reasoning": false` 不改），并在输出里说明。
+
+手编的最小示例：
 
 ```json
 {
   "$schema": "https://pi.dev/schemas/models.schema.json",
   "providers": {
     "my-proxy": {
-      "baseUrl": "https://api.example.com/v1",
+      "baseUrl": "https://api.example.com",
       "api": "anthropic-messages",
       "apiKey": "$MY_PROXY_KEY",
       "models": [
@@ -199,9 +222,18 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 ```
 
 - **支持的协议**：`anthropic-messages`、`openai-responses`、`openai-completions`；其余 api 启动时报错并列出支持项。
+- **baseUrl 不带 `/v1`**：三个适配器都会自己拼 `/v1/messages`、`/v1/chat/completions`、`/v1/responses`。
+  pi 的 OpenAI 配置常用 `https://api.openai.com/v1`，迁过来会请求 `/v1/v1/...`；`ezpi setup`/`ezpi models add`
+  写入时会自动去掉尾部的 `/v1`（并提示），`ezpi doctor` 会对既有配置报 warn。
+  各协议默认 baseUrl：Anthropic `https://api.anthropic.com`，OpenAI `https://api.openai.com`。
 - **`apiKey` 取值**：字面量、`$ENV` / `${ENV}`、`!command`（执行命令取 stdout）。
 - **密钥优先级**：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量（如 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY`）。
-- **写入密钥**：`ezpi auth set <provider>`；`ezpi auth list` 只显示掩码。
+- **写入密钥**：`ezpi auth set <provider>` 或 `ezpi setup`/`ezpi models add`；`ezpi auth list` 只显示掩码。
+- **思考默认开启**：`ezpi setup` / `ezpi models add` 写入的模型条目带 `"reasoning": true`（`--no-reasoning` 关闭；重跑 `models add` 也会给缺这个字段的已有条目补上），配合缺省的 `defaultThinkingLevel = high`，开箱即用。
+  模型条目没有 `"reasoning": true` 时 ezpi 不会发送任何 thinking 参数，所以启动和 `ezpi doctor` 都会对这种情况给出警告（`--thinking off` 或 `defaultThinkingLevel: "off"` 视为有意选择，不警告）；手工写的条目记得自己加上这个字段，或直接重跑一次 `ezpi models add --provider ID --model ID` 让它补齐。
+  关闭本次思考用 `--thinking off`。
+- **`modelOverrides`**：按 pi 语义在 provider 的 `compat` 与模型字段之上做字段级合并（`cost`/`compat` 按字段覆盖，
+  未知模型 ID 忽略）；`ezpi models` 显示合并后的值，agent、压缩阈值与计费都使用合并后的值。
 - **费用**：`cost` 缺省时用内置价格表；都没有则显示 `—`，不瞎猜。
 - **窗口缺省**：未写 `contextWindow` 时按 262144 估算（同时作用于策展阈值与状态行的占用百分比）；未写 `maxTokens` 时按 16384。
 
@@ -218,10 +250,10 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 | 键 | 行为 |
 |---|---|
 | `defaultProvider` / `defaultModel` | 启动默认模型；`/model` 写回 |
-| `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；`/thinking` 写回 |
+| `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；缺省 `high`（模型 `reasoning: true` 时才真正发送 thinking 参数，缺这个字段会警告）；`/thinking` 写回 |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
-| `compaction` | `enabled`、`reserveTokens`（默认 32768）、`keepRecentTokens`（默认 40000）、`modelOverrides`（与 pi 同义） |
+| `compaction` | `enabled`（缺省 `true`）、`reserveTokens`（默认 32768）、`keepRecentTokens`（默认 40000）、`modelOverrides`（与 pi 同义） |
 | `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs` |
 | `sessionDir` | 会话存储目录 |
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
@@ -232,7 +264,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
 
-> **与 pi 的唯一默认值差异**：没有显式写 `compaction` 时，pi 默认开启自动压缩，ezpi 默认关闭（需要时由 `/compact` 或溢出兜底触发策展）。显式写 `"compaction": {"enabled": true}` 即与 pi 一致。token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
+> **默认值**：ezpi 的默认配置是「打开即用」——思考等级缺省 `high`，自动压缩缺省开启（与 pi 一致），`ezpi setup` / `ezpi models add` 新建的模型条目带 `"reasoning": true`。不需要时用 `--thinking off`、`"compaction": {"enabled": false}` 或 `ezpi models add --no-reasoning` 关闭。自动压缩的 token 默认值按 256k 窗口设定（reserve 12.5%、keepRecent 15%）。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
 
 ### 4.4 ezpi.json（可选扩展）
 
@@ -280,7 +312,7 @@ ezpi init --from DIR           # 或指定目录；--force 覆盖、--dry-run �
 | pi 文件/目录 | ezpi 行为 |
 |---|---|
 | `settings.json` | 读子集并写回（保留未知键） |
-| `models.json` | 只读（JSONC 规则与 pi 逐字节一致） |
+| `models.json` | 只读（JSONC 规则与 pi 逐字节一致）；`ezpi setup` / `ezpi models add` 写回 |
 | `auth.json` | 读 `api_key`（`$ENV` 与 `!命令`）；`oauth` 只读并清晰报错 |
 | `mcp.json` | 读；启用的服务器启动时连接，工具注册给模型；`ezpi mcp add/remove` 写回 |
 | `keybindings.json` | 读已实现 action 的子集，其余忽略 |
@@ -296,6 +328,8 @@ ezpi init --from DIR           # 或指定目录；--force 覆盖、--dry-run �
 
 想让 pi 与 ezpi 共用会话时，用 `--session-dir` / `PI_CODING_AGENT_SESSION_DIR` 指向同一目录。两边默认目录不同（`~/.ezpi/sessions` vs `~/.pi/agent/sessions`）。
 
+迁来的 `models.json` 有两处需要留意：pi 的 OpenAI 端点常写 `https://api.openai.com/v1`（ezpi 会再拼一次 `/v1/...`，用 `ezpi models add` 重写一次或手工去掉尾部 `/v1`；`ezpi doctor` 会报 warn），以及 `modelOverrides` 从"解析后忽略"变为真正生效（`ezpi models` 显示合并后的值）。
+
 ## 5. 使用说明
 
 ### 5.1 命令行
@@ -304,7 +338,9 @@ ezpi init --from DIR           # 或指定目录；--force 覆盖、--dry-run �
 ezpi [flags] [message]                       交互会话
 ezpi init [--from-pi] [--from DIR] [--force] [--dry-run]
                                              创建配置根或从 pi 复制
-ezpi models [--provider P]                   列出 models.json 中的模型
+ezpi setup                                   交互式配置模型（协议/baseUrl/密钥）
+ezpi models [--provider P]                   列出 models.json 中的模型（含 modelOverrides）
+ezpi models add --protocol P ...             非交互地新增/更新 provider
 ezpi auth list|set|remove                    管理 auth.json 中的 API key
 ezpi sessions list|rm|export|import          会话管理（Markdown / HTML 导出）
 ezpi skills [--json]                         列出本会话会加载的技能
@@ -486,7 +522,7 @@ cmd/ezpi
 
 - `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致；**框架是唯一写入者**，模型不再直接编辑它。
 - 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
-- 策展只在回合边界发生。默认关闭；显式 `"compaction": {"enabled": true}` 时启用，上下文顶到窗口或服务端报溢出时也会兜底策展一次。
+- 策展只在回合边界发生。默认开启（与 pi 一致）；显式 `"compaction": {"enabled": false}` 时关闭，此时上下文顶到窗口或服务端报溢出仍会兜底策展一次。
 - 策展调用无工具：把 `messages[:cut]` 发给当前模型，要求它写一页记忆。框架把回复落成 `memory/<主题>.md`，追加 `memory/INDEX.md`，并用一条指针消息替换被裁区间：
 
   ```text

@@ -126,6 +126,9 @@ func cmdInit(g globalFlags, args []string, s Streams) error {
 		return fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	fmt.Fprintf(s.Out, "agent dir: %s\n", agentDir)
+	if !fileExists(filepath.Join(agentDir, "models.json")) {
+		fmt.Fprintln(s.Out, "next: ezpi setup (configure a model) or ezpi models add")
+	}
 	fmt.Fprintln(s.Out, "next: ezpi doctor")
 	return nil
 }

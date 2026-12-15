@@ -35,7 +35,9 @@ const usageText = `ezpi — a minimal coding agent with its own configuration ro
 Usage:
   ezpi [flags] [message]                interactive session (TUI)
   ezpi init [--from-pi]                 create ~/.ezpi (or copy a pi agent directory)
+  ezpi setup                            interactive model setup wizard
   ezpi models [--provider P]            list models from models.json
+  ezpi models add --protocol P ...      add or update a provider in models.json
   ezpi auth list|set|remove             manage API keys in auth.json
   ezpi sessions list|rm|export|import   manage sessions
   ezpi skills [--json]                   list discovered skills
@@ -84,6 +86,8 @@ func Run(ctx context.Context, args []string, streams Streams) error {
 		return cmdRun(ctx, g, commandArgs, streams)
 	case "init":
 		return cmdInit(g, commandArgs, streams)
+	case "setup":
+		return cmdSetup(g, commandArgs, streams)
 	case "models":
 		return cmdModels(g, commandArgs, streams)
 	case "auth":

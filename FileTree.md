@@ -28,6 +28,7 @@ ezpi/
 │   │   ├── init.go               # ezpi init：建目录，或从 pi agent 目录复制配置
 │   │   ├── run.go                # 交互与无头的入口（选择 TUI 或 headless）
 │   │   ├── models.go             # ezpi models
+│   │   ├── setup.go              # ezpi setup / ezpi models add（协议表、baseUrl 规范化、向导）
 │   │   ├── auth.go               # ezpi auth list|set|remove
 │   │   ├── clipboard.go          # 剪贴板编码：NUL 结尾的 UTF-16（CF_UNICODETEXT）
 │   │   ├── clipboard_windows.go  # Win32 原生剪贴板（避开 clip.exe 的代码页乱码）
@@ -47,6 +48,7 @@ ezpi/
 │   │   ├── state.go              # 每会话状态目录：context.json、memory、journal、outputs
 │   │   ├── settings.go           # settings.json 子集 + 未知键保留写回
 │   │   ├── models.go             # models.json（providers/models/modelOverrides/compat 子集）
+│   │   ├── models_write.go       # models.json 写回（ezpi setup / ezpi models add 专用）
 │   │   ├── auth.go               # auth.json（api_key；$ENV 与 !命令 取值；0600）
 │   │   ├── keybindings.go        # keybindings.json
 │   │   ├── mcp.go                # mcp.json

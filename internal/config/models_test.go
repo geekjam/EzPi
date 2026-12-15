@@ -166,3 +166,347 @@ func TestLoadModelsModelAPIRoundTrip(t *testing.T) {
 		t.Fatalf("api = %q", got)
 	}
 }
+
+func TestProviderEffectiveModel(t *testing.T) {
+	temperature := true
+	strict := true
+	override := func(p *Provider) *Model {
+		if len(p.Models) == 0 {
+			return nil
+		}
+		return p.EffectiveModel(p.Models[0])
+	}
+
+	models, err := LoadModels(modelsTestdata(t, "custom-provider.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective := override(models.Providers["anthropic-proxy"])
+	if effective == nil {
+		t.Fatal("model missing")
+	}
+	// Scalars come from the override, everything else from the model.
+	if effective.ContextWindow != 400000 || effective.MaxTokens != 65536 || !effective.Reasoning {
+		t.Errorf("effective = %+v", effective)
+	}
+	if effective.Cost == nil || effective.Cost.Input != 3 || effective.Cost.CacheWrite != 3.75 {
+		t.Errorf("cost = %+v", effective.Cost)
+	}
+	if effective.Compat == nil || !boolValue(effective.Compat.SupportsStrictTools, false) {
+		t.Errorf("compat = %+v", effective.Compat)
+	}
+	// The source model must not change.
+	if models.Providers["anthropic-proxy"].Models[0].ContextWindow != 380000 {
+		t.Error("EffectiveModel modified the parsed model")
+	}
+	// A provider without overrides returns the model itself.
+	local := models.Providers["local"]
+	if got := local.EffectiveModel(local.Models[0]); got.ContextWindow != 131072 || got.Compat != nil {
+		t.Errorf("unexpected effective model %+v", got)
+	}
+
+	provider := &Provider{
+		Models: []*Model{{
+			ID:            "m",
+			Name:          "old",
+			Reasoning:     false,
+			Input:         []string{"text"},
+			ContextWindow: 1000,
+			MaxTokens:     100,
+			Cost:          &Cost{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4},
+			Compat:        &Compat{SupportsStore: boolPtr(true), SupportsTemperature: &temperature},
+		}},
+		ModelOverrides: map[string]*ModelOverride{
+			"m": {
+				Name:          stringPtr("new"),
+				Reasoning:     boolPtr(true),
+				Input:         []string{"text", "image"},
+				ContextWindow: intPtr(2000),
+				MaxTokens:     intPtr(200),
+				Cost:          &Cost{Input: 9},
+				Compat:        &Compat{SupportsStrictTools: &strict},
+			},
+			"unknown": {},
+		},
+	}
+	got := provider.EffectiveModel(provider.Models[0])
+	if got.Name != "new" || !got.Reasoning || got.ContextWindow != 2000 || got.MaxTokens != 200 {
+		t.Errorf("got = %+v", got)
+	}
+	if len(got.Input) != 2 || got.Input[1] != "image" {
+		t.Errorf("input = %v", got.Input)
+	}
+	if got.Cost == nil || got.Cost.Input != 9 || got.Cost.Output != 2 || got.Cost.CacheWrite != 4 {
+		t.Errorf("cost = %+v", got.Cost)
+	}
+	if got.Compat == nil || !boolValue(got.Compat.SupportsStrictTools, false) || !boolValue(got.Compat.SupportsTemperature, false) ||
+		!boolValue(got.Compat.SupportsStore, false) {
+		t.Errorf("compat = %+v", got.Compat)
+	}
+	// nil model and nil provider are safe.
+	if provider.EffectiveModel(nil) != nil {
+		t.Error("nil model should return nil")
+	}
+	var none *Provider
+	if none.EffectiveModel(provider.Models[0]) == nil {
+		t.Error("nil provider should return the model")
+	}
+}
+
+func boolValue(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+func boolPtr(value bool) *bool { return &value }
+
+func intPtr(value int) *int { return &value }
+
+func stringPtr(value string) *string { return &value }
+
+func TestModelsSaveRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	original := `{
+  // keep this comment out of the way
+  "$schema": "https://example.invalid/schema.json",
+  "providers": {
+    "keep": { "api": "anthropic-messages", "baseUrl": "https://keep.invalid", "models": [{"id": "k"}] }
+  },
+  "other": { "untouched": true }
+}
+`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModelsForWrite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := models.UpsertProvider("new", "openai-completions", "https://new.invalid", []string{"m1", "m2"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := readJSONFile(t, path)
+	if raw["$schema"] != "https://example.invalid/schema.json" {
+		t.Error("unknown top-level key was dropped")
+	}
+	if other, _ := raw["other"].(map[string]any); other == nil || other["untouched"] != true {
+		t.Errorf("other = %#v", raw["other"])
+	}
+	providers, _ := raw["providers"].(map[string]any)
+	if len(providers) != 2 || providers["keep"] == nil {
+		t.Fatalf("providers = %#v", providers)
+	}
+	entry, _ := providers["new"].(map[string]any)
+	if entry["api"] != "openai-completions" || entry["baseUrl"] != "https://new.invalid" {
+		t.Errorf("entry = %#v", entry)
+	}
+	items, _ := entry["models"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("models = %#v", entry["models"])
+	}
+	if first, _ := items[0].(map[string]any); first["id"] != "m1" {
+		t.Errorf("model = %#v", items[0])
+	}
+	// A backup of the previous file exists and reloading keeps the same view.
+	if matches, _ := filepath.Glob(path + ".bak-*"); len(matches) == 0 {
+		t.Error("no backup written")
+	}
+	reloaded, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Providers["new"]; got == nil || got.API != "openai-completions" || len(got.Models) != 2 {
+		t.Fatalf("reloaded = %+v", got)
+	}
+}
+
+func TestModelsUpsertProviderMerge(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	original := `{"providers":{"p":{"name":"Pretty","api":"anthropic-messages","baseUrl":"https://p.invalid",
+		"headers":{"x":"y"},"models":[{"id":"a","contextWindow":100},{"id":"b"}],
+		"modelOverrides":{"a":{"maxTokens":7}}}}}`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Appending keeps existing entries and their settings and ignores the
+	// blank api/baseUrl.
+	if _, err := models.UpsertProvider("p", "", "", []string{"b", "c"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw := readJSONFile(t, path)
+	entry, _ := raw["providers"].(map[string]any)["p"].(map[string]any)
+	if entry["name"] != "Pretty" || entry["api"] != "anthropic-messages" || entry["baseUrl"] != "https://p.invalid" {
+		t.Errorf("entry = %#v", entry)
+	}
+	if headers, _ := entry["headers"].(map[string]any); headers["x"] != "y" {
+		t.Errorf("headers = %#v", entry["headers"])
+	}
+	items, _ := entry["models"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("models = %#v", entry["models"])
+	}
+	if first, _ := items[0].(map[string]any); asInt(first["contextWindow"]) != 100 {
+		t.Errorf("existing model entry was rewritten: %#v", items[0])
+	}
+	// Replacing rewrites the list but keeps the other provider keys.
+	if _, err := models.UpsertProvider("p", "openai-completions", "https://p2.invalid", []string{"z"}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw = readJSONFile(t, path)
+	entry, _ = raw["providers"].(map[string]any)["p"].(map[string]any)
+	items, _ = entry["models"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("models = %#v", entry["models"])
+	}
+	if entry["api"] != "openai-completions" || entry["baseUrl"] != "https://p2.invalid" || entry["name"] != "Pretty" {
+		t.Errorf("entry = %#v", entry)
+	}
+	if _, ok := entry["modelOverrides"]; !ok {
+		t.Error("modelOverrides was dropped")
+	}
+	// The typed view matches what a reload would produce.
+	if got := models.Providers["p"]; got.API != "openai-completions" || len(got.Models) != 1 || got.Models[0].ID != "z" {
+		t.Errorf("typed view = %+v", got)
+	}
+}
+
+func TestModelsUpsertProviderNewFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	models, err := LoadModelsForWrite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := models.UpsertProvider("p", "anthropic-messages", "https://p.invalid", []string{"m"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Providers["p"]; got == nil || len(got.Models) != 1 {
+		t.Fatalf("reloaded = %+v", got)
+	}
+	if _, err := models.UpsertProvider("", "anthropic-messages", "", []string{"m"}, false, false); err == nil {
+		t.Error("empty provider id should fail")
+	}
+}
+
+// readJSONFile decodes a written JSON file for assertions.
+func readJSONFile(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]any
+	if err := UnmarshalJSONC(data, &object); err != nil {
+		t.Fatal(err)
+	}
+	if object == nil {
+		t.Fatalf("%s is not an object", path)
+	}
+	return object
+}
+
+func TestModelsUpsertProviderReasoning(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	original := `{"providers":{"p":{"api":"anthropic-messages","models":[{"id":"old","reasoning":false}]}}}`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// New entries get reasoning: true; the existing entry keeps its value.
+	if _, err := models.UpsertProvider("p", "", "", []string{"new", "old"}, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw := readJSONFile(t, path)
+	items, _ := raw["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("models = %#v", items)
+	}
+	added, _ := items[1].(map[string]any)
+	if added["id"] != "new" || added["reasoning"] != true {
+		t.Errorf("added = %#v", added)
+	}
+	kept, _ := items[0].(map[string]any)
+	if kept["id"] != "old" || kept["reasoning"] != false {
+		t.Errorf("existing entry rewritten: %#v", kept)
+	}
+	if typed := models.Providers["p"].Models; typed[0].Reasoning || !typed[1].Reasoning {
+		t.Errorf("typed view = %+v", typed)
+	}
+}
+
+func TestModelsUpsertProviderAddsMissingReasoning(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	original := `{"providers":{"p":{"api":"anthropic-messages","models":[{"id":"old","maxTokens":2048},{"id":"explicit","reasoning":false}]}}}`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := models.UpsertProvider("p", "", "", []string{"old", "explicit"}, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw := readJSONFile(t, path)
+	items, _ := raw["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)
+	old, _ := items[0].(map[string]any)
+	if old["reasoning"] != true {
+		t.Errorf("existing entry without reasoning did not gain it: %#v", old)
+	}
+	if asInt(old["maxTokens"]) != 2048 {
+		t.Errorf("existing entry lost its settings: %#v", old)
+	}
+	explicit, _ := items[1].(map[string]any)
+	if explicit["reasoning"] != false {
+		t.Errorf("explicit reasoning:false was overridden: %#v", explicit)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], `model "old"`) {
+		t.Errorf("notes = %v", notes)
+	}
+
+	// A model that was not requested is left alone, and --no-reasoning adds
+	// nothing.
+	models2, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes, err := models2.UpsertProvider("p", "", "", []string{"explicit"}, false, false); err != nil || len(notes) != 0 {
+		t.Errorf("notes = %v err = %v", notes, err)
+	}
+}

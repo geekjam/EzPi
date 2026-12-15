@@ -7,6 +7,20 @@
 
 ### 新增
 
+- 模型配置命令：`ezpi setup`（交互向导：协议 → baseUrl → provider id → 模型 id → API key → 设为默认 →
+  汇总确认，非终端报用法错误并提示用 `ezpi models add`）与 `ezpi models add`（非交互，`--protocol`/
+  `--provider`/`--base-url`/`--model`/`--api-key`/`--api-key-stdin`/`--replace`/`--no-default`/`--dry-run`）。
+  两者共用 `applyProviderSpec`：写 `models.json`（保留其它 provider 与 provider 内未知键）、把密钥写进
+  `auth.json`（0600，`models.json` 不写 `apiKey`）、把第一个模型写为 `settings.json` 的默认模型；新建的模型
+  条目写入 `"reasoning": true`（`--no-reasoning` 关闭）；已有条目只在缺 `reasoning` 字段时补上（其他字段保留，
+  显式 `false` 不改），并输出 `model "x": added "reasoning": true` 说明。
+- baseUrl 按协议规范化：`--protocol` 取 `anthropic | openai-chat | openai-responses`（兼容原值
+  `anthropic-messages | openai-completions`），写入时去掉尾部 `/v1` 与整段端点后缀并提示原因；
+  `ezpi models add` 缺省用协议默认端点，provider id 缺省由主机名首段推导（`aihub.1zz.one` → `aihub`）。
+- `ezpi doctor` 新增 baseUrl 检查：`baseUrl` 以 `/v1` 结尾（pi 的 OpenAI 配置常见写法）时报 warn，
+  文案含实际请求路径（如 `/v1/v1/chat/completions`）；模型级 `baseUrl` 单独检查，继承值不重复报。
+- `ezpi init` 在还没有 `models.json` 时提示下一步用 `ezpi setup`。
+- `config.LoadModelsForWrite`、`(*Models).Save`、`(*Models).UpsertProvider`（`internal/config/models_write.go`）。
 - 记忆宫殿：上下文跨过阈值时，框架安排一次无工具的策展调用，把被裁区间写成
   `memory/<主题>.md`，追加 `memory/INDEX.md`，并用一条指针 user 消息替换原文。
   页面正文不占上下文窗口，可逐字保留命令输出、diff 与决策理由。
@@ -24,6 +38,8 @@
 
 ### 变更
 
+- 默认配置改为「打开即用」：`defaultThinkingLevel` 缺省 `high`（原 `medium`），`compaction.enabled` 缺省
+  `true`（与 pi 一致，原默认关闭），`provider.ParseThinkingLevel("")` 也返回 `high`。
 - `compaction` 配置项保留，产物从「摘要」改为「记忆页」：`CurateFunc` 取代 `SummaryFunc`，
   `CompactionResult.Summary` 拆成 `PagePath`/`Pointer`，归档文件名改为
   `memory-archive-<ts>.json`；会话条目仍是 `compaction`，`Summary` 放指针文本 + 页面路径，
@@ -50,6 +66,21 @@
 
 ### 修复
 
+- `modelOverrides` 此前只解析不生效（`toProviderModel` 与 `buildAgent` 都不读），从 pi 迁来的覆盖设置全部
+  静默失效。新增 `(*Provider).EffectiveModel`：按 pi 语义在 provider `compat` 与模型字段之上做字段级合并
+  （`cost`/`compat` 逐字段覆盖，未知模型 ID 忽略）；`buildAgent` 在 `selectModel` 之后统一使用它，
+  上下文窗口、压缩阈值、计费与请求参数全部看到合并后的值；`ezpi models` 也显示合并后的值。
+- 思考等级不再可能静默失效。模型条目缺 `"reasoning": true` 时三个适配器都不发送 thinking 参数，此前
+  `ezpi doctor` 与启动输出仍显示 `thinking=high`，用户无从察觉（实测 `--thinking high` 的请求体里既没有
+  Anthropic 的 `thinking.budget_tokens` 也没有 OpenAI 的 `reasoning_effort`）。现在：`ezpi doctor` 对默认模型的
+  这种配置报 warn，`buildAgent` 在启动 warnings 里提示（`--thinking off` / `defaultThinkingLevel: "off"`
+  视为有意选择，不提示）；`ezpi models add` 会补齐已有条目缺失的 `reasoning` 字段。
+- `openai-completions` 适配器遗漏默认的 `reasoning_effort`：`compat.supportsReasoningEffort` 未设置（手编
+  `models.json` 的常态）时此前直接不发该字段，只有显式 `true` 才发；现在与 `openai-responses` 适配器和 pi 的
+  `detectCompat` 一致——未设置即视为支持，只有显式 `false` 关闭。
+- `docs`：`Standards.md` §3.3 的「永不写 models.json」改为「只有显式配置命令可写」并补 baseUrl 拼接约定与
+  `modelOverrides` 生效顺序；`README.md` §3.1/§4.2/§4.5/§5.1 同步（示例去掉 `/v1`、补 `ezpi setup` 与
+  `ezpi models add`）；`FileTree.md` 新增两个文件。
 - 策展的失败与截断不再静默。①失败的策展调用计入 meter / `max_cost_usd` / journal：此前 `curate` 的失败分支返回空 `pi.Usage{}`、`Compactor.Compact` 在 curate 失败时丢弃 usage，整次调用凭空消失；现在 `context.CurationError` 携带 usage 与 `stopReason`，调用之后的拒绝（`resolveTopic`、`ErrNotShrinking`、`Validate`、`writeMemory`）也用它包一层，`agent.compact`/`NavigateTree` 记账后再报错，`memory_curate_failed` 事件与 `--json` 带 `usage`。②页面截断可判：`curationSystemPrompt` 要求正文最后一行是 `<!-- end -->`，`parseCuration` 剥离并校验，`StopReason == length` 同样判截断，截断不落页、不动上下文（实测有两次 16,000 token 的回复停在代码块中间却被写成页面）。③连续 2 次失败后暂停自动策展，上下文增长 `max(窗口/20, 4096)` token 或 `/compact` 时恢复（此前每个请求边界都必然重试，无上限）。④compaction journal 补记 `stop_reason`（此前从不填，事后无法区分正常结束与被截断）。
 - 工具输出与正文里的小概率字节不再把 TUI 弄乱。新增叶子包 `internal/text`（`Sanitize`/`SanitizeLine`/`SanitizeStyled`、`Width`/`Truncate`/`Cut`/`Wrap`/`PadRight`），在**入口**消毒（工具结果、markdown/thinking/user 正文、note、启动头、resume 回放、扩展 display 块）并在 `App.View()` **出口**逐行兜底（`clampViewLines`：保留 SGR 的消毒 → 按宽度硬切 → 补 `\x1b[0m`）。逐条对应实测问题：① bash `OutputBuffer` 按字节切 head/tail 会把 UTF-8 rune 切裂（`中` → 半字），现在两端都对齐到 rune 边界；② 工具输出里的 `\r` 被渲染器当「光标回列 0」，整行连同 `│` 导轨被覆盖，现在 CR/CRLF 折成换行；③ 行内未终止的 OSC/DCS 让 `IndependentLine` 判 false、bubbletea 退回整帧绘制，且序列会把后面几行一起吞掉，现在完整与未终止的 CSI/OSC/DCS/APC/SOS/PM 一律剥离（未终止序列只吞到行尾）；④ UTF-8 编码的 C1（U+009B 等）原样透传可被终端当 CSI 解释，现在 C0（保留 LF）/C1/DEL/U+FFF9–FFFB 一并删除，坏 UTF-8 换 U+FFFD；⑤ 宽度口径统一为 `ansi.WcWidth`（渲染器默认），ZWJ 家庭 emoji 从 2 列变 8 列——旧实现的 grapheme 宽度会让 pad 出来的行在渲染器下超出目标宽度。`UserMessage` 与 picker 选中行改为手动 pad，`editor.go` 的光标列与软折行同口径，选区坐标改按 `WcWidth` 对齐。顺带修掉暴露出来的越界：bash 展开头的续行没按缩进后的宽度折行、扩展 display 块折叠提示未折行、spinner 在窄终端下硬性 30 列下限、glamour 按自身宽度表 pad 出来的行可能超出预算（`Markdown` 现在按终端宽度逐行硬切）。新增 `testdata/tui/hostile/` 语料与 `render/hostile_test.go`、`tui/hostile_test.go`（语料 × 宽度 × 入口：行宽 ≤ 终端宽、UTF-8 合法、`ansi.Strip` 后无 C0/C1、带样式的行以 reset 收尾）。
 - 空工具结果不再让请求变成非法：`bash true`、静默 `mkdir` 这类命令产出空文本，旧实现把它原样发给 provider——Anthropic 的 `tool_result.content` 与 Responses 的 `function_call_output.output` 都带 `omitempty`，字段被整块丢掉，Responses API 直接返回 400；`invalid_request` 不在重试范围，本轮 run 因此终止。现在 `provider.ToolResultText` 在三个适配器统一把空白结果换成 `(no tool output)`（与 pi 逐字一致），`Content`/`Output` 改为 `*string`，使工具结果总是带上字段、其他块类型不受影响。策展提示词同时跳过空的 tool result 行，不再留一行空的 `[Tool result]:`。

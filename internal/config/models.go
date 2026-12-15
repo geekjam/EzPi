@@ -38,7 +38,9 @@ const (
 	defaultMaxTokens     = 16384
 )
 
-// Models is the parsed models.json. Only read: ezpi never writes this file.
+// Models is the parsed models.json. ezpi only writes this file from the
+// explicit configuration commands (ezpi setup, ezpi models add); the agent and
+// every other command treat it as read-only (Standards.md §3.3).
 type Models struct {
 	path      string
 	raw       map[string]any
@@ -249,6 +251,123 @@ func (p *Provider) APIFor(model *Model) string {
 		return model.API
 	}
 	return p.API
+}
+
+// EffectiveModel returns a copy of model with the provider's modelOverrides
+// entry applied, or the model itself when there is no override. It mirrors pi,
+// where modelOverrides is the topmost user layer: scalar fields replace, cost
+// and compat merge field by field, and unknown override IDs are ignored.
+// The argument is never modified.
+func (p *Provider) EffectiveModel(model *Model) *Model {
+	if model == nil || p == nil || len(p.ModelOverrides) == 0 {
+		return model
+	}
+	override, ok := p.ModelOverrides[model.ID]
+	if !ok || override == nil {
+		return model
+	}
+	effective := *model
+	if override.Name != nil {
+		effective.Name = *override.Name
+	}
+	if override.Reasoning != nil {
+		effective.Reasoning = *override.Reasoning
+	}
+	if len(override.Input) > 0 {
+		effective.Input = append([]string(nil), override.Input...)
+	}
+	if override.ContextWindow != nil {
+		effective.ContextWindow = *override.ContextWindow
+	}
+	if override.MaxTokens != nil {
+		effective.MaxTokens = *override.MaxTokens
+	}
+	if override.Cost != nil {
+		effective.Cost = mergeCost(effective.Cost, override.Cost)
+	}
+	if override.Compat != nil {
+		effective.Compat = mergeCompat(effective.Compat, override.Compat)
+	}
+	return &effective
+}
+
+// mergeCost overlays the non-zero fields of override onto base. A zero field
+// means "not set" in a partial override, which is how pi's PartialModelCost
+// behaves; a provider that really charges nothing keeps its own entry.
+func mergeCost(base, override *Cost) *Cost {
+	if override == nil {
+		return base
+	}
+	merged := Cost{}
+	if base != nil {
+		merged = *base
+	}
+	if override.Input != 0 {
+		merged.Input = override.Input
+	}
+	if override.Output != 0 {
+		merged.Output = override.Output
+	}
+	if override.CacheRead != 0 {
+		merged.CacheRead = override.CacheRead
+	}
+	if override.CacheWrite != 0 {
+		merged.CacheWrite = override.CacheWrite
+	}
+	if len(override.Tiers) > 0 {
+		merged.Tiers = append([]CostTier(nil), override.Tiers...)
+	}
+	return &merged
+}
+
+// mergeCompat overlays every field override sets onto base, leaving the rest.
+func mergeCompat(base, override *Compat) *Compat {
+	if override == nil {
+		return base
+	}
+	merged := Compat{}
+	if base != nil {
+		merged = *base
+	}
+	for _, field := range []struct{ dst, src **bool }{
+		{&merged.SupportsStore, &override.SupportsStore},
+		{&merged.SupportsDeveloperRole, &override.SupportsDeveloperRole},
+		{&merged.SupportsReasoningEffort, &override.SupportsReasoningEffort},
+		{&merged.SupportsUsageInStreaming, &override.SupportsUsageInStreaming},
+		{&merged.SupportsFinishReason, &override.SupportsFinishReason},
+		{&merged.RequiresToolResultName, &override.RequiresToolResultName},
+		{&merged.RequiresAssistantAfterToolResult, &override.RequiresAssistantAfterToolResult},
+		{&merged.RequiresNonNullAssistantContent, &override.RequiresNonNullAssistantContent},
+		{&merged.RequiresToolsWithToolHistory, &override.RequiresToolsWithToolHistory},
+		{&merged.RequiresThinkingAsText, &override.RequiresThinkingAsText},
+		{&merged.RequiresReasoningContentOnAssistantMessages, &override.RequiresReasoningContentOnAssistantMessages},
+		{&merged.SupportsTemperature, &override.SupportsTemperature},
+		{&merged.ForceAdaptiveThinking, &override.ForceAdaptiveThinking},
+		{&merged.AllowEmptySignature, &override.AllowEmptySignature},
+		{&merged.SupportsCacheControlOnTools, &override.SupportsCacheControlOnTools},
+		{&merged.SupportsEagerToolInputStreaming, &override.SupportsEagerToolInputStreaming},
+		{&merged.SupportsLongCacheRetention, &override.SupportsLongCacheRetention},
+		{&merged.SupportsMaxOutputTokens, &override.SupportsMaxOutputTokens},
+		{&merged.SupportsStrictMode, &override.SupportsStrictMode},
+		{&merged.SupportsStrictTools, &override.SupportsStrictTools},
+		{&merged.SendSessionAffinityHeaders, &override.SendSessionAffinityHeaders},
+	} {
+		if *field.src != nil {
+			*field.dst = *field.src
+		}
+	}
+	for _, field := range []struct{ dst, src **string }{
+		{&merged.MaxTokensField, &override.MaxTokensField},
+		{&merged.ThinkingFormat, &override.ThinkingFormat},
+		{&merged.CacheControlFormat, &override.CacheControlFormat},
+		{&merged.PromptCacheKeyMode, &override.PromptCacheKeyMode},
+		{&merged.SessionAffinityFormat, &override.SessionAffinityFormat},
+	} {
+		if *field.src != nil {
+			*field.dst = *field.src
+		}
+	}
+	return &merged
 }
 
 func parseProvider(id string, value any) (*Provider, []Issue) {

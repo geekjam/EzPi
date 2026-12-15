@@ -44,8 +44,8 @@ type Settings struct {
 	Extensions             []string
 }
 
-// Compaction mirrors the pi compaction settings. Enabled defaults to false in
-// ezpi when settings.json does not say otherwise (README.md §4.3). The token
+// Compaction mirrors the pi compaction settings. Enabled defaults to true when
+// settings.json does not say otherwise, matching pi (README.md §4.3). The token
 // defaults assume a 256k window: 12.5% reserved, 15% kept verbatim.
 type Compaction struct {
 	Enabled          bool
@@ -71,7 +71,7 @@ type Retry struct {
 // Defaults used when settings.json omits a key. The compaction values are
 // sized for the 256k fallback window (README.md §4.2).
 const (
-	defaultThinkingLevel     = "medium"
+	defaultThinkingLevel     = "high"
 	defaultTheme             = "system"
 	defaultTreeFilterMode    = "default"
 	defaultReserveTokens     = 32768
@@ -162,7 +162,7 @@ func (s *Settings) decode() {
 	}
 
 	s.Compaction = Compaction{
-		Enabled:          false,
+		Enabled:          true,
 		ReserveTokens:    defaultReserveTokens,
 		KeepRecentTokens: defaultKeepRecentTokens,
 	}

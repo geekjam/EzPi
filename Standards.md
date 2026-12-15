@@ -98,14 +98,20 @@ Go 侧实现一个字符级扫描器，并覆盖这些用例：
 
 ### 3.3 写回规则
 
-只写 `settings.json`、`auth.json`、`mcp.json`、`trust.json`；**永不写** `models.json`。
+写 `settings.json`、`auth.json`、`mcp.json`、`trust.json`，以及**仅由显式配置命令**（`ezpi setup`、`ezpi models add`）写入的 `models.json`。除此之外没有任何代码路径修改 `models.json`（运行时会话、TUI、扩展都只读）。
 
 1. 读入（JSONC）→ `map[string]any`。
-2. 只改目标键；**未知键原样保留**（含 `packages`、`lastChangelogVersion` 这类 ezpi 不认识的键）。
+2. 只改目标键；**未知键原样保留**（含 `packages`、`lastChangelogVersion` 这类 ezpi 不认识的键；`models.json` 里其它 provider 与 provider 内的 `headers`/`compat`/`modelOverrides` 同样保留）。
 3. 写回前备份：`settings.json.bak-YYYYMMDD-HHMMSS`（与 pi 的备份命名一致）。
 4. 原子写：同目录临时文件 + `os.Rename`；`auth.json` 与临时文件权限 `0600`，其余 `0644`。
 5. 输出格式：2 空格缩进 + 末尾换行；注释会丢失（pi 自己写回时也一样，文档已说明）。
 6. 写入失败必须报告具体文件与原因，不静默忽略。
+
+配置写入的语义补充：
+
+- **baseUrl 拼接**：三家适配器都自己拼 `/v1/...`（`anthropic` → `/v1/messages`，`openai-completions` → `/v1/chat/completions`，`openai-responses` → `/v1/responses`），所以 `models.json` 的 `baseUrl` **不带** `/v1`。pi 的 OpenAI 配置常用 `https://api.openai.com/v1`，迁移后会变成 `/v1/v1/...`：`ezpi setup`/`ezpi models add` 写入时自动规范化，`ezpi doctor` 对既有配置报警。
+- **`modelOverrides` 生效顺序**：provider 的 `compat` → 模型自身字段 → `modelOverrides[id]`（最顶层，字段级合并，`cost`/`compat` 按字段覆盖，未知 ID 忽略）。与 pi 的 `provider-composer.js` 一致；`ezpi models` 显示合并后的值。
+- **默认值**：`settings.json` 缺省时思考等级 `high`、自动压缩开启；`ezpi setup` / `ezpi models add` 给模型条目写 `reasoning: true`（`--no-reasoning` 关闭），已有条目只在缺 `reasoning` 字段时补上（显式 `false` 不改）；模型条目缺该字段而思考等级不是 `off` 时，启动与 `ezpi doctor` 都要给出警告。
 
 ### 3.4 密钥解析
 
@@ -250,7 +256,7 @@ type Stream interface {
 |---|---|---|
 | `anthropic-messages` | v1 | SSE；thinking；cache_control；`compat.supportsTemperature` 等兼容开关按需读取 |
 | `openai-responses` | v1 | SSE；reasoning；`store`/`stream` 约束；`max_output_tokens` 可关 |
-| `openai-completions` | v1 | SSE；`reasoning_effort` 与 `compat.thinkingFormat` 的常用取值；`stream_options.include_usage` |
+| `openai-completions` | v1 | SSE；`reasoning_effort` 与 `compat.thinkingFormat` 的常用取值（`compat.supportsReasoningEffort` 未设置视为支持，显式 `false` 才关）；`stream_options.include_usage` |
 | `google-generative-ai`、`bedrock-converse-stream`、`mistral-conversations`、`typesafe-system-one` | 不支持 | 配置里出现时给出明确错误，不静默跳过 |
 
 `models.json` 的 `compat` 只需实现与所支持协议相关的字段；未实现的字段读取后忽略，并在 `ezpi doctor` 中列一条提示。
@@ -328,7 +334,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 
 ### 7.3 策展（记忆页外置）
 
-- 默认关闭（`settings.json` 未写 `compaction` 时）；配置项与阈值语义沿用 pi 的 `compaction`，但产物是记忆页而不是摘要。
+- 默认开启（`settings.json` 未写 `compaction` 时，与 pi 一致；显式 `compaction.enabled: false` 才关，届时每轮只兜底策展一次）。配置项与阈值语义沿用 pi 的 `compaction`，但产物是记忆页而不是摘要。
 - 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算，阈值 229376（87.5%）。
 - 阈值判据优先用 provider 真实回报的 usage 作锚点：`tokens = 锚点 + CountMessages(锚点之后的消息)`。锚点取 `context.json` 里最后一条有效 assistant 的 usage（`stopReason` 不是 `error`/`aborted` 且 `ContextTokens()` 非零）。没有锚点时 `tokens = CountMessages(全部消息) + requestOverheadTokens`，即再加上 system 提示词与每个工具声明的粗略估算（这些字段随请求单独发送，不在 `context.json` 里）。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间策展。`cutPoint` 保证 tool call 与 tool result 不被拆开。
