@@ -46,6 +46,66 @@ func (c CompactionConfig) Needed(tokens int) bool {
 	return tokens > c.Threshold()
 }
 
+// minRetryGrowthTokens is the floor of RetryGrowthTokens: a small window must
+// not retry curation on every single message.
+const minRetryGrowthTokens = 4096
+
+// RetryGrowthTokens returns how much the context must grow before automatic
+// curation is retried after repeated failures: a twentieth of the window, and
+// never less than minRetryGrowthTokens. Without a window it returns the floor
+// (task 025).
+func (c CompactionConfig) RetryGrowthTokens() int {
+	if c.ContextWindow <= 0 {
+		return minRetryGrowthTokens
+	}
+	growth := c.ContextWindow / 20
+	if growth < minRetryGrowthTokens {
+		return minRetryGrowthTokens
+	}
+	return growth
+}
+
+// CurationError reports a failed curation that still spent tokens. A curation
+// call that returned nothing usable, or whose page was rejected after the call
+// (resolveTopic, ErrNotShrinking, Validate, writeMemory), has already been
+// billed, so the caller records Usage and StopReason before surfacing the
+// error (task 025). Failures before the call (archiving) are not wrapped: the
+// caller can tell that no model call was made.
+type CurationError struct {
+	Usage      pi.Usage
+	StopReason pi.StopReason
+	Err        error
+}
+
+// Error returns the wrapped error text.
+func (e *CurationError) Error() string {
+	if e == nil || e.Err == nil {
+		return "memory curation failed"
+	}
+	return e.Err.Error()
+}
+
+// Unwrap exposes the wrapped error to errors.Is and errors.As.
+func (e *CurationError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// withCurationUsage wraps a post-call failure with the usage the call spent. A
+// CurationError is passed through unchanged so the original usage survives.
+func withCurationUsage(usage pi.Usage, err error) error {
+	if err == nil {
+		return nil
+	}
+	var curationErr *CurationError
+	if errors.As(err, &curationErr) {
+		return err
+	}
+	return &CurationError{Usage: usage, Err: err}
+}
+
 // CurateFunc writes a memory page for the given messages. It must not use
 // tools (Standards.md §7.3).
 type CurateFunc func(ctx context.Context, messages []pi.Message) (Curation, pi.Usage, error)
@@ -98,11 +158,12 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	}
 	curation, usage, err := c.Curate(ctx, messages[:cut])
 	if err != nil {
+		// The curation error already carries its own usage.
 		return nil, err
 	}
 	name, err := resolveTopic(c.MemoryDir, curation.Topic)
 	if err != nil {
-		return nil, fmt.Errorf("curate: %w", err)
+		return nil, withCurationUsage(usage, fmt.Errorf("curate: %w", err))
 	}
 	pointer := buildPointer(curation.Topic, count(messages[:cut]), name, curation.Gist)
 	head := pi.NewUserMessage(pointer)
@@ -125,16 +186,16 @@ func (c *Compactor) Compact(ctx context.Context, messages []pi.Message) (*Compac
 	newMessages = pi.SanitizeForRequest(newMessages)
 	after := count(newMessages)
 	if after >= before {
-		return nil, fmt.Errorf("%w: %d -> %d tokens", ErrNotShrinking, before, after)
+		return nil, withCurationUsage(usage, fmt.Errorf("%w: %d -> %d tokens", ErrNotShrinking, before, after))
 	}
 	if err := (&Context{Version: Version, Messages: cloneMessages(newMessages)}).Validate(); err != nil {
-		return nil, fmt.Errorf("curate: replacement context is invalid: %w", err)
+		return nil, withCurationUsage(usage, fmt.Errorf("curate: replacement context is invalid: %w", err))
 	}
 	// Only persist the page once the replacement is known to be valid and to
 	// shrink the context, so a rejected curation leaves no orphan file behind.
 	pagePath, err := c.writeMemory(name, curation, now, archivePath, len(messages[:cut]))
 	if err != nil {
-		return nil, err
+		return nil, withCurationUsage(usage, err)
 	}
 	return &CompactionResult{
 		Messages:     newMessages,
@@ -176,16 +237,17 @@ func (c *Compactor) Offload(ctx context.Context, messages []pi.Message) (*Compac
 	}
 	curation, usage, err := c.Curate(ctx, messages)
 	if err != nil {
+		// The curation error already carries its own usage.
 		return nil, err
 	}
 	name, err := resolveTopic(c.MemoryDir, curation.Topic)
 	if err != nil {
-		return nil, fmt.Errorf("curate: %w", err)
+		return nil, withCurationUsage(usage, fmt.Errorf("curate: %w", err))
 	}
 	pointer := buildPointer(curation.Topic, before, name, curation.Gist)
 	pagePath, err := c.writeMemory(name, curation, now, archivePath, len(messages))
 	if err != nil {
-		return nil, err
+		return nil, withCurationUsage(usage, err)
 	}
 	return &CompactionResult{
 		Curation:     curation,

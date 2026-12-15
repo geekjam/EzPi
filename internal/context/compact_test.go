@@ -427,3 +427,81 @@ func TestCompactInvalidReplacementWritesNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestRetryGrowthTokens pins the pause distance: a twentieth of the window,
+// never below 4096, and 4096 when there is no window (task 025).
+func TestRetryGrowthTokens(t *testing.T) {
+	cases := []struct{ window, want int }{
+		{380_000, 19_000},
+		{1_000, 4_096},
+		{0, 4_096},
+		{81_920, 4_096}, // exactly a twentieth, equal to the floor
+	}
+	for _, c := range cases {
+		if got := (CompactionConfig{ContextWindow: c.window}).RetryGrowthTokens(); got != c.want {
+			t.Errorf("RetryGrowthTokens(%d) = %d, want %d", c.window, got, c.want)
+		}
+	}
+}
+
+// TestCompactCurateErrorPassesThrough pins that a curate failure reaches the
+// caller unchanged, with its usage intact: the caller bills what was spent.
+func TestCompactCurateErrorPassesThrough(t *testing.T) {
+	spent := pi.Usage{Input: 900, Output: 120, TotalTokens: 1020}
+	sentinel := errors.New("provider down")
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 400},
+		CountTokens: testCount,
+		ArchiveDir:  t.TempDir(),
+		MemoryDir:   t.TempDir(),
+		Curate: func(context.Context, []pi.Message) (Curation, pi.Usage, error) {
+			return Curation{}, spent, &CurationError{Usage: spent, Err: sentinel}
+		},
+	}
+	_, err := compactor.Compact(context.Background(), compactMessages())
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want the sentinel", err)
+	}
+	var curationErr *CurationError
+	if !errors.As(err, &curationErr) {
+		t.Fatalf("err = %v, want a CurationError", err)
+	}
+	if curationErr.Usage.ContextTokens() != spent.ContextTokens() {
+		t.Errorf("usage = %+v, want %+v", curationErr.Usage, spent)
+	}
+}
+
+// TestCompactWrapsPostCallFailureWithUsage pins that a rejection after the
+// curation call (ErrNotShrinking) still carries the usage: the call was made
+// and billed even though the page was discarded (task 025).
+func TestCompactWrapsPostCallFailureWithUsage(t *testing.T) {
+	spent := pi.Usage{Input: 500, Output: 40, TotalTokens: 540}
+	short := []pi.Message{
+		pi.NewUserMessage("ok"),
+		pi.NewAssistantMessage(pi.NewTextBlock("ok")),
+		pi.NewUserMessage("recent"),
+	}
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 6},
+		CountTokens: testCount,
+		ArchiveDir:  t.TempDir(),
+		MemoryDir:   t.TempDir(),
+		Curate: func(context.Context, []pi.Message) (Curation, pi.Usage, error) {
+			return Curation{Topic: "tiny", Gist: strings.Repeat("z", GistLimit), Body: "x"}, spent, nil
+		},
+	}
+	_, err := compactor.Compact(context.Background(), short)
+	if !errors.Is(err, ErrNotShrinking) {
+		t.Fatalf("err = %v, want ErrNotShrinking", err)
+	}
+	var curationErr *CurationError
+	if !errors.As(err, &curationErr) {
+		t.Fatalf("err = %v, want a CurationError wrapper", err)
+	}
+	if curationErr.Usage.ContextTokens() != spent.ContextTokens() {
+		t.Errorf("usage = %+v, want %+v", curationErr.Usage, spent)
+	}
+	if curationErr.StopReason != "" {
+		t.Errorf("stop reason = %q, want empty for a post-call failure", curationErr.StopReason)
+	}
+}

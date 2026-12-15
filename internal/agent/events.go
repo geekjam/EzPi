@@ -66,7 +66,8 @@ type RetryEvent struct {
 
 // CompactionEvent reports memory curation progress. Start events fill Reason
 // and EstimatedTokens; success fills TokensBefore/TokensAfter/Summary/Page/
-// Archive/Usage; failure fills Reason and Error.
+// Archive/Usage; failure fills Reason, Error, the Usage the failed call spent,
+// and Paused when the failure paused automatic curation (task 025).
 type CompactionEvent struct {
 	Reason          string
 	EstimatedTokens int
@@ -77,8 +78,12 @@ type CompactionEvent struct {
 	// Page is the memory page that received the offloaded messages.
 	Page    string
 	Archive string
-	Usage   *pi.Usage
-	Error   string
+	// Usage is the tokens a curation call spent, also when the call failed
+	// (a failure after the call still costs money).
+	Usage *pi.Usage
+	Error string
+	// Paused reports that automatic curation stopped after repeated failures.
+	Paused bool
 }
 
 // ResultEvent is the final event of a run.

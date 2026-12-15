@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cnjam/ezpi/internal/agent"
+	"github.com/cnjam/ezpi/internal/pi"
 	"github.com/cnjam/ezpi/internal/provider"
 	"github.com/cnjam/ezpi/internal/provider/fake"
 	"github.com/cnjam/ezpi/internal/tool"
@@ -226,6 +227,24 @@ func TestEventPayloadMemoryCuration(t *testing.T) {
 	}})
 	if failed["type"] != "memory_curate_failed" || failed["error"] != "provider down" {
 		t.Errorf("memory_curate_failed = %#v", failed)
+	}
+	if _, ok := failed["usage"]; ok {
+		t.Errorf("a failure without usage must not grow a usage key: %#v", failed)
+	}
+	if _, ok := failed["paused"]; ok {
+		t.Errorf("paused must be omitted when false: %#v", failed)
+	}
+	// A failed curation that spent tokens reports them, and the failure that
+	// paused automatic curation is marked (task 025).
+	spent := pi.Usage{Input: 900, Output: 40, TotalTokens: 940}
+	paused := eventPayload(agent.Event{Type: agent.EventMemoryCurateFail, Compaction: &agent.CompactionEvent{
+		Reason: "threshold", Error: "memory curation was truncated", Usage: &spent, Paused: true,
+	}})
+	if usage, ok := paused["usage"].(*pi.Usage); !ok || usage.Output != 40 {
+		t.Errorf("paused usage = %#v", paused["usage"])
+	}
+	if paused["paused"] != true {
+		t.Errorf("paused = %#v", paused["paused"])
 	}
 	// context_edit is gone: the model no longer rewrites context.json.
 	if payload := eventPayload(agent.Event{Type: agent.EventType("context_edit")}); payload != nil {

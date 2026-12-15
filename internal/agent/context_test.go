@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,7 +124,7 @@ func TestRunCuratesToMemoryAtThreshold(t *testing.T) {
 			pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))),
 		)
 	}
-	curationReply := "<!-- topic: Session Start -->\n<!-- gist: the older work said a lot -->\n## Body\n\nverbatim detail"
+	curationReply := "<!-- topic: Session Start -->\n<!-- gist: the older work said a lot -->\n## Body\n\nverbatim detail\n<!-- end -->"
 	p := fake.New(
 		fake.Step{
 			Text:  curationReply,
@@ -339,9 +341,10 @@ func TestRunRecoversFromOverflow(t *testing.T) {
 		pi.NewUserMessage(strings.Repeat("a", 400)),
 		pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))),
 	}
+	reply := "<!-- topic: Overflow Page -->\n<!-- gist: recovered from overflow -->\n## Body\\detail\n<!-- end -->"
 	p := fake.New(
 		fake.Step{Err: &provider.Error{Kind: provider.ErrorContextOverflow, Message: "too long"}},
-		fake.Step{Text: "summary"},
+		fake.Step{Text: reply},
 		fake.Step{Text: "done"},
 	)
 	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
@@ -494,7 +497,7 @@ func usageTokens(message pi.Message) int {
 // curation must start anyway (task 023).
 func TestMaybeCompactUsesUsageAnchor(t *testing.T) {
 	dir := t.TempDir()
-	curationReply := "<!-- topic: Anchored Curate -->\n<!-- gist: anchored by provider usage -->\n## Body\n\ndetail"
+	curationReply := "<!-- topic: Anchored Curate -->\n<!-- gist: anchored by provider usage -->\n## Body\n\ndetail\n<!-- end -->"
 	history := []pi.Message{
 		pi.NewUserMessage(strings.Repeat("a", 400)), // 4 + 100
 		{
@@ -543,7 +546,7 @@ func TestMaybeCompactCountsRequestOverhead(t *testing.T) {
 	if tokens := meter.CountMessages(history) + requestOverheadTokens(system, nil); tokens <= config.Threshold() {
 		t.Fatalf("setup: estimate %d with overhead does not cross %d", tokens, config.Threshold())
 	}
-	curationReply := "<!-- topic: Overhead Curate -->\n<!-- gist: overhead counts -->\n## Body\n\ndetail"
+	curationReply := "<!-- topic: Overhead Curate -->\n<!-- gist: overhead counts -->\n## Body\n\ndetail\n<!-- end -->"
 
 	t.Run("counts system and tools", func(t *testing.T) {
 		dir := t.TempDir()
@@ -582,7 +585,7 @@ func TestMaybeCompactCountsRequestOverhead(t *testing.T) {
 // replacement (Standards.md §7.3).
 func TestCompactionClearsKeptTailUsage(t *testing.T) {
 	dir := t.TempDir()
-	curationReply := "<!-- topic: Tail Usage -->\n<!-- gist: kept tail usage cleared -->\n## Body\n\ndetail"
+	curationReply := "<!-- topic: Tail Usage -->\n<!-- gist: kept tail usage cleared -->\n## Body\n\ndetail\n<!-- end -->"
 	history := []pi.Message{
 		pi.NewUserMessage(strings.Repeat("a", 400)),                       // 4 + 100
 		pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))), // 4 + 100
@@ -708,5 +711,359 @@ func TestBuildCurationPromptSkipsEmptyToolResult(t *testing.T) {
 	}
 	if got := strings.Count(prompt, "[Tool result]:"); got != 1 {
 		t.Errorf("tool result lines = %d, want 1:\n%s", got, prompt)
+	}
+}
+
+// curationPage builds a complete curation reply: the end marker is what proves
+// the reply was not cut off by the output token limit (task 025).
+func curationPage(topic, gist, body string) string {
+	return "<!-- topic: " + topic + " -->" + nl + "<!-- gist: " + gist + " -->" + nl + body + nl + curationEndMarker
+}
+
+const nl = string(rune(10))
+
+// truncatedCuration is a reply that stopped mid-body: no end marker.
+const truncatedCuration = `<!-- topic: Cut Off -->
+<!-- gist: the body stopped mid-sentence -->
+## Body
+
+verbatim detail that stops`
+
+// TestParseCurationRequiresEndMarker pins the truncation sentinel: the body
+// must end with the marker, which is stripped; a missing marker or text after
+// it is truncation (task 025).
+func TestParseCurationRequiresEndMarker(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		body string
+		err  error
+	}{
+		{
+			name: "marker stripped",
+			text: "<!-- topic: A -->" + nl + "<!-- gist: g -->" + nl + "body line" + nl + "<!-- end -->",
+			body: "body line",
+		},
+		{
+			name: "blank lines after the marker are fine",
+			text: "<!-- topic: A -->" + nl + "body line" + nl + "<!-- end -->" + nl + nl,
+			body: "body line",
+		},
+		{
+			name: "missing marker is truncation",
+			text: "<!-- topic: A -->" + nl + "body line",
+			err:  errCurationTruncated,
+		},
+		{
+			name: "text after the marker is truncation",
+			text: "<!-- topic: A -->" + nl + "body line" + nl + "<!-- end -->" + nl + "trailing prose",
+			err:  errCurationTruncated,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			curation, err := parseCuration(tc.text)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("err = %v, want %v", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseCuration: %v", err)
+			}
+			if curation.Body != tc.body {
+				t.Errorf("body = %q, want %q", curation.Body, tc.body)
+			}
+		})
+	}
+}
+
+// curationTestHistory is large enough to cross compactConfigForTest's
+// threshold (150 tokens) on the first request.
+func curationTestHistory() []pi.Message {
+	history := []pi.Message{}
+	for i := 0; i < 4; i++ {
+		history = append(history,
+			pi.NewUserMessage(strings.Repeat("a", 400)),
+			pi.NewAssistantMessage(pi.NewTextBlock(strings.Repeat("b", 400))),
+		)
+	}
+	return history
+}
+
+// curationRequests counts the model calls that carried the curation prompt.
+func curationRequests(requests []provider.Request) int {
+	count := 0
+	for _, request := range requests {
+		if request.System == curationSystemPrompt {
+			count++
+		}
+	}
+	return count
+}
+
+// TestCurationTruncationKeepsContext pins that a reply without the end marker
+// is not written: no page, no context change, and a failure event (task 025).
+func TestCurationTruncationKeepsContext(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	history := curationTestHistory()
+	p := fake.New(
+		fake.Step{Text: truncatedCuration, Usage: &pi.Usage{Input: 900, Output: 40, TotalTokens: 940}},
+		fake.Step{Text: "done"},
+	)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = history
+		options.Compaction = compactConfigForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	loaded, err := ctxstore.Load(contextPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(loaded.Messages) != len(history)+2 {
+		t.Errorf("context.json = %d messages, want %d (prompt and answer, nothing offloaded)",
+			len(loaded.Messages), len(history)+2)
+	}
+	if files, err := filepath.Glob(filepath.Join(dir, "memory", "*.md")); err == nil && len(files) != 0 {
+		t.Errorf("truncated curation wrote pages: %v", files)
+	}
+	var failed bool
+	for _, event := range *events {
+		if event.Type == EventMemoryCurateFail && strings.Contains(event.Compaction.Error, "truncat") {
+			failed = true
+		}
+	}
+	if !failed {
+		t.Errorf("no truncation failure event: %v", eventTypes(*events))
+	}
+}
+
+// TestCurationLengthStopRejected pins that a length stop is truncation even
+// when the reply happens to end with the marker (task 025).
+func TestCurationLengthStopRejected(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	p := fake.New(
+		fake.Step{
+			Text:       curationPage("Length Stop", "the reply hit the limit", "## Body"+nl+nl+"detail"),
+			StopReason: pi.StopReasonLength,
+			Usage:      &pi.Usage{Input: 900, Output: 16000, TotalTokens: 16900},
+		},
+		fake.Step{Text: "done"},
+	)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = curationTestHistory()
+		options.Compaction = compactConfigForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if files, err := filepath.Glob(filepath.Join(dir, "memory", "*.md")); err == nil && len(files) != 0 {
+		t.Errorf("a length stop wrote pages: %v", files)
+	}
+	var failed bool
+	for _, event := range *events {
+		if event.Type == EventMemoryCurateFail {
+			failed = true
+			if !strings.Contains(event.Compaction.Error, "output token limit") {
+				t.Errorf("error = %q", event.Compaction.Error)
+			}
+		}
+	}
+	if !failed {
+		t.Errorf("a length stop was not reported: %v", eventTypes(*events))
+	}
+}
+
+// TestCurationFailureRecordsUsage pins that a failed curation is billed: the
+// totals, the journal line, and the event all carry the usage it spent
+// (task 025).
+func TestCurationFailureRecordsUsage(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	journal, err := log.OpenJournal(filepath.Join(dir, "journal.jsonl"))
+	if err != nil {
+		t.Fatalf("OpenJournal: %v", err)
+	}
+	spent := pi.Usage{Input: 1000, Output: 50, TotalTokens: 1050}
+	p := fake.New(
+		fake.Step{Text: truncatedCuration, Usage: &spent},
+		fake.Step{Text: "done"},
+	)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = curationTestHistory()
+		options.Compaction = compactConfigForTest()
+		options.Journal = journal
+		options.MeterPricing = pricingForTest()
+		options.Cost = &pi.Cost{Input: 1, Output: 2}
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := ag.Usage(); got.Input != spent.Input || got.Output != spent.Output {
+		t.Errorf("session usage = %+v, want the failed curation included", got)
+	}
+	if cost, known := ag.Cost(); !known || cost <= 0 {
+		t.Errorf("cost = %v (known %v), want the failed call billed", cost, known)
+	}
+	var failed *CompactionEvent
+	for _, event := range *events {
+		if event.Type == EventMemoryCurateFail {
+			failed = event.Compaction
+		}
+	}
+	if failed == nil || failed.Usage == nil || failed.Usage.Output != spent.Output {
+		t.Fatalf("failure event = %+v, want the spent usage", failed)
+	}
+	data, err := os.ReadFile(journal.Path())
+	if err != nil {
+		t.Fatalf("journal: %v", err)
+	}
+	var entry log.JournalEntry
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), nl) {
+		var candidate log.JournalEntry
+		if err := json.Unmarshal([]byte(line), &candidate); err != nil {
+			t.Fatalf("journal line: %v", err)
+		}
+		if candidate.Kind == "compaction" {
+			entry, found = candidate, true
+		}
+	}
+	if !found {
+		t.Fatalf("journal has no compaction line: %s", data)
+	}
+	if entry.Usage == nil || entry.Usage.Output != spent.Output || entry.CostUSD <= 0 {
+		t.Errorf("journal usage = %+v, cost %v", entry.Usage, entry.CostUSD)
+	}
+	if entry.StopReason != string(pi.StopReasonStop) {
+		t.Errorf("journal stop_reason = %q, want %q", entry.StopReason, pi.StopReasonStop)
+	}
+}
+
+// curationFailureSteps scripts two failed curations separated by tool turns,
+// followed by the steps that observe the pause.
+func curationFailureSteps(tail ...fake.Step) []fake.Step {
+	steps := []fake.Step{
+		{Text: truncatedCuration, Usage: &pi.Usage{Input: 900, Output: 40, TotalTokens: 940}},
+		{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Arguments: map[string]any{"value": "one"}}}},
+		{Text: truncatedCuration, Usage: &pi.Usage{Input: 900, Output: 40, TotalTokens: 940}},
+		{ToolCalls: []provider.ToolCall{{ID: "call_2", Name: "echo", Arguments: map[string]any{"value": "two"}}}},
+	}
+	return append(steps, tail...)
+}
+
+// TestCurationPausesAfterTwoFailures pins the failure cap: after two failed
+// curations the next request boundary does not try again (task 025).
+func TestCurationPausesAfterTwoFailures(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	p := fake.New(curationFailureSteps(fake.Step{Text: "done"})...)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.Tools = tool.NewRegistry(&echoTool{})
+		options.InitialHistory = curationTestHistory()
+		options.Compaction = compactConfigForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := curationRequests(p.Requests()); got != maxConsecutiveCurationFailures {
+		t.Errorf("curation requests = %d, want %d (paused after the second failure)",
+			got, maxConsecutiveCurationFailures)
+	}
+	if ag.curateFailures != maxConsecutiveCurationFailures {
+		t.Errorf("curateFailures = %d", ag.curateFailures)
+	}
+	if ag.curatePausedUntil <= 0 {
+		t.Errorf("curatePausedUntil = %d, want a pause threshold", ag.curatePausedUntil)
+	}
+	var failures int
+	var paused bool
+	for _, event := range *events {
+		if event.Type != EventMemoryCurateFail {
+			continue
+		}
+		failures++
+		paused = event.Compaction.Paused
+	}
+	if failures != maxConsecutiveCurationFailures {
+		t.Errorf("failure events = %d, want %d", failures, maxConsecutiveCurationFailures)
+	}
+	if !paused {
+		t.Errorf("the last failure event does not report the pause")
+	}
+}
+
+// TestCompactNowClearsCurationPause pins that /compact is an explicit retry:
+// it lifts the pause and curates again (task 025).
+func TestCompactNowClearsCurationPause(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	recovered := curationPage("Recovered Page", "the manual retry worked", "## Body"+nl+nl+"detail")
+	p := fake.New(curationFailureSteps(
+		fake.Step{Text: "done"},
+		fake.Step{Text: recovered, Usage: &pi.Usage{Input: 500, Output: 50, TotalTokens: 550}},
+	)...)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.Tools = tool.NewRegistry(&echoTool{})
+		options.InitialHistory = curationTestHistory()
+		options.Compaction = compactConfigForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ag.curatePausedUntil <= 0 {
+		t.Fatalf("setup: curation was not paused")
+	}
+	if err := ag.CompactNow(context.Background()); err != nil {
+		t.Fatalf("CompactNow: %v", err)
+	}
+	if ag.curateFailures != 0 || ag.curatePausedUntil != 0 {
+		t.Errorf("after /compact: failures=%d pausedUntil=%d", ag.curateFailures, ag.curatePausedUntil)
+	}
+	if !curatedEvent(*events) {
+		t.Errorf("the manual retry did not curate: %v", eventTypes(*events))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "memory", "recovered-page.md")); err != nil {
+		t.Errorf("memory page: %v", err)
+	}
+}
+
+// TestCurationPauseResumesAfterGrowth pins that growing the context by
+// RetryGrowthTokens lifts the pause on its own (task 025).
+func TestCurationPauseResumesAfterGrowth(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	recovered := curationPage("Grown Page", "growth resumed curation", "## Body"+nl+nl+"detail")
+	p := fake.New(curationFailureSteps(
+		fake.Step{Text: "done"},
+		fake.Step{Text: recovered, Usage: &pi.Usage{Input: 500, Output: 50, TotalTokens: 550}},
+		fake.Step{Text: "done again"},
+	)...)
+	ag, events := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.Tools = tool.NewRegistry(&echoTool{})
+		options.InitialHistory = curationTestHistory()
+		options.Compaction = compactConfigForTest()
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ag.curatePausedUntil <= 0 {
+		t.Fatalf("setup: curation was not paused")
+	}
+	// The prompt alone grows the context past the pause threshold: the test
+	// config's small window still gets the 4096-token floor.
+	if _, err := ag.Run(context.Background(), strings.Repeat("x", 20000)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !curatedEvent(*events) {
+		t.Fatalf("growth did not resume curation: %v", eventTypes(*events))
+	}
+	if ag.curateFailures != 0 || ag.curatePausedUntil != 0 {
+		t.Errorf("after growth: failures=%d pausedUntil=%d", ag.curateFailures, ag.curatePausedUntil)
 	}
 }

@@ -49,7 +49,7 @@ func TestE2EMemoryOffload(t *testing.T) {
 	// First step: the curation call (no tools). Second: the real turn.
 	p := fake.New(
 		fake.Step{
-			Text:  "<!-- topic: Early Work -->\n<!-- gist: the first half of the session -->\n## Body\n\nverbatim early detail",
+			Text:  "<!-- topic: Early Work -->\n<!-- gist: the first half of the session -->\n## Body\n\nverbatim early detail\n<!-- end -->",
 			Usage: &pi.Usage{Input: 2000, Output: 100, TotalTokens: 2100},
 		},
 		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": "echo alive"}}}},

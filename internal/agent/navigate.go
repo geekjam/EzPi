@@ -93,17 +93,22 @@ func (a *Agent) NavigateTree(ctx context.Context, targetID string, curate bool) 
 		if len(messages) > 0 {
 			if a.compactor == nil {
 				err := errors.New("agent: branch curation needs file-backed context")
-				a.recordTreeJournal(nil, 0, err)
+				a.recordTreeJournal(nil, "", 0, err)
 				return NavigateResult{}, err
 			}
 			start := a.now()
 			compaction, err = a.compactor.Offload(ctx, messages)
 			duration := a.now().Sub(start)
 			if err != nil {
-				a.recordTreeJournal(nil, duration, err)
+				// A failed branch curation still spent tokens. The tree is a
+				// manual action, so it never counts toward the automatic
+				// failure pause (task 025).
+				usage, stopReason, _ := curationFailureUsage(err)
+				a.recordCurationUsage(usage)
+				a.recordTreeJournal(usagePtr(usage), stopReason, duration, err)
 				return NavigateResult{}, err
 			}
-			a.recordTreeJournal(&compaction.Usage, duration, nil)
+			a.recordTreeJournal(&compaction.Usage, "", duration, nil)
 		}
 	}
 
@@ -216,7 +221,7 @@ func parentID(entry *pi.Entry) string {
 	return *entry.ParentID
 }
 
-func (a *Agent) recordTreeJournal(usage *pi.Usage, duration time.Duration, runErr error) {
+func (a *Agent) recordTreeJournal(usage *pi.Usage, stopReason pi.StopReason, duration time.Duration, runErr error) {
 	if a.journal == nil {
 		return
 	}
@@ -232,6 +237,11 @@ func (a *Agent) recordTreeJournal(usage *pi.Usage, duration time.Duration, runEr
 	if usage != nil {
 		entry.Usage = usage
 		entry.CostUSD = usageCost(*usage, a.options.Cost)
+	}
+	// A successful branch curation is complete by definition; only a failure
+	// records how the call ended (task 025).
+	if stopReason != "" {
+		entry.StopReason = string(stopReason)
 	}
 	if runErr != nil {
 		entry.Error = runErr.Error()

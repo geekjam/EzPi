@@ -131,11 +131,21 @@ func eventPayload(event agent.Event) map[string]any {
 		if event.Compaction == nil {
 			return nil
 		}
-		return map[string]any{
+		payload := map[string]any{
 			"type":   "memory_curate_failed",
 			"reason": event.Compaction.Reason,
 			"error":  event.Compaction.Error,
 		}
+		// A failed curation still spends tokens; report them so a consumer can
+		// account for the cost. paused marks the failure that stopped
+		// automatic curation (task 025).
+		if event.Compaction.Usage != nil {
+			payload["usage"] = event.Compaction.Usage
+		}
+		if event.Compaction.Paused {
+			payload["paused"] = true
+		}
+		return payload
 	case agent.EventResult:
 		if event.Result == nil {
 			return nil

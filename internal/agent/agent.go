@@ -85,7 +85,18 @@ type Agent struct {
 	requestOverhead int
 	compacted       bool
 	overflowRetried bool
+	// curateFailures counts consecutive automatic curation failures;
+	// curatePausedUntil is the context size (tokens) that lifts the pause, or
+	// 0 while curation is running (task 025).
+	curateFailures    int
+	curatePausedUntil int
 }
+
+// maxConsecutiveCurationFailures is how many automatic curations may fail in a
+// row before automatic curation pauses. A single failure is retried at the
+// next boundary; two in a row means the model or the provider is the problem
+// and retrying every turn only burns money (task 025).
+const maxConsecutiveCurationFailures = 2
 
 // New validates options and returns an Agent.
 func New(options Options) (*Agent, error) {
@@ -453,8 +464,12 @@ func (a *Agent) recordJournal(assistant *pi.Message, retries int, duration time.
 	_ = a.journal.Append(entry)
 }
 
-// CompactNow forces one compaction pass (the /compact command).
+// CompactNow forces one compaction pass (the /compact command). A manual
+// request lifts a curation pause: the user is explicitly asking for another
+// attempt (task 025).
 func (a *Agent) CompactNow(ctx context.Context) error {
+	a.curateFailures = 0
+	a.curatePausedUntil = 0
 	return a.compact(ctx, "manual")
 }
 

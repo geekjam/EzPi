@@ -77,7 +77,7 @@ ezpi/
 │   │   └── fake/                 # 测试用假 provider（脚本化响应）
 │   ├── agent/                    # agent 循环（不认识界面）
 │   │   ├── agent.go              # 会话级状态：模型、上下文、工具、限额
-│   │   ├── context.go            # 上下文接线、记忆页策展
+│   │   ├── context.go            # 上下文接线、记忆页策展（结尾标记、失败记账与暂停）
 │   │   ├── turn.go               # 单轮：组装请求 → 流式 → 工具 → 落盘
 │   │   ├── retry.go              # 退避、Retry-After、中断流重试
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
@@ -90,7 +90,7 @@ ezpi/
 │   │   ├── validate.go           # 角色/工具配对/图片裁剪校验
 │   │   ├── store.go              # Store：Append/Replace/备份（框架是唯一写入者）
 │   │   ├── memory.go             # 记忆页、INDEX.md 索引、指针生成
-│   │   ├── compact.go            # 阈值策展、cutPoint、ErrNotShrinking 保护
+│   │   ├── compact.go            # 阈值策展、cutPoint、ErrNotShrinking 保护、CurationError 记账
 │   │   └── archive.go            # outputs/memory-archive-*.json 归档
 │   ├── meter/                    # 用量与费用（只给界面）
 │   │   ├── meter.go              # 累计 token/费用；不生成给模型的文本

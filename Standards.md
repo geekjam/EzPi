@@ -332,16 +332,19 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 默认 token 值按 256k 窗口设定：`reserveTokens = 32768`（12.5%）、`keepRecentTokens = 40000`（15%）；未声明窗口的模型按 262144 估算，阈值 229376（87.5%）。
 - 阈值判据优先用 provider 真实回报的 usage 作锚点：`tokens = 锚点 + CountMessages(锚点之后的消息)`。锚点取 `context.json` 里最后一条有效 assistant 的 usage（`stopReason` 不是 `error`/`aborted` 且 `ContextTokens()` 非零）。没有锚点时 `tokens = CountMessages(全部消息) + requestOverheadTokens`，即再加上 system 提示词与每个工具声明的粗略估算（这些字段随请求单独发送，不在 `context.json` 里）。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间策展。`cutPoint` 保证 tool call 与 tool result 不被拆开。
-- 流程：归档原 `context.json` → `outputs/memory-archive-<ts>.json` → 无工具策展调用（`curate`，system = `curationSystemPrompt`）→ 解析 `<!-- topic -->`、`<!-- gist -->` 与正文 → 写 `memory/<slug>.md` → 追加 `memory/INDEX.md` → 用指针 user 消息替换被裁区间。
+- 流程：归档原 `context.json` → `outputs/memory-archive-<ts>.json` → 无工具策展调用（`curate`，system = `curationSystemPrompt`）→ 解析 `<!-- topic -->`、`<!-- gist -->` 与正文 → 校验结尾标记 → 写 `memory/<slug>.md` → 追加 `memory/INDEX.md` → 用指针 user 消息替换被裁区间。
+- 截断判定：提示词要求正文最后一行为 `<!-- end -->`，`parseCuration` 剥掉该标记后返回正文；标记缺失或不在结尾即判 `errCurationTruncated`，`curate` 在 `StopReason == length` 时同样判截断（先于空文本判断）。截断走与空文本相同的失败路径：**不写页面、不追加索引、不动上下文**。判定刻意严格：漏判会静默丢细节，误判只多花一次调用，且有下面的失败上限兜底。
 - 页面正文**不占上下文窗口**，所以 `buildCurationPrompt` 把 tool result 全文喂给策展调用（不再截断到 2000 字符），提示词要求逐字保留命令输出、diff、报错与决策理由。文本为空的 tool result（`bash true` 这类静默命令）不写 `[Tool result]:` 空行，与 pi 的 `serializeConversation` 一致。
 - 指针格式固定：`[memory] <scope> (<n> tokens) offloaded to <page> — <gist>. Read the page when these details matter.`；gist 上限 200 字节，超出截断加 `…`。
 - 安全阀：`after >= before` 时返回 `ErrNotShrinking`，**不写页面、不追加索引**、上下文保持未替换；策展调用失败同样不写页面。归档失败时不发起策展调用。
+- 失败也记账：策展调用之后的失败（空文本、截断、解析失败、`resolveTopic`、`ErrNotShrinking`、`Validate`、`writeMemory`）用 `context.CurationError` 带回本次调用的 usage 与 `stopReason`；`agent.compact` / `NavigateTree` 用 `errors.As` 取出后计入 `ctxMeter` 与累计 usage（状态行、`max_cost_usd` 都看到），journal 条目带 usage/cost 与 `stop_reason`，`memory_curate_failed` 事件带 `Usage`（`--json` 同名键）。归档失败发生在调用之前，不包装，调用方据此知道没花钱。成功路径不记 `stop_reason`：能成功就说明正文完整且有结尾标记。
 - `memory/INDEX.md` 由框架追加（`| page | source | gist |`，管道符与换行转义）；追加失败不影响策展结果，`RebuildIndex` 可从页面重建。
 - 主题冲突：`resolveTopic` 按目录里已有页面去重，重名追加 `-2`、`-3`；`index` 是保留名，`Slugify` 会退回 `memory`。
 - 策展调用的 usage 计入状态行、`max_cost_usd` 与会话 `compaction.usage`；会话条目仍是 `pi.EntryTypeCompaction`，`Summary` 放「指针文本 + 页面路径」，pi resume 时显示为可读文本。
 - 关闭时的兜底：请求超过 `窗口 - reserveTokens` 或服务端返回 overflow 时策展一次并重试；仍失败则以 `context_overflow` 结束本轮。
 - 阈值策展失败只发 `memory_curate_failed` 并写 journal，本轮继续（上下文保持未策展）；`/compact` 仍把错误返回界面。
-- 任何策展都写 `journal.jsonl`（kind=`compaction`）与会话的 `compaction` 条目。
+- 失败上限：连续 `maxConsecutiveCurationFailures = 2` 次自动策展失败后暂停自动策展，`curatePausedUntil = 当前上下文 token + CompactionConfig.RetryGrowthTokens()`（`窗口/20`，下限 4096，无窗口时 4096）。暂停期间 `maybeCompact` 直接返回（不记日志、不发事件，避免每轮刷屏）；上下文增长越过阈值即清零计数、重新给两次机会。`/compact`（`CompactNow`）先清空计数与暂停再策展；成功策展同样清零。`ErrNothingToCurate`/`ErrNoCompactionNeeded` 不计失败。overflow 兜底与手动 `/compact` 直接调 `compact`，不受暂停限制。
+- 任何策展都写 `journal.jsonl`（kind=`compaction`）与会话的 `compaction` 条目；journal 的 `stop_reason` 只在失败且非空时填写（成功路径留空）。
 - 过期锚点会被清掉：`Compact` 替换上下文时保留尾部的 usage 置空（它们描述的是还包含被裁区间的旧上下文）；`/tree` 导航重建上下文时、以及 resume 时 `context.json` 不存在而由 `pi.BuildRequestContext` 从会话 JSONL 重建时，都清掉最后一次 compaction 条目之前的 usage（含 kept 尾部），之后的保留。
 
 ## 8. 提示词（`internal/prompt`）

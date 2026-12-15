@@ -1706,7 +1706,11 @@ func (a *App) applyEvent(event agent.Event) {
 		}
 	case agent.EventMemoryCurateFail:
 		if event.Compaction != nil {
-			a.note("memory curation failed: " + event.Compaction.Error)
+			note := "memory curation failed: " + event.Compaction.Error
+			if event.Compaction.Paused {
+				note += " (automatic curation paused; /compact to retry)"
+			}
+			a.note(note)
 		}
 	case agent.EventResult:
 		if event.Result != nil {

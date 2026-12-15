@@ -129,7 +129,7 @@ func TestE2ETreeNavigationRebuildsContext(t *testing.T) {
 }
 
 func TestE2ETreeNavigationCuratesBranch(t *testing.T) {
-	reply := "<!-- topic: First Exchange -->\n<!-- gist: the first exchange -->\n## Body\n\nverbatim first exchange detail"
+	reply := "<!-- topic: First Exchange -->\n<!-- gist: the first exchange -->\n## Body\n\nverbatim first exchange detail\n<!-- end -->"
 	ag, session, dir := treeE2EAgent(t, fake.Step{
 		Text:  reply,
 		Usage: &pi.Usage{Input: 500, Output: 50, TotalTokens: 550},

@@ -129,7 +129,7 @@ func TestNavigateTreeToUserMessageReturnsEditorText(t *testing.T) {
 }
 
 func TestNavigateTreeCuratesLeftBranch(t *testing.T) {
-	reply := "<!-- topic: First Branch -->\n<!-- gist: the first branch said a lot -->\n## Body\n\nverbatim branch detail"
+	reply := "<!-- topic: First Branch -->\n<!-- gist: the first branch said a lot -->\n## Body\n\nverbatim branch detail\n<!-- end -->"
 	ag, session, dir := twoTurnTreeAgent(t, fake.Step{
 		Text:  reply,
 		Usage: &pi.Usage{Input: 100, Output: 50, TotalTokens: 150},
@@ -272,7 +272,7 @@ func TestNavigateTreeAlreadyThere(t *testing.T) {
 // memory pointer is a position move, not a user-message edit: the editor stays
 // empty and the pointer remains on the active path.
 func TestNavigateTreeToMemoryPointerKeepsLink(t *testing.T) {
-	reply := "<!-- topic: Kept Page -->\n<!-- gist: the kept page gist -->\n## Body\n\nkept detail"
+	reply := "<!-- topic: Kept Page -->\n<!-- gist: the kept page gist -->\n## Body\n\nkept detail\n<!-- end -->"
 	ag, session, _ := twoTurnTreeAgent(t, fake.Step{Text: reply})
 	entries := messageEntries(t, session)
 	assistant1 := entries[2]
@@ -332,7 +332,7 @@ func TestCompactionFirstKeptSurvivesTreeNavigation(t *testing.T) {
 		fake.Step{Text: big},
 		fake.Step{Text: "middle"},
 		fake.Step{Text: big},
-		fake.Step{Text: "<!-- topic: Dup Page -->\n<!-- gist: dup gist -->\n## Body\n\ndetail"},
+		fake.Step{Text: "<!-- topic: Dup Page -->\n<!-- gist: dup gist -->\n## Body\n\ndetail\n<!-- end -->"},
 		fake.Step{Text: "after"},
 	)
 	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {

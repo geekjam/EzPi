@@ -200,17 +200,41 @@ func sameProjectedMessage(left, right pi.Message) bool {
 	return true
 }
 
+// liveContextTokens returns the size of the next request in tokens: the
+// provider usage anchor plus the messages after it, or the full estimate plus
+// the request overhead when no anchor exists (Standards.md §7.3). The
+// threshold check and the curation pause share it so both measure the same
+// quantity.
+func (a *Agent) liveContextTokens() int {
+	if a.ctx == nil {
+		return 0
+	}
+	tokens, anchored := meter.ContextTokens(a.ctx.Current.Messages)
+	if !anchored {
+		tokens += a.requestOverhead
+	}
+	return tokens
+}
+
+// maybeCompact curates the context when it crosses the threshold. After
+// repeated failures automatic curation pauses until the context grows by
+// RetryGrowthTokens: every request boundary re-crosses the threshold, so
+// without the pause a failing curation would be retried on every turn
+// (task 025). While paused nothing is logged and no event is emitted, so the
+// interface does not repeat the same failure line every round.
 func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 	if a.ctx == nil || a.compactor == nil {
 		return nil
 	}
-	// A provider usage report is the anchor: it already includes the system
-	// prompt, the tool declarations, and every message before it. Only the
-	// messages after the anchor are estimated. Without one, the whole message
-	// list is estimated and the request overhead is added (Standards.md §7.3).
-	tokens, anchored := meter.ContextTokens(a.ctx.Current.Messages)
-	if !anchored {
-		tokens += a.requestOverhead
+	tokens := a.liveContextTokens()
+	if a.curatePausedUntil > 0 {
+		if tokens < a.curatePausedUntil {
+			return nil
+		}
+		// The context grew enough to make another attempt worthwhile: the
+		// failure streak ends here.
+		a.curateFailures = 0
+		a.curatePausedUntil = 0
 	}
 	if !a.options.Compaction.Needed(tokens) {
 		return nil
@@ -221,6 +245,59 @@ func (a *Agent) maybeCompact(ctx context.Context, reason string) error {
 		return nil
 	}
 	return a.compact(ctx, reason)
+}
+
+// usageIsZero reports whether a usage record carries no counters at all. A
+// provider error before any report leaves such a record, and it must not be
+// added to the session totals or written to the journal.
+func usageIsZero(usage pi.Usage) bool {
+	return usage.Input == 0 && usage.Output == 0 && usage.CacheRead == 0 && usage.CacheWrite == 0 &&
+		usage.TotalTokens == 0 && usage.Reasoning == 0
+}
+
+// recordCurationUsage bills one curation call. A failed curation still costs
+// money, so its usage reaches the status line and max_cost_usd exactly like a
+// successful one (Standards.md §7.2, task 025).
+func (a *Agent) recordCurationUsage(usage pi.Usage) {
+	if usageIsZero(usage) {
+		return
+	}
+	if a.ctxMeter != nil {
+		a.ctxMeter.Record(usage)
+	}
+	a.totalUsage = addUsage(a.totalUsage, usage)
+}
+
+// noteCurationFailure counts one failed curation and pauses automatic
+// curation once maxConsecutiveCurationFailures is reached. It reports whether
+// the failure left curation paused. The pause ends on /compact, on a
+// successful curation, or when the context grows past the recorded threshold
+// (task 025). ErrNothingToCurate and ErrNoCompactionNeeded are not failures:
+// nothing was attempted and nothing was spent.
+func (a *Agent) noteCurationFailure(err error) bool {
+	if errors.Is(err, ctxstore.ErrNothingToCurate) || errors.Is(err, ctxstore.ErrNoCompactionNeeded) {
+		return false
+	}
+	a.curateFailures++
+	if a.curateFailures < maxConsecutiveCurationFailures {
+		return false
+	}
+	if a.curatePausedUntil == 0 {
+		// The threshold is recorded once: recomputing it on a manual retry
+		// would keep pushing it forward and the pause would never end.
+		a.curatePausedUntil = a.liveContextTokens() + a.options.Compaction.RetryGrowthTokens()
+	}
+	return true
+}
+
+// curationFailureUsage extracts the usage a failed curation already spent. A
+// failure before the model call (archiving) carries none.
+func curationFailureUsage(err error) (pi.Usage, pi.StopReason, bool) {
+	var curationErr *ctxstore.CurationError
+	if errors.As(err, &curationErr) {
+		return curationErr.Usage, curationErr.StopReason, true
+	}
+	return pi.Usage{}, "", false
 }
 
 // compact curates older messages into a memory page and replaces them with a
@@ -238,17 +315,33 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 	result, err := a.compactor.Compact(ctx, messages)
 	duration := a.now().Sub(start)
 	if err != nil {
-		a.emit(Event{Type: EventMemoryCurateFail, Compaction: &CompactionEvent{
-			Reason: reason, EstimatedTokens: estimated, Error: err.Error(),
-		}, Activity: ActivityWorking})
-		a.recordCompactionJournal(nil, duration, err)
+		// The call already spent tokens: bill them before reporting the
+		// failure, so the totals and the journal tell the whole story.
+		usage, stopReason, _ := curationFailureUsage(err)
+		a.recordCurationUsage(usage)
+		paused := a.noteCurationFailure(err)
+		event := &CompactionEvent{
+			Reason: reason, EstimatedTokens: estimated, Error: err.Error(), Paused: paused,
+		}
+		if !usageIsZero(usage) {
+			event.Usage = &usage
+		}
+		a.emit(Event{Type: EventMemoryCurateFail, Compaction: event, Activity: ActivityWorking})
+		a.recordCompactionJournal(usagePtr(usage), stopReason, duration, err)
 		return err
 	}
 	if err := a.ctx.Replace(&ctxstore.Context{Version: ctxstore.Version, Messages: result.Messages}); err != nil {
-		a.emit(Event{Type: EventMemoryCurateFail, Compaction: &CompactionEvent{
-			Reason: reason, TokensBefore: result.TokensBefore, TokensAfter: result.TokensAfter, Error: err.Error(),
-		}, Activity: ActivityWorking})
-		a.recordCompactionJournal(&result.Usage, duration, err)
+		a.recordCurationUsage(result.Usage)
+		paused := a.noteCurationFailure(err)
+		event := &CompactionEvent{
+			Reason: reason, TokensBefore: result.TokensBefore, TokensAfter: result.TokensAfter,
+			Error: err.Error(), Paused: paused,
+		}
+		if !usageIsZero(result.Usage) {
+			event.Usage = &result.Usage
+		}
+		a.emit(Event{Type: EventMemoryCurateFail, Compaction: event, Activity: ActivityWorking})
+		a.recordCompactionJournal(&result.Usage, "", duration, err)
 		return err
 	}
 	// The summary call counts toward the session totals and the cost limit
@@ -276,7 +369,10 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		}
 	}
 	a.compacted = true
-	a.recordCompactionJournal(&result.Usage, duration, nil)
+	// A successful curation ends the failure streak and releases the pause.
+	a.curateFailures = 0
+	a.curatePausedUntil = 0
+	a.recordCompactionJournal(&result.Usage, "", duration, nil)
 	a.emit(Event{Type: EventMemoryCurated, Compaction: &CompactionEvent{
 		Reason:       reason,
 		TokensBefore: result.TokensBefore,
@@ -313,7 +409,16 @@ func isContextOverflow(err error) bool {
 	return false
 }
 
-func (a *Agent) recordCompactionJournal(usage *pi.Usage, duration time.Duration, runErr error) {
+// usagePtr returns the usage record for the journal, or nil when nothing was
+// spent so the line stays without a usage object.
+func usagePtr(usage pi.Usage) *pi.Usage {
+	if usageIsZero(usage) {
+		return nil
+	}
+	return &usage
+}
+
+func (a *Agent) recordCompactionJournal(usage *pi.Usage, stopReason pi.StopReason, duration time.Duration, runErr error) {
 	if a.journal == nil {
 		return
 	}
@@ -330,14 +435,30 @@ func (a *Agent) recordCompactionJournal(usage *pi.Usage, duration time.Duration,
 		entry.Usage = usage
 		entry.CostUSD = usageCost(*usage, a.options.Cost)
 	}
+	// A successful curation is complete by definition, so only failures carry
+	// a stop reason (task 025).
+	if stopReason != "" {
+		entry.StopReason = string(stopReason)
+	}
 	if runErr != nil {
 		entry.Error = runErr.Error()
 	}
 	_ = a.journal.Append(entry)
 }
 
+// errCurationTruncated reports a curation reply that does not end with the end
+// marker: the model hit its output limit and the page is missing its tail, so
+// it must not be written (task 025).
+var errCurationTruncated = errors.New("memory curation was truncated")
+
+// curationEndMarker is the last line the curation prompt requires. Its absence
+// is the only reliable truncation signal: a proxy can report stop while the
+// text still ends mid-sentence at the output token limit (task 025).
+const curationEndMarker = "<!-- end -->"
+
 // curate calls the current model without tools to write one memory page for
-// the messages that are about to leave the context window.
+// the messages that are about to leave the context window. Every failure
+// carries the usage the call already spent, so the caller can bill it.
 func (a *Agent) curate(ctx context.Context, messages []pi.Message) (ctxstore.Curation, pi.Usage, error) {
 	request := provider.Request{
 		Model:     a.options.Model,
@@ -347,38 +468,55 @@ func (a *Agent) curate(ctx context.Context, messages []pi.Message) (ctxstore.Cur
 		MaxTokens: a.options.Model.MaxTokens,
 	}
 	assistant, err := a.streamOnce(ctx, request, false)
+	usage := pi.Usage{}
+	if assistant.Usage != nil {
+		usage = *assistant.Usage
+	}
+	stop := assistant.StopReason
+	fail := func(err error) (ctxstore.Curation, pi.Usage, error) {
+		return ctxstore.Curation{}, usage, &ctxstore.CurationError{Usage: usage, StopReason: stop, Err: err}
+	}
 	if err != nil {
-		return ctxstore.Curation{}, pi.Usage{}, err
+		return fail(err)
+	}
+	detail := curationDetail(assistant)
+	// A response cut off at the output token limit is truncated even when the
+	// end marker happens to be present: the body may have lost its tail.
+	if stop == pi.StopReasonLength {
+		return fail(fmt.Errorf("%w: the reply hit the output token limit (%s)", errCurationTruncated, detail))
 	}
 	text := strings.TrimSpace(assistant.TextContent())
 	if text == "" {
 		// Reasoning models sometimes put the whole reply into thinking blocks
 		// (observed against anthropic-messages proxies). Report what actually
 		// came back so the failure is diagnosable instead of silent.
-		detail := fmt.Sprintf("stop=%s text_blocks=%d thinking_blocks=%d",
-			assistant.StopReason, countBlocks(assistant, pi.BlockText), countBlocks(assistant, pi.BlockThinking))
-		if thinking := thinkingContent(assistant); thinking != "" {
-			detail += fmt.Sprintf(" thinking_chars=%d", len(thinking))
-		}
-		if assistant.Usage != nil {
-			detail += fmt.Sprintf(" out_tokens=%d", assistant.Usage.Output)
-		}
-		return ctxstore.Curation{}, pi.Usage{}, fmt.Errorf("memory curation was empty (%s)", detail)
+		return fail(fmt.Errorf("memory curation was empty (%s)", detail))
 	}
 	curation, err := parseCuration(text)
 	if err != nil {
-		return ctxstore.Curation{}, pi.Usage{}, err
-	}
-	usage := pi.Usage{}
-	if assistant.Usage != nil {
-		usage = *assistant.Usage
+		return fail(fmt.Errorf("%w (%s)", err, detail))
 	}
 	return curation, usage, nil
 }
 
+// curationDetail describes a curation reply for failure messages.
+func curationDetail(assistant pi.Message) string {
+	detail := fmt.Sprintf("stop=%s text_blocks=%d thinking_blocks=%d",
+		assistant.StopReason, countBlocks(assistant, pi.BlockText), countBlocks(assistant, pi.BlockThinking))
+	if thinking := thinkingContent(assistant); thinking != "" {
+		detail += fmt.Sprintf(" thinking_chars=%d", len(thinking))
+	}
+	if assistant.Usage != nil {
+		detail += fmt.Sprintf(" out_tokens=%d", assistant.Usage.Output)
+	}
+	return detail
+}
+
 // curationSystemPrompt asks for a memory page instead of a summary. The page
 // is not bound by the context window, so the model is told to preserve detail
-// verbatim rather than compress it (README.md §6.4).
+// verbatim rather than compress it (README.md §6.4). The end marker is
+// mandatory: it is the proof that the reply was not cut off by the output
+// token limit (task 025).
 const curationSystemPrompt = `You turn part of a coding session into one memory page so the work can continue ` +
 	`with a smaller context. The page is stored on disk and can be read back later, so preserve detail ` +
 	`verbatim instead of summarizing it: exact commands and their output, error messages, diffs, file ` +
@@ -386,7 +524,10 @@ const curationSystemPrompt = `You turn part of a coding session into one memory 
 	`Reply in exactly this format, with no extra prose:\n\n` +
 	`<!-- topic: <short kebab-case subject> -->\n` +
 	`<!-- gist: <one line, at most 200 characters> -->\n` +
-	`<page body in Markdown>`
+	`<page body in Markdown>\n` +
+	`<!-- end -->\n\n` +
+	`The last line must be exactly ` + "`<!-- end -->`" + `, after the page body. It is the only proof that the ` +
+	`page was not cut off by the output limit; a reply without it is discarded.`
 
 // thinkingContent concatenates the thinking blocks of a message.
 func thinkingContent(message pi.Message) string {
@@ -470,6 +611,13 @@ func parseCuration(text string) (ctxstore.Curation, error) {
 		}
 	}
 	curation.Body = strings.TrimSpace(body)
+	// The body must end with the end marker; no marker at all, or text after
+	// it, means the reply was cut off or kept going and is not a complete page
+	// (task 025).
+	if !strings.HasSuffix(curation.Body, curationEndMarker) {
+		return ctxstore.Curation{}, fmt.Errorf("%w: the reply does not end with %s", errCurationTruncated, curationEndMarker)
+	}
+	curation.Body = strings.TrimSpace(strings.TrimSuffix(curation.Body, curationEndMarker))
 	if curation.Body == "" {
 		return ctxstore.Curation{}, errors.New("memory curation had no body")
 	}

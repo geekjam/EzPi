@@ -408,7 +408,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
 | `tool_start` | `name`、`args` | 命令开始 |
 | `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
-| `memory_curate_start` / `memory_curated` / `memory_curate_failed` | 估算 token、页面路径、归档路径、错误 | 上下文跨过策展阈值时 |
+| `memory_curate_start` / `memory_curated` / `memory_curate_failed` | 估算 token、页面路径、归档路径、错误；失败带 `usage` 与 `paused` | 上下文跨过策展阈值时 |
 | `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |
 | `result` | `status`、`summary`、`session`、`model`、`usage` | 最后 |
 
@@ -495,7 +495,9 @@ cmd/ezpi
 
 - **页面正文不占上下文窗口**，所以可以逐字保留命令输出、diff、报错原文与决策理由；指针只带主题、token 量与一行 gist，模型按需再读页面。主题由模型给出、框架 slug 化成 `[a-z0-9-]`，重名追加 `-2`、`-3`。
 - `memory/INDEX.md` 是页面的总索引（`| page | source | gist |`）；索引写失败不影响策展，下次可由页面重建。外置前的完整 `context.json` 归档到 `outputs/memory-archive-<ts>.json`。
+- 页面必须以 `<!-- end -->` 结尾：提示词把这一行定为正文的最后一行，框架剥掉它后落页。标记缺失、标记后还有内容，或 provider 报 `stop_reason=length`，都判为截断——**不落页、不动上下文**。判定偏严是有意的：漏判会静默丢掉页面尾巴，误判只是多花一次调用。
 - 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。替换结果在落页**之前**先过 `pi.SanitizeForRequest` 与 `Context.Validate`：被裁区间以 tool result 收尾时，cut 会把配对的 tool call 一并留在尾部（找不到配对则整轮保留），所以不会产生「孤儿 tool result」。
+- 失败的策展也计费：空文本、截断、解析失败，以及调用之后的拒绝（`ErrNotShrinking`、校验、写页失败）都带着本次 usage 回传，计入状态行、`max_cost_usd`、journal（含 `stop_reason`）与 `--json` 的 `memory_curate_failed`。连续 2 次自动策展失败后暂停自动策展，直到上下文再增长 `max(窗口/20, 4096)` token 或用户执行 `/compact`；暂停状态由失败事件提示（`paused` / TUI 文案）。
 - **离开分支**：在 `/tree` 里把位置移到别的分支时，选择 `No summary` 只移动；选择 `Curate the branch into a memory page` 会把离开的整段分支策展成一页记忆（同一套页面 / INDEX / 归档规则），并在**原分支点**下追加一条 `custom_message` 指针（`customType: ezpi.branch`，`display:false`），模型看得到指针、读得到页面。位置本身由隐藏的 `ezpi.tree` `custom` 标记持久化：重开会话仍在原处，标记不进 `context.json`、也不显示在树里。
 - 默认口径（256k 基准）：未声明窗口的模型按 262144 估算，`reserveTokens` 32768、`keepRecentTokens` 40000，即策展阈值 229376（87.5%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
 - 阈值判据优先用 provider 真实回报的 usage：`锚点 + 锚点之后消息的字符估算`（锚点取 `context.json` 里最后一条有效 assistant 的 `totalTokens`，与 pi 的 `calculateContextTokens` 同义）。新会话或没有可用报告时退回全量字符估算，并补上 system 提示词与工具声明的估算——它们随请求单独发送，不在 `context.json` 里。压缩后保留尾部的 usage 会被清空，`/tree` 导航重建上下文时、以及 resume 时 `context.json` 不存在由会话 JSONL 重建时，也会清掉最后一次 compaction 之前的 usage，避免拿描述旧上下文的报告当锚点。
