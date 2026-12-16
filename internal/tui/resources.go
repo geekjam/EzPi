@@ -1,6 +1,6 @@
 package tui
 
-import "github.com/cnjam/ezpi/internal/keymap"
+import "github.com/geekjam/ezpi/internal/keymap"
 
 // SkillInfo is one discovered skill shown by /skills and the startup header.
 type SkillInfo struct {

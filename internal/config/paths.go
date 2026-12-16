@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // AgentDirOptions configures AgentDir (Standards.md §3.2).

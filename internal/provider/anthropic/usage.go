@@ -1,6 +1,6 @@
 package anthropic
 
-import "github.com/cnjam/ezpi/internal/pi"
+import "github.com/geekjam/ezpi/internal/pi"
 
 // wireUsage is the Anthropic usage object. Cache reads and cache writes are
 // reported separately from input tokens; they map 1:1 onto pi's Usage fields

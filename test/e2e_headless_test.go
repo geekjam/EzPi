@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/cli"
-	"github.com/cnjam/ezpi/internal/headless"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/provider/fake"
+	"github.com/geekjam/ezpi/internal/cli"
+	"github.com/geekjam/ezpi/internal/headless"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider/fake"
 )
 
 func TestHeadlessJSONAndPrint(t *testing.T) {

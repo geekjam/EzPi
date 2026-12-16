@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	ctxstore "github.com/cnjam/ezpi/internal/context"
-	"github.com/cnjam/ezpi/internal/meter"
+	ctxstore "github.com/geekjam/ezpi/internal/context"
+	"github.com/geekjam/ezpi/internal/meter"
 
-	"github.com/cnjam/ezpi/internal/log"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/provider/fake"
-	"github.com/cnjam/ezpi/internal/tool"
-	"github.com/cnjam/ezpi/internal/tool/bash"
+	"github.com/geekjam/ezpi/internal/log"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider/fake"
+	"github.com/geekjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool/bash"
 )
 
 func bashToolForTest(t *testing.T, dir, contextPath string) *bash.Bash {

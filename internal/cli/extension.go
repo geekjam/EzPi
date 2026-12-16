@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/agent"
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/ext"
-	"github.com/cnjam/ezpi/internal/keymap"
-	"github.com/cnjam/ezpi/internal/prompt"
-	"github.com/cnjam/ezpi/internal/tui"
-	"github.com/cnjam/ezpi/internal/tui/render"
+	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/ext"
+	"github.com/geekjam/ezpi/internal/keymap"
+	"github.com/geekjam/ezpi/internal/prompt"
+	"github.com/geekjam/ezpi/internal/tui"
+	"github.com/geekjam/ezpi/internal/tui/render"
 )
 
 // extEnv is what the interface layer hands the extension host: the component

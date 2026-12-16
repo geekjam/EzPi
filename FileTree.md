@@ -10,7 +10,7 @@
 
 ```text
 ezpi/
-├── go.mod                        # module github.com/cnjam/ezpi
+├── go.mod                        # module github.com/geekjam/ezpi
 ├── go.sum
 ├── LICENSE                       # MIT
 ├── README.md                     # 项目说明（入口文档）

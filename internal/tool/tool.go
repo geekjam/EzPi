@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider"
 )
 
 // Result is the outcome of one tool call.

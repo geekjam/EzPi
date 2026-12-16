@@ -1,6 +1,6 @@
 package meter
 
-import "github.com/cnjam/ezpi/internal/pi"
+import "github.com/geekjam/ezpi/internal/pi"
 
 // Pricing resolves the per-million-token USD rates for a model. Resolution
 // order (README.md §4.4): models.json cost -> built-in table ->

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // runTurn performs one model request, including retries. It reports the number

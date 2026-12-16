@@ -9,7 +9,7 @@ import (
 
 	"modernc.org/quickjs"
 
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // Tool is one tool contributed by a JavaScript extension.

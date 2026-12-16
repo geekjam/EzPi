@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // Memory curation sentinel errors.

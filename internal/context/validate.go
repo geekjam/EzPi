@@ -3,7 +3,7 @@ package context
 import (
 	"fmt"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // Validate checks the structural invariants from Standards.md §7.1. Tool call

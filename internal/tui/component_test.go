@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/cnjam/ezpi/internal/keymap"
+	"github.com/geekjam/ezpi/internal/keymap"
 )
 
 func TestComponentsBridgeMountsAndCloses(t *testing.T) {

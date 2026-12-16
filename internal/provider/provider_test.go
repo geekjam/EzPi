@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 type stubProvider struct{ options Options }

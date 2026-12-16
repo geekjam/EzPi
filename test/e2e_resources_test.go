@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/cli"
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/cli"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // captureProvider wraps the static Anthropic provider and records the last

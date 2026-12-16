@@ -21,7 +21,7 @@ import (
 
 	"modernc.org/quickjs"
 
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 //go:embed builtin/*.js

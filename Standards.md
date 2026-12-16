@@ -7,7 +7,7 @@
 | 项 | 规定 |
 |---|---|
 | Go | `go.mod` 写 `go 1.26`（`charm.land` 系依赖的下限）；CI 用最新稳定版构建，额外跑一次 1.26 |
-| 模块路径 | `github.com/cnjam/ezpi`（初始化时可一次性改掉，之后不再变） |
+| 模块路径 | `github.com/geekjam/ezpi`（初始化时可一次性改掉，之后不再变） |
 | 格式化 | `gofmt -l .` 必须为空；CI 强制 |
 | 静态检查 | `go vet ./...` + `staticcheck ./...`；CI 强制 |
 | 测试 | `go test -race ./...`；Windows / macOS / Linux 三平台 CI |

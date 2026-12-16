@@ -5,8 +5,8 @@ package agent
 import (
 	"time"
 
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // EventType identifies one agent event.

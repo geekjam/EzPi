@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/mcp"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/mcp"
 )
 
 func printMCPUsage(w io.Writer) {

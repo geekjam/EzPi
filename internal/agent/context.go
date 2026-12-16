@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	ctxstore "github.com/cnjam/ezpi/internal/context"
-	"github.com/cnjam/ezpi/internal/log"
-	"github.com/cnjam/ezpi/internal/meter"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
+	ctxstore "github.com/geekjam/ezpi/internal/context"
+	"github.com/geekjam/ezpi/internal/log"
+	"github.com/geekjam/ezpi/internal/meter"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
 )
 
 // initContext opens (and seeds) context.json when the run uses model-managed

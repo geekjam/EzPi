@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // FrameInterval is how fast the working line's star animates. It is the only

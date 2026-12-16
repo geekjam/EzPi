@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/text"
-	"github.com/cnjam/ezpi/internal/tui/render"
+	"github.com/geekjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/tui/render"
 )
 
 // EntryKind identifies one transcript block.

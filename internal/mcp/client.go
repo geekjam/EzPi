@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 // ProtocolVersion is the MCP revision ezpi announces during initialize.

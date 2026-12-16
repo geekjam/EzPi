@@ -3,7 +3,7 @@ package cli
 import (
 	"path/filepath"
 
-	"github.com/cnjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 // utf8ConsoleCodePage is the Windows console code page for UTF-8.

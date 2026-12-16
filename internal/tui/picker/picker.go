@@ -8,7 +8,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // Colors is the subset of the TUI theme the pickers need.

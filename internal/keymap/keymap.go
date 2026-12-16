@@ -7,7 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/cnjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 // implemented reports whether ezpi has code for an action id. Overrides for

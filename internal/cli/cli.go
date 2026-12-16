@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // Streams are the process streams a command reads from and writes to.

@@ -3,7 +3,7 @@ package headless
 import (
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/agent"
 )
 
 func TestToolLine(t *testing.T) {

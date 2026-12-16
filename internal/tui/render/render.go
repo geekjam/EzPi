@@ -9,7 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // Colors is the subset of tui.Theme that the renderer needs.

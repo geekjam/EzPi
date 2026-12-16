@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider"
 )
 
 // ErrIdleTimeout reports a stream that produced no SSE bytes within the idle

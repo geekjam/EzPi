@@ -8,8 +8,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // TreeFilter selects which session entries the tree shows (pi's treeFilterMode).

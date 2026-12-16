@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // ExtensionHooks receives extension lifecycle events (README.md §7.2). Every

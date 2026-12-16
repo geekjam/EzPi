@@ -6,7 +6,7 @@ import (
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // Markdown renders assistant text with glamour, mapping pi's markdown theme

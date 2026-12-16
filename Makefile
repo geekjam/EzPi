@@ -2,7 +2,7 @@
 GO ?= go
 BIN ?= ezpi
 VERSION ?= 0.1.0-dev
-LDFLAGS := -s -w -X github.com/cnjam/ezpi/internal/version.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/geekjam/ezpi/internal/version.Version=$(VERSION)
 
 .PHONY: build test race vet fmt lint
 

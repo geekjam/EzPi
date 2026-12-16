@@ -3,7 +3,7 @@ package ext
 import (
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // displayWidth reports the number of terminal cells s occupies. ANSI escape

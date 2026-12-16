@@ -10,10 +10,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/agent"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/tool"
-	"github.com/cnjam/ezpi/internal/tui/render"
+	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tui/render"
 )
 
 // newTestApp builds just enough App for event handling: no Host and no Runner,

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // maxToolNameLen is the longest tool name the provider APIs accept

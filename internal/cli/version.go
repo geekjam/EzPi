@@ -3,7 +3,7 @@ package cli
 import (
 	"fmt"
 
-	"github.com/cnjam/ezpi/internal/version"
+	"github.com/geekjam/ezpi/internal/version"
 )
 
 // cmdVersion prints the version and, when injected at build time, the commit.

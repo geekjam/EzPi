@@ -13,13 +13,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/agent"
-	"github.com/cnjam/ezpi/internal/keymap"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/text"
-	"github.com/cnjam/ezpi/internal/tui/picker"
-	"github.com/cnjam/ezpi/internal/tui/render"
+	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/keymap"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/tui/picker"
+	"github.com/geekjam/ezpi/internal/tui/render"
 )
 
 // Runner is the agent loop as the TUI sees it. *agent.Agent implements it.

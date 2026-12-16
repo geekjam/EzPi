@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/log"
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/log"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 const sessionsUsageText = `Usage: ezpi sessions list [--json]

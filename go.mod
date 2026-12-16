@@ -1,4 +1,4 @@
-module github.com/cnjam/ezpi
+module github.com/geekjam/ezpi
 
 go 1.26.0
 

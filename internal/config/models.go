@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // SupportedAPIs lists the provider APIs ezpi implements (Standards.md §5.3).

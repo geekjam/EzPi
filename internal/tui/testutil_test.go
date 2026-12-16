@@ -6,8 +6,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/tui/picker"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/tui/picker"
 )
 
 var ansiPattern = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")

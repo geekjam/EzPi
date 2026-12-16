@@ -6,8 +6,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
 )
 
 // Step describes one model call. Events are emitted in this order: thinking,

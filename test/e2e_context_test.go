@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/agent"
-	ctxstore "github.com/cnjam/ezpi/internal/context"
-	"github.com/cnjam/ezpi/internal/headless"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/provider/fake"
-	"github.com/cnjam/ezpi/internal/tool"
-	"github.com/cnjam/ezpi/internal/tool/bash"
+	"github.com/geekjam/ezpi/internal/agent"
+	ctxstore "github.com/geekjam/ezpi/internal/context"
+	"github.com/geekjam/ezpi/internal/headless"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider/fake"
+	"github.com/geekjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool/bash"
 )
 
 // TestE2EMemoryOffload drives a full agent run that crosses the curation

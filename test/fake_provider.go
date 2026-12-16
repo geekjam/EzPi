@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/agent"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/provider/fake"
-	"github.com/cnjam/ezpi/internal/tool"
-	"github.com/cnjam/ezpi/internal/tool/bash"
+	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider/fake"
+	"github.com/geekjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool/bash"
 )
 
 // resolveTestShell finds bash or skips the test with a clear message.

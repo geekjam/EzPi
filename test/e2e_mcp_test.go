@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/agent"
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/mcp"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/prompt"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/provider/fake"
-	"github.com/cnjam/ezpi/internal/tool"
-	"github.com/cnjam/ezpi/internal/tool/bash"
+	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/mcp"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/prompt"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider/fake"
+	"github.com/geekjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool/bash"
 )
 
 // TestMCPFakeServer is the fake stdio MCP server. The test binary re-executes

@@ -6,7 +6,7 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider"
 )
 
 // RetryPolicy controls retries for rate-limit, transient, and network errors

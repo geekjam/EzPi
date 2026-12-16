@@ -11,7 +11,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/cnjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 func printAuthUsage(w io.Writer) {

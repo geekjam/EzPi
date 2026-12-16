@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/ext"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/ext"
 )
 
 func TestStartExtensionsLoadsBuiltinAndRespectsDisabled(t *testing.T) {

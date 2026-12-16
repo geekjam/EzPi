@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // ToolCall is the data the transcript keeps for one tool invocation.

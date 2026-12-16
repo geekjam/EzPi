@@ -13,7 +13,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 //go:embed themes/*.json

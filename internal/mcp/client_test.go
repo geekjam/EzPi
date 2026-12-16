@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 // TestMCPStdioHelper is the fake stdio server. The test binary re-executes

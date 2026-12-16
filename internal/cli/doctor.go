@@ -11,11 +11,11 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/ext"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/version"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/ext"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/version"
 )
 
 func printDoctorUsage(w io.Writer) {

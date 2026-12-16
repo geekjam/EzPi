@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/cnjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 func printSkillsUsage(w io.Writer) {

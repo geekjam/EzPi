@@ -9,10 +9,10 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/text"
-	"github.com/cnjam/ezpi/internal/tui/picker"
-	"github.com/cnjam/ezpi/internal/tui/render"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/tui/picker"
+	"github.com/geekjam/ezpi/internal/tui/render"
 )
 
 const hostileCorpusDir = "../../testdata/tui/hostile"

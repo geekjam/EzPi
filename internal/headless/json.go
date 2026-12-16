@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/cnjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/agent"
 )
 
 // JSONSchema is the schema version of the --json event stream.

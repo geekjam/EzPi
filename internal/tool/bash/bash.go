@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 const (

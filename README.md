@@ -75,11 +75,11 @@ Windows 上启动时会把控制台代码页切到 UTF-8（`chcp 65001`），并
 
 ```bash
 # 方式一：从模块安装
-go install github.com/cnjam/ezpi/cmd/ezpi@latest
+go install github.com/geekjam/ezpi/cmd/ezpi@latest
 
 # 方式二：从源码构建
-git clone https://github.com/cnjam/ezpi
-cd ezpi
+git clone https://github.com/geekjam/EzPi
+cd EzPi
 make build        # 等价于 go build -trimpath -ldflags "-s -w …" -o ezpi ./cmd/ezpi
 ```
 

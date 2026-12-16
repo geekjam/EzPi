@@ -3,7 +3,7 @@ package render
 import (
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // noteGlyph introduces a transcript note (turn summary, interrupt notice).

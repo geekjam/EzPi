@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/cnjam/ezpi/internal/cli"
+	"github.com/geekjam/ezpi/internal/cli"
 )
 
 func main() {

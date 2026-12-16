@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"unicode"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // Per-message and per-image overheads used by the estimator.

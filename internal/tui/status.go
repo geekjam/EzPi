@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/meter"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/meter"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // Status is the data behind the two bottom lines: the working directory and

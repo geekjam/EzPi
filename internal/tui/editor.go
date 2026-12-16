@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 const (

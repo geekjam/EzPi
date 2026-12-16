@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // Store owns the live context: the last validated version of context.json.

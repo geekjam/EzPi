@@ -3,7 +3,7 @@ package version
 
 // The variables below are overridden at link time, for example:
 //
-//	go build -ldflags "-X github.com/cnjam/ezpi/internal/version.Version=v1.2.3"
+//	go build -ldflags "-X github.com/geekjam/ezpi/internal/version.Version=v1.2.3"
 var (
 	// Version is the human readable release version.
 	Version = "0.1.0-dev"

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider"
 )
 
 func TestRetryDelay(t *testing.T) {

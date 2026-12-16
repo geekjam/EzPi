@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 func TestEstimate(t *testing.T) {

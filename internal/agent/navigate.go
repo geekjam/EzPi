@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	ctxstore "github.com/cnjam/ezpi/internal/context"
-	"github.com/cnjam/ezpi/internal/log"
-	"github.com/cnjam/ezpi/internal/pi"
+	ctxstore "github.com/geekjam/ezpi/internal/context"
+	"github.com/geekjam/ezpi/internal/log"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // ErrAlreadyThere reports a navigation to the session's current position.

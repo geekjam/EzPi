@@ -5,8 +5,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/cnjam/ezpi/internal/keymap"
-	"github.com/cnjam/ezpi/internal/text"
+	"github.com/geekjam/ezpi/internal/keymap"
+	"github.com/geekjam/ezpi/internal/text"
 )
 
 // dockedTranscriptRows is how many rows of output stay visible above a docked

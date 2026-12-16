@@ -10,7 +10,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/cnjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/agent"
 )
 
 // Print runs the agent and writes the process log to errOut and the final

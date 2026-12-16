@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/cnjam/ezpi/internal/tool"
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // hookReply is what __ezpiEmit returns: the merged reply of every handler.

@@ -10,8 +10,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/cnjam/ezpi/internal/ext"
-	"github.com/cnjam/ezpi/internal/tui"
+	"github.com/geekjam/ezpi/internal/ext"
+	"github.com/geekjam/ezpi/internal/tui"
 )
 
 // presenter adapts tui.Components to ext.UI, mirroring internal/cli. It also

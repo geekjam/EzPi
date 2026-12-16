@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cnjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/pi"
 )
 
 // Journal writes journal.jsonl: one JSON line per model call and per

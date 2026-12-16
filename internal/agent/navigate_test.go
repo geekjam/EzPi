@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	ctxstore "github.com/cnjam/ezpi/internal/context"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/provider"
-	"github.com/cnjam/ezpi/internal/provider/fake"
+	ctxstore "github.com/geekjam/ezpi/internal/context"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/provider"
+	"github.com/geekjam/ezpi/internal/provider/fake"
 )
 
 // twoTurnTreeAgent runs two turns (user/assistant each) and returns the agent,

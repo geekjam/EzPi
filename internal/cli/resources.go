@@ -3,10 +3,10 @@ package cli
 import (
 	"path/filepath"
 
-	"github.com/cnjam/ezpi/internal/config"
-	"github.com/cnjam/ezpi/internal/pi"
-	"github.com/cnjam/ezpi/internal/prompt"
-	"github.com/cnjam/ezpi/internal/tui"
+	"github.com/geekjam/ezpi/internal/config"
+	"github.com/geekjam/ezpi/internal/pi"
+	"github.com/geekjam/ezpi/internal/prompt"
+	"github.com/geekjam/ezpi/internal/tui"
 )
 
 // resourceSet is everything discovered from the agent directory and the
