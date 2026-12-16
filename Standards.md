@@ -20,15 +20,18 @@
 | 依赖 | 用途 | 许可证 |
 |---|---|---|
 | `charm.land/bubbletea/v2` `v2.3.0` | TUI 事件循环 | MIT |
-| `charm.land/bubbles/v2` `v2.2.2` | viewport、textarea、list 等组件 | MIT |
 | `charm.land/lipgloss/v2` `v2.1.1` | 样式与布局 | MIT |
 | `charm.land/glamour/v2` `v2.1.0` | Markdown 渲染（自带 goldmark/chroma/bluemonday） | MIT |
-| `github.com/mattn/go-runewidth` `v0.0.31`（`rivo/uniseg` 为其上游） | 东亚宽字符宽度 | MIT |
+| `github.com/charmbracelet/x/ansi` `v0.12.0` | 显示宽度（`StringWidthWc`/`WcWidth`）、SGR 剥离与序列解码，`internal/text` 的唯一宽度口径 | MIT |
 | `golang.org/x/term` `v0.44.0` | `ezpi auth set` 的终端隐藏输入（间接依赖 `golang.org/x/sys`） | BSD-3-Clause |
 | `modernc.org/quickjs` `v0.28.0` | 内嵌 QuickJS：执行纯 JS 扩展（无 cgo，附 `libquickjs`/`libc`/`mathutil`/`memory` 等纯 Go 间接依赖） | BSD-3-Clause |
 
 `charm.land/*` 是 Charmbracelet v2 的正式模块路径（`github.com/charmbracelet/*/v2` 已归档）；
 v2 的 `go` 指令下限是 1.26，因此 `go.mod` 与 CI 同步升到 1.26。
+
+宽度一律走 `github.com/charmbracelet/x/ansi`（§9.2）：`internal/text` 直接 import 它，`go-runewidth`/`rivo/uniseg`
+只作为它的上游出现在 `go.mod` 的间接块里，本仓库不直接 import，也不要为了量宽度再把它们提成直接依赖。
+`charm.land/bubbles/v2` 已无使用者（view 组件全部自写），从 `go.mod` 移除，重新引入需先在本节登记理由与许可证。
 
 > CI 尚未落地：仓库里没有 `.github/workflows/`，上述“CI 强制”项目前靠本地 `make fmt / vet / race / lint` 与发布前手工跑。
 

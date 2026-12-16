@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### 文档
+
+- 依赖表与 `go.mod` 对齐：`go mod tidy` 把已不再直接导入的 `github.com/mattn/go-runewidth` 降为间接依赖
+  （宽度口径早已统一到 `internal/text` 的 `ansi.WcWidth`，它只是 `charmbracelet/x/ansi` 的上游）；
+  Standards §1.1 移除已无使用者的 `charm.land/bubbles/v2`，登记实际直接依赖 `github.com/charmbracelet/x/ansi`。
+
 ## [0.6.0] - 2026-12-16
 
 ### 新增
