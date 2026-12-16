@@ -241,7 +241,7 @@ type Stream interface {
 
 | 规则 | 说明 |
 |---|---|
-| thinking 签名 | Anthropic 的 `thinkingSignature`、Responses 的 `reasoning` 项必须原样保存并在下一轮回放；丢失签名会导致 400 |
+| thinking 签名 | Anthropic 的 `thinkingSignature`、Responses 的 `reasoning` 项必须原样保存并在下一轮回放；丢失签名会导致 400。签名是「这个模型、这次对话」签发的回放令牌，所以只在 `provider`+`api`+`model` 三者全等时回放：请求边界 `pi.SanitizeForModel` 丢弃别的模型（`/model`、`-r --model`）产出的 thinking 块，`context.json` 里的块一个不删（task 032） |
 | usage 归一 | 各协议字段映射到 pi 的 `Usage`；缓存命中映射到 `cacheRead`，缓存写入映射到 `cacheWrite`。OpenAI 的 `prompt_tokens`/`input_tokens` 含缓存命中，映射时从 `input` 中扣除，保证 `input + cacheRead + cacheWrite` 是真实输入总量 |
 | 错误分类 | `auth`、`quota`、`invalid_request`、`rate_limit`、`transient`、`network`、`context_overflow`；只有 `rate_limit`/`transient`/`network` 重试 |
 | 重试 | 指数退避，起始 200ms，±10% 抖动，尊重 `Retry-After`（秒或 HTTP 日期），上限取 `settings.retry.*` |
@@ -322,7 +322,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - assistant 消息在 `context.json` 里只要求 `role`、`content`、`timestamp`；`api`、`provider`、`model`、`usage`、`stopReason` 由框架在写入会话 JSONL 时补齐。
 - 首次创建：从会话树按 pi 语义（含 compaction 的 `firstKeptEntryId`）投影；之后不再自动重建。
 - 校验：角色合法、assistant 内容非空、`toolResult.toolCallId` 必须指向前文出现过的某个 toolCall id（集合判定，重复与空 id 都算出现过）、图片块按模型 `input` 能力裁剪。**`toolCall.id` 的存在性与唯一性不校验**：provider 给的 id 不可信（中转代理会按「工具名 + 参数」的哈希生成，同一调用出现两次就是同一个 id），provider 也接受重复 id 的回放——把唯一性当加载门槛只会让能跑的会话永远不能 resume（task 031）。provider 可能以 `stop` 结束一个没有任何内容块的回合（例如代理只回传了 stop），这类空 assistant 消息只留在会话 JSONL 供界面显示：`Store.Append` 不写入 `context.json`，`Normalize` 在加载/替换时丢弃并回写修复后的文件，使已存在的坏文件仍可 resume。
-- 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时**归一化并去重 tool call id**（`[A-Za-z0-9_-]` 以外换 `_`、截到 64 字符；同一请求内重复的追加 `_2`/`_3`，空的生成 `call_<n>`；toolCall 与配对的 toolResult 同步改名；确定性且幂等，**不写回 `context.json`**），补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult、`aborted`/`error` 的 assistant 消息与内容为空的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall。
+- 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时**归一化并去重 tool call id**（`[A-Za-z0-9_-]` 以外换 `_`、截到 64 字符；同一请求内重复的追加 `_2`/`_3`，空的生成 `call_<n>`；toolCall 与配对的 toolResult 同步改名；确定性且幂等，**不写回 `context.json`**），补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult、`aborted`/`error` 的 assistant 消息与内容为空的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall。跨模型规则只在请求边界生效（`pi.SanitizeForModel`，与 pi 的 `isSameModel` 同义）：assistant 消息记的 `provider`/`api`/`model` 与本次目标三元组不等（含任一为空）时丢掉该消息的全部 thinking 块，`text`/`toolCall` 与配对不变；持久化路径（播种、`/tree` 导航、策展）仍只走结构修复，历史一个块都不删。
 - 备份：`Store.Replace` 前把当前版本原子写到 `context.bak.json`。
 - 事件：策展相关事件见 §7.3；`context_edit` 已移除。
 

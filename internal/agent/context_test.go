@@ -467,6 +467,103 @@ func TestRunRepairsDuplicateToolCallIDs(t *testing.T) {
 	}
 }
 
+// TestRunDropsForeignModelThinking resumes a context.json that holds thinking
+// blocks from two models (task 032): the current model's blocks are replayed,
+// the other model's are not, and the stored file keeps both.
+func TestRunDropsForeignModelThinking(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	stored := ctxstore.New()
+	thinking := func(text, signature string) pi.ContentBlock {
+		block := pi.NewThinkingBlock(text, signature)
+		block.EncryptedContent = "enc-" + signature
+		block.ID = "rs-" + signature
+		return block
+	}
+	ownCall := pi.NewAssistantMessage(
+		thinking("own reasoning", "sig-own"),
+		pi.NewToolCallBlock("call_1", "bash", map[string]any{"command": "echo hi"}),
+	)
+	ownCall.Provider, ownCall.API, ownCall.Model = "fake", "fake", "fake-model"
+	ownCall.StopReason = pi.StopReasonToolUse
+	foreign := pi.NewAssistantMessage(
+		thinking("foreign reasoning", "sig-foreign"),
+		pi.NewTextBlock("foreign answer"),
+	)
+	foreign.Provider, foreign.API, foreign.Model = "other", "other-api", "other-model"
+	foreign.StopReason = pi.StopReasonStop
+	stored.Messages = []pi.Message{
+		pi.NewUserMessage("first"),
+		ownCall,
+		pi.NewToolResultMessage("call_1", "bash", "hi", false),
+		foreign,
+		pi.NewUserMessage("again"),
+	}
+	if err := stored.Save(contextPath); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := fake.New(fake.Step{Text: "done"})
+	ag, _ := contextAgent(t, p, dir, contextPath, nil)
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	var ownThinking, foreignThinking int
+	ids := map[string]int{}
+	for _, message := range requests[0].Messages {
+		switch message.Role {
+		case pi.RoleAssistant:
+			for _, block := range message.Content {
+				switch block.Type {
+				case pi.BlockThinking:
+					switch block.ThinkingSignature {
+					case "sig-own":
+						ownThinking++
+					case "sig-foreign":
+						foreignThinking++
+					}
+				case pi.BlockToolCall:
+					ids[block.ID]++
+				}
+			}
+		case pi.RoleToolResult:
+			ids[message.ToolCallID]--
+		}
+	}
+	if ownThinking != 1 {
+		t.Errorf("current model thinking = %d, want 1", ownThinking)
+	}
+	if foreignThinking != 0 {
+		t.Errorf("foreign model thinking = %d, want 0", foreignThinking)
+	}
+	if len(ids) != 1 || ids["call_1"] != 0 {
+		t.Errorf("tool call ids = %v, want one balanced pair", ids)
+	}
+	// The stored context is not rewritten: both thinking blocks are still on
+	// disk, so switching back to the other model replays them again.
+	reloaded, err := ctxstore.Load(contextPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	storedSignatures := map[string]int{}
+	for _, message := range reloaded.Messages {
+		for _, block := range message.Content {
+			if block.Type == pi.BlockThinking {
+				storedSignatures[block.ThinkingSignature]++
+			}
+		}
+	}
+	if storedSignatures["sig-own"] != 1 || storedSignatures["sig-foreign"] != 1 {
+		t.Errorf("stored thinking signatures = %v, want both models kept", storedSignatures)
+	}
+	if len(reloaded.Messages) != 7 {
+		t.Errorf("context messages = %d, want 7 (5 seeded + prompt + reply)", len(reloaded.Messages))
+	}
+}
+
 // TestRunResumeDropsAbortedAssistant covers a resumed session whose last
 // assistant turn was aborted: it stays in the session but never reaches
 // context.json or a request.

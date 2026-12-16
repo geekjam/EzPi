@@ -94,13 +94,22 @@ func (a *Agent) seedMeter() {
 }
 
 // requestMessages returns the messages for the next model request. Both paths
-// run the provider-boundary repair so a tool call always has a result
-// (pi.SanitizeForRequest).
+// run the provider-boundary repair so a tool call always has a result, and the
+// cross-model rule drops thinking blocks produced by another model (task 032):
+// a signature or encrypted reasoning payload is only valid for the model that
+// issued it, so after a /model switch the old assistant turns keep their text
+// and tool calls but lose their thinking blocks. The stored history is not
+// touched; the blocks are still there if the original model comes back.
 func (a *Agent) requestMessages() []pi.Message {
-	if a.ctx != nil {
-		return pi.SanitizeForRequest(a.ctx.Current.Messages)
+	target := pi.ModelRef{
+		Provider: a.options.Provider.ID(),
+		API:      a.options.Provider.API(),
+		Model:    a.options.Model.ID,
 	}
-	return pi.SanitizeForRequest(a.history)
+	if a.ctx != nil {
+		return pi.SanitizeForModel(a.ctx.Current.Messages, target)
+	}
+	return pi.SanitizeForModel(a.history, target)
 }
 
 // addMessage appends to the request context (or the in-memory history when

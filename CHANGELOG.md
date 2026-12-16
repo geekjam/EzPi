@@ -78,6 +78,14 @@
 
 ### 修复
 
+- 换模型后旧 thinking 块不再发给新模型：`/model` 或 `ezpi -r <id> --model X` 换模型后，历史 assistant
+  消息里带签名 / 加密载荷的 `thinking` 块仍被原样重放（Anthropic 的 `thinking` 块、Responses 的
+  `reasoning` 项），签名只对签发它的模型有效，轻则 400、重则整段历史被拒。新增
+  `pi.SanitizeForModel`（与 pi 的 `isSameModel` 同义）：assistant 消息记录的 `provider`/`api`/`model`
+  三元组与本次目标不全等（含任一为空）时丢掉该消息的 thinking 块，`text` 与 toolCall/toolResult
+  配对不变；`agent.requestMessages` 传入目标三元组。持久化路径（`context.json` 播种、`/tree` 导航、
+  策展）仍只走 `pi.SanitizeForRequest` 的结构修复，`context.json` 不删块、不写回，换回原模型即可
+  继续回放；同模型请求的输出与改动前逐字段相同。
 - 中转代理按内容哈希发 tool call id 时，同一工具用相同参数调两次会拿到同一个 id，`context.Validate`
   的全局唯一检查随即把整份 `context.json` 判非法，之后每次 `Run` 与 `/resume` 都在加载时报
   `message N: duplicate tool call id ...`（会话能跑完那一轮，却再也打不开）。现在加载只查结构

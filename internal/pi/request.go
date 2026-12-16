@@ -16,6 +16,12 @@ const maxToolCallIDLength = 64
 // malformed, so this is the last safety net before sending; context.Validate
 // deliberately stays permissive (Standards.md §7.1).
 //
+// This is the structural repair, shared by the request boundary and the
+// persistence paths (seeding InitialHistory into context.json, /tree
+// navigation, curation); it never looks at which model produced a message. A
+// request built for a specific model goes through SanitizeForModel, which adds
+// the cross-model thinking rule on top.
+//
 // The rules mirror pi-ai's transform-messages.js and the adapters'
 // normalizeToolCallId:
 //
@@ -108,6 +114,85 @@ func SanitizeForRequest(messages []Message) []Message {
 	}
 	flush()
 	return out
+}
+
+// ModelRef identifies the model a request is addressed to: the same triple an
+// assistant message records (provider id, api name, model id). The zero value
+// means "unknown": no cross-model filtering is applied.
+type ModelRef struct {
+	Provider string
+	API      string
+	Model    string
+}
+
+// SanitizeForModel is SanitizeForRequest for a request addressed to target:
+// assistant messages produced by another model lose their thinking blocks.
+// A thinking block carries a signature or an encrypted payload that the model
+// issued for this conversation, so replaying it to a different model (a /model
+// switch, or ezpi -r <id> --model X) is rejected at best and poisons the whole
+// history at worst. This mirrors pi's isSameModel rule (pi CHANGELOG #10995).
+//
+// The test is the exact triple: message.Provider == target.Provider &&
+// message.API == target.API && message.Model == target.Model. A message whose
+// recorded triple is empty, and a target with an empty field, count as a
+// different model — the safe direction: drop the reasoning rather than send a
+// signature the model never issued. The zero target disables the cross-model
+// rule and is identical to SanitizeForRequest.
+//
+// Only thinking blocks are dropped; text, tool calls and tool results survive,
+// so the tool-call pairing and the id repair are unaffected. The input is
+// never modified, and the result is deterministic and idempotent.
+func SanitizeForModel(messages []Message, target ModelRef) []Message {
+	if target == (ModelRef{}) {
+		return SanitizeForRequest(messages)
+	}
+	filtered := make([]Message, 0, len(messages))
+	for _, message := range messages {
+		if message.Role == RoleAssistant && !sameModelAs(message, target) {
+			message = withoutThinking(message)
+			if len(message.Content) == 0 {
+				// Nothing left to replay; SanitizeForRequest would drop the
+				// empty assistant turn anyway.
+				continue
+			}
+		}
+		filtered = append(filtered, message)
+	}
+	return SanitizeForRequest(filtered)
+}
+
+// sameModelAs reports whether the assistant message records the target triple.
+// Any empty field makes it a different model (the conservative direction).
+func sameModelAs(message Message, target ModelRef) bool {
+	return message.Provider == target.Provider &&
+		message.API == target.API &&
+		message.Model == target.Model
+}
+
+// withoutThinking returns the message without its thinking blocks, sharing the
+// original when there is nothing to drop. Thinking signatures and the
+// encrypted reasoning payload live on the thinking blocks, so they leave with
+// them.
+func withoutThinking(message Message) Message {
+	thinking := false
+	for _, block := range message.Content {
+		if block.Type == BlockThinking {
+			thinking = true
+			break
+		}
+	}
+	if !thinking {
+		return message
+	}
+	kept := make([]ContentBlock, 0, len(message.Content))
+	for _, block := range message.Content {
+		if block.Type != BlockThinking {
+			kept = append(kept, block)
+		}
+	}
+	message = message.Clone()
+	message.Content = kept
+	return message
 }
 
 // pendingCall is one assistant tool call waiting for its tool result. It

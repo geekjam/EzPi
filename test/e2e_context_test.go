@@ -252,3 +252,117 @@ func TestE2EDuplicateToolCallIDResume(t *testing.T) {
 		t.Errorf("context messages = %d, want 10", len(reloaded.Messages))
 	}
 }
+
+// TestE2ECrossModelThinkingNotReplayed drives a full run against a
+// context.json that holds thinking blocks from another model (task 032): the
+// foreign thinking block must not reach the request, the seeded tool call pair
+// must still be replayed, the new tool call must still run, and the stored
+// context must keep the foreign thinking block.
+func TestE2ECrossModelThinkingNotReplayed(t *testing.T) {
+	shell := resolveTestShell(t)
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	bashTool, err := bash.New(bash.Config{
+		ShellPath:      shell,
+		Dir:            dir,
+		DefaultTimeout: 30 * time.Second,
+		MaxOutputChars: 65536,
+		OutputsDir:     filepath.Join(dir, "outputs"),
+	})
+	if err != nil {
+		t.Fatalf("bash.New: %v", err)
+	}
+	foreignThinking := pi.NewThinkingBlock("foreign reasoning", "sig-foreign")
+	foreignThinking.EncryptedContent = "enc-foreign"
+	call := pi.NewAssistantMessage(
+		foreignThinking,
+		pi.NewToolCallBlock("call_1", "bash", map[string]any{"command": "echo before"}),
+	)
+	call.Provider, call.API, call.Model = "other", "other-api", "other-model"
+	call.StopReason = pi.StopReasonToolUse
+	stored := ctxstore.New()
+	stored.Messages = []pi.Message{
+		pi.NewUserMessage("first"),
+		call,
+		pi.NewToolResultMessage("call_1", "bash", "before", false),
+	}
+	if err := stored.Save(contextPath); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := fake.New(
+		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_2", Name: "bash",
+			Arguments: map[string]any{"command": "echo alive"}}}},
+		fake.Step{Text: "done"},
+	)
+	ag, err := agent.New(agent.Options{
+		Provider: p,
+		Tools:    tool.NewRegistry(bashTool),
+		Model:    provider.Model{ID: "fake-model", API: "fake", MaxTokens: 4096},
+		Session: agent.SessionInfo{
+			Schema: 1, ID: "e2e-cross-model", Path: filepath.Join(dir, "session.jsonl"), Version: 3,
+		},
+		ContextPath:       contextPath,
+		ContextBackupPath: filepath.Join(dir, "context.bak.json"),
+		ArchiveDir:        filepath.Join(dir, "outputs"),
+		MemoryDir:         filepath.Join(dir, "memory"),
+		Retry:             agent.RetryPolicy{Enabled: false},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	// The first request replays the seeded pair without the foreign thinking.
+	pairs := map[string]int{}
+	for _, message := range requests[0].Messages {
+		switch message.Role {
+		case pi.RoleAssistant:
+			for _, block := range message.Content {
+				if block.Type == pi.BlockThinking {
+					t.Errorf("foreign thinking reached the request: %q", block.Thinking)
+				}
+				if block.Type == pi.BlockToolCall {
+					pairs[block.ID]++
+				}
+			}
+		case pi.RoleToolResult:
+			pairs[message.ToolCallID]--
+		}
+	}
+	if len(pairs) != 1 || pairs["call_1"] != 0 {
+		t.Errorf("seeded tool call pairing = %v, want call_1 balanced", pairs)
+	}
+	// The new tool call ran: its result is in the second request.
+	alive := false
+	for _, message := range requests[1].Messages {
+		if message.Role == pi.RoleToolResult && message.ToolCallID == "call_2" &&
+			strings.Contains(message.TextContent(), "alive") {
+			alive = true
+		}
+	}
+	if !alive {
+		t.Errorf("new tool call did not run: %+v", requests[1].Messages)
+	}
+	// The stored context keeps the foreign thinking block: nothing is rewritten.
+	reloaded, err := ctxstore.Load(contextPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	kept := 0
+	for _, message := range reloaded.Messages {
+		for _, block := range message.Content {
+			if block.Type == pi.BlockThinking && block.ThinkingSignature == "sig-foreign" &&
+				block.EncryptedContent == "enc-foreign" {
+				kept++
+			}
+		}
+	}
+	if kept != 1 {
+		t.Errorf("stored foreign thinking blocks = %d, want 1", kept)
+	}
+}

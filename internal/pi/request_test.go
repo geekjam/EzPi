@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -390,4 +391,147 @@ func TestSanitizeForRequestToolCallIDsDeterministic(t *testing.T) {
 	if first[1] != RoleAssistant+":call_1,dup,dup_2" {
 		t.Fatalf("ids = %v", first)
 	}
+}
+
+// thinkingView renders the block types of every message so a test can assert
+// which blocks survived a filter, in order.
+func thinkingView(messages []Message) []string {
+	views := make([]string, 0, len(messages))
+	for _, message := range messages {
+		parts := make([]string, 0, len(message.Content))
+		for _, block := range message.Content {
+			switch block.Type {
+			case BlockThinking:
+				parts = append(parts, "thinking("+block.ThinkingSignature+","+block.EncryptedContent+","+block.ID+")")
+			case BlockText:
+				parts = append(parts, "text("+block.Text+")")
+			case BlockToolCall:
+				parts = append(parts, "toolCall("+block.ID+")")
+			default:
+				parts = append(parts, block.Type)
+			}
+		}
+		if message.Role == RoleToolResult {
+			parts = append(parts, "result("+message.ToolCallID+")")
+		}
+		views = append(views, message.Role+": "+strings.Join(parts, " "))
+	}
+	return views
+}
+
+func thinkingBlock() ContentBlock {
+	block := NewThinkingBlock("deliberating", "sig-abc")
+	block.EncryptedContent = "enc-xyz"
+	block.ID = "rs_1"
+	return block
+}
+
+// TestSanitizeForModel covers the cross-model thinking rule (task 032): a
+// thinking block is only replayed to the model that produced it.
+func TestSanitizeForModel(t *testing.T) {
+	target := ModelRef{Provider: "p", API: "a", Model: "m"}
+
+	owned := func(provider, api, model string, blocks ...ContentBlock) Message {
+		message := NewAssistantMessage(blocks...)
+		message.Provider = provider
+		message.API = api
+		message.Model = model
+		message.StopReason = StopReasonStop
+		return message
+	}
+	triple := func() Message { return owned("p", "a", "m", thinkingBlock(), NewTextBlock("hello")) }
+	toolTurn := func() Message {
+		message := owned("p", "a", "m",
+			thinkingBlock(),
+			NewToolCallBlock("call_1", "bash", map[string]any{"command": "true"}))
+		message.StopReason = StopReasonToolUse
+		return message
+	}
+
+	t.Run("same triple keeps thinking and matches SanitizeForRequest", func(t *testing.T) {
+		input := []Message{NewUserMessage("hi"), triple()}
+		got := SanitizeForModel(input, target)
+		want := SanitizeForRequest(input)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("same-model output differs from SanitizeForRequest:\n got %#v\nwant %#v", got, want)
+		}
+		if view := thinkingView(got); view[1] != "assistant: thinking(sig-abc,enc-xyz,rs_1) text(hello)" {
+			t.Errorf("thinking was not preserved verbatim: %v", view)
+		}
+	})
+
+	for _, test := range []struct {
+		name     string
+		provider string
+		api      string
+		model    string
+	}{
+		{name: "other provider", provider: "p2", api: "a", model: "m"},
+		{name: "other api", provider: "p", api: "a2", model: "m"},
+		{name: "other model", provider: "p", api: "a", model: "m2"},
+		{name: "empty triple", provider: "", api: "", model: ""},
+	} {
+		t.Run(test.name+" drops thinking", func(t *testing.T) {
+			input := []Message{NewUserMessage("hi"), owned(test.provider, test.api, test.model,
+				thinkingBlock(), NewTextBlock("hello"))}
+			got := thinkingView(SanitizeForModel(input, target))
+			want := []string{"user: text(hi)", "assistant: text(hello)"}
+			if strings.Join(got, "|") != strings.Join(want, "|") {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		})
+	}
+
+	t.Run("zero target applies no cross-model rule", func(t *testing.T) {
+		input := []Message{NewUserMessage("hi"), owned("p2", "a2", "m2", thinkingBlock(), NewTextBlock("hello"))}
+		got := SanitizeForModel(input, ModelRef{})
+		if !reflect.DeepEqual(got, SanitizeForRequest(input)) {
+			t.Fatalf("zero target = %v, want SanitizeForRequest", thinkingView(got))
+		}
+	})
+
+	t.Run("thinking-only assistant is dropped whole", func(t *testing.T) {
+		input := []Message{NewUserMessage("hi"), owned("p2", "a", "m", thinkingBlock()), NewUserMessage("again")}
+		got := thinkingView(SanitizeForModel(input, target))
+		want := []string{"user: text(hi)", "user: text(again)"}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("foreign thinking leaves tool pairing intact", func(t *testing.T) {
+		foreign := toolTurn()
+		foreign.Model = "m2"
+		input := []Message{
+			NewUserMessage("hi"),
+			foreign,
+			NewToolResultMessage("call_1", "bash", "ok", false),
+			owned("p", "a", "m", thinkingBlock(), NewTextBlock("done")),
+		}
+		got := SanitizeForModel(input, target)
+		view := thinkingView(got)
+		want := []string{
+			"user: text(hi)",
+			"assistant: toolCall(call_1)",
+			"toolResult: text(ok) result(call_1)",
+			"assistant: thinking(sig-abc,enc-xyz,rs_1) text(done)",
+		}
+		if strings.Join(view, "|") != strings.Join(want, "|") {
+			t.Fatalf("got %v, want %v", view, want)
+		}
+	})
+
+	t.Run("input untouched and idempotent", func(t *testing.T) {
+		input := []Message{NewUserMessage("hi"), toolTurn(), NewToolResultMessage("call_1", "bash", "ok", false),
+			owned("p", "a", "m2", thinkingBlock(), NewTextBlock("bye"))}
+		before := thinkingView(input)
+		first := thinkingView(SanitizeForModel(input, target))
+		if after := thinkingView(input); strings.Join(after, "|") != strings.Join(before, "|") {
+			t.Fatalf("input mutated: %v -> %v", before, after)
+		}
+		second := thinkingView(SanitizeForModel(SanitizeForModel(input, target), target))
+		if strings.Join(second, "|") != strings.Join(first, "|") {
+			t.Fatalf("not idempotent: %v -> %v", first, second)
+		}
+	})
 }
