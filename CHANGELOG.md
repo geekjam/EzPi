@@ -125,6 +125,12 @@
 - 策展返回空正文时，错误信息带上 `stop`、文本/思考块数量、thinking 字符数与输出 token，
   便于定位「思考吃满 maxTokens」这类真实失败（此前只有一句 `memory curation was empty`）。
 
+### 文档
+
+- `README.md` 开头放一张真实的 TUI 截图（`assets/tui.png`，由 `App.View()` 的帧渲染），
+  §3.2 改为指向该图并描述界面结构，原先的纯文本示例随之移除；
+  `FileTree.md` §1 新增 `assets/` 目录说明。
+
 ## [0.5.0] - 2026-12-13
 
 ### 新增

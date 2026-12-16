@@ -16,6 +16,8 @@
 
 ---
 
+![ezpi TUI：一句话让模型改代码并跑测试](assets/tui.png)
+
 ezpi 是一个本地终端 coding agent：你给它一个任务，它自己读文件、改文件、跑命令、整理自己的上下文，直到完成。
 
 它把复杂度收进两个不对称的面：**模型只拿到 `bash`（加上你启用的 MCP 工具）和一段约 200 词的运行时描述**；**你得到完整的 pi 风格 TUI、会话、技能、提示词模板、主题、MCP 与用量/成本状态行**。单个静态二进制，装完即用。
@@ -106,36 +108,9 @@ ezpi init --from-pi                         # 复制 ~/.pi/agent 的配置，不
 
 ### 3.2 TUI 一瞥
 
-```text
-ezpi v0.1.0
-escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
-
-[Context]
-  AGENTS.md, ~/.ezpi/AGENTS.md
-[Skills]
-  ezdoc, ezplan, vision-tools
-[Prompts]
-  /ezask, /ezcommit
-
-给 textkit.py 加一个 word_count 函数，带测试
-
-我先看一下现有代码结构
-
-│ $ ls -la && sed -n '1,80p' textkit.py (timeout 120s)
-│   .. (18 earlier lines, ctrl+o to expand)
-│   textkit.py: 62 lines
-└ 0.3s
-
-◇ Thinking · 4 lines (ctrl+o to expand)
-
-· Worked for 2m 10s · 3 commands
-
-─── ✳  Reading the module... ─────────────────────────────── (1m 12s)
-█
-
-E:\MyWork\textkit
-↑14k ↓206 R1.4k CH10.3% $0.076                                              (anthropic-proxy) claude-sonnet-5 • high
-```
+界面见[文首截图](#ezpi)：一轮完整的交互是中文任务 → 读代码 → 改代码 → 跑测试 → 总结，
+底部是输入框与状态行。启动头列出本次加载的资源（`[Context]` / `[Skills]` / `[Prompts]`），
+消息区用导轨与字形区分正文、thinking 与工具输出。
 
 状态行左侧是输入 token、输出 token、缓存读取、上下文占用与累计费用，右侧是 `(provider) model • thinking`。工具输出默认折叠，`Ctrl+O` 展开；失败的调用自动展开尾部；一轮结束后折叠成一行摘要。工作行括号里的秒数是当前活动（思考、正文、命令、重试、策展）的已用时间，活动切换即归零；整轮总耗时在轮末的 `Worked for` 行。详细外观与交互见[使用说明](#5-使用说明)。
 

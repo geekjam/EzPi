@@ -17,6 +17,8 @@ ezpi/
 ├── FileTree.md                   # 本文件
 ├── Standards.md                  # 编码与兼容规范
 ├── Makefile                      # build / test / race / vet / fmt / lint
+├── assets/
+│   └── tui.png                   # README §3.2 的 TUI 截图（真实 View 帧渲染）
 ├── .task/archive/                # 已完成任务的拆分记录（001–021）
 ├── cmd/
 │   └── ezpi/
