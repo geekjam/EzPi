@@ -445,6 +445,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 脱敏在写入层做：字段名命中 `key|token|secret|authorization|password`（大小写不敏感）一律替换为 `***`；错误文本里出现的 `sk-…`、`Bearer …` 也替换。
 - 会话 JSONL 与导出文件不写密钥；`--json` 事件不含密钥。
 - 临时文件权限 `0600`（涉及密钥）或 `0644`（普通），退出时清理。
+- 仓库文档同样脱敏：`.task/` 计划与任务档、`README.md`、`CHANGELOG.md`、`testdata/` 不写本机路径（`C:\Users\<name>\…`、`D:\Temp\…`、`/home/<name>/…`）与本机用户名；会话位置写 `~/.ezpi/sessions/--<cwd>--/`，临时目录写 `<tmp>`，迁移源写 `~/.pi/agent`，项目名写「某测试项目」之类的占位。理由：这些文件随仓库发布，路径只暴露写它的人的本机布局，对读者没有信息量。
 
 ## 12. 测试
 
@@ -460,6 +461,8 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 | 覆盖率 | `internal/provider`、`internal/pi`、`internal/context` >= 80% |
 
 测试里禁止：真实网络、真实密钥、真实 `~/.ezpi`、依赖系统时间的断言。
+
+需要真实数据的形状时（某条真实会话、某份配置、某段 provider 报文），把**所需的那部分**复制到 `testdata/` 下（只留用例要断言的消息/字段，会话 id、时间戳、cwd 换成样例值），测试只引用 `testdata/` 的相对路径；不得让测试直接读 `~/.ezpi`、`~/.pi/agent` 或任何本机绝对路径，也不把整份真实文件原样搬进仓库（§11 的脱敏同样适用于 `testdata/`）。计划文件（`.task/`）里按同一口径引用 `testdata/` 路径，不复述本机路径。
 
 ## 13. 安全
 
