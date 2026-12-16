@@ -5,20 +5,6 @@
 
 ## [Unreleased]
 
-### 变更
-
-- 上下文窗口预设带上输出上限 `maxTokens`：`ezpi setup` / `ezpi models add --context-window 385k|285k`
-  给模型条目写入配套的 `maxTokens`（`385k` → 65536，`285k` → 32768；新建条目直接带上，缺 `maxTokens`
-  的已有条目补上并报告，显式值不覆盖）；自定义 token 数与「not set」不写 `maxTokens`。
-  未写 `maxTokens` 的模型条目默认值从 16384 提到 65536（与 385k 默认窗口配对，provider 适配器的
-  最后兜底同步），避免思考型模型把输出预算耗在 thinking 上导致策展被截断。
-
-### 文档
-
-- 依赖表与 `go.mod` 对齐：`go mod tidy` 把已不再直接导入的 `github.com/mattn/go-runewidth` 降为间接依赖
-  （宽度口径早已统一到 `internal/text` 的 `ansi.WcWidth`，它只是 `charmbracelet/x/ansi` 的上游）；
-  Standards §1.1 移除已无使用者的 `charm.land/bubbles/v2`，登记实际直接依赖 `github.com/charmbracelet/x/ansi`。
-
 ## [0.6.0] - 2026-12-16
 
 ### 新增
@@ -82,6 +68,11 @@
 - `app.session.tree` 从“已注册但无实现”变为可用；`app.tree.*` 拥有最高键位优先级，
   但只由 `/tree` 浮层消费，全局 `dispatch` 不处理。
 - 会话的 `custom` 条目开始用于 ezpi 私有状态（此前预留未用）。
+- 上下文窗口预设带上输出上限 `maxTokens`：`ezpi setup` / `ezpi models add --context-window 385k|285k`
+  给模型条目写入配套的 `maxTokens`（`385k` → 65536，`285k` → 32768；新建条目直接带上，缺 `maxTokens`
+  的已有条目补上并报告，显式值不覆盖）；自定义 token 数与「not set」不写 `maxTokens`。
+  未写 `maxTokens` 的模型条目默认值从 16384 提到 65536（与 385k 默认窗口配对，provider 适配器的
+  最后兜底同步），避免思考型模型把输出预算耗在 thinking 上导致策展被截断。
 
 ### 移除
 
@@ -166,6 +157,9 @@
 - `README.md` 开头放一张真实的 TUI 截图（`assets/tui.png`，由 `App.View()` 的帧渲染），
   §3.2 改为指向该图并描述界面结构，原先的纯文本示例随之移除；
   `FileTree.md` §1 新增 `assets/` 目录说明。
+- 依赖表与 `go.mod` 对齐：`go mod tidy` 把已不再直接导入的 `github.com/mattn/go-runewidth` 降为间接依赖
+  （宽度口径早已统一到 `internal/text` 的 `ansi.WcWidth`，它只是 `charmbracelet/x/ansi` 的上游）；
+  Standards §1.1 移除已无使用者的 `charm.land/bubbles/v2`，登记实际直接依赖 `github.com/charmbracelet/x/ansi`。
 
 ## [0.5.0] - 2026-12-13
 
