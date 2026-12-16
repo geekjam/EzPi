@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 上下文窗口预设带上输出上限 `maxTokens`：`ezpi setup` / `ezpi models add --context-window 385k|285k`
+  给模型条目写入配套的 `maxTokens`（`385k` → 65536，`285k` → 32768；新建条目直接带上，缺 `maxTokens`
+  的已有条目补上并报告，显式值不覆盖）；自定义 token 数与「not set」不写 `maxTokens`。
+  未写 `maxTokens` 的模型条目默认值从 16384 提到 65536（与 385k 默认窗口配对，provider 适配器的
+  最后兜底同步），避免思考型模型把输出预算耗在 thinking 上导致策展被截断。
+
 ### 文档
 
 - 依赖表与 `go.mod` 对齐：`go mod tidy` 把已不再直接导入的 `github.com/mattn/go-runewidth` 降为间接依赖

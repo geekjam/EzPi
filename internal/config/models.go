@@ -32,16 +32,22 @@ func supportedAPIList() string {
 }
 
 // Defaults for models.json entries that omit a value. The 385k window pairs
-// with the compaction token defaults (README.md §4.2).
+// with the compaction token defaults and the maxTokens output budget
+// (README.md §4.2).
 const (
 	defaultContextWindow = 385000
-	defaultMaxTokens     = 16384
+	defaultMaxTokens     = 65536
 )
 
 // DefaultContextWindow is the window a models.json entry without contextWindow
 // is read as. Callers that describe the fallback (ezpi setup's confirmation
 // block) use it instead of repeating the number (README.md §4.2).
 const DefaultContextWindow = defaultContextWindow
+
+// DefaultMaxTokens is the output budget a models.json entry without maxTokens
+// is read as. Callers that describe the fallback (ezpi setup's confirmation
+// block) use it instead of repeating the number (README.md §4.2).
+const DefaultMaxTokens = defaultMaxTokens
 
 // Models is the parsed models.json. ezpi only writes this file from the
 // explicit configuration commands (ezpi setup, ezpi models add); the agent and

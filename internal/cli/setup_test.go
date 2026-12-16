@@ -540,7 +540,10 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 385000`) {
 		t.Errorf("models.json = %s", models)
 	}
-	if !strings.Contains(out.String(), "385k (385000 tokens)") {
+	if models := readFileString(t, filepath.Join(dir, "models.json")); strings.Count(models, `"maxTokens": 65536`) != 1 {
+		t.Errorf("385k preset did not write maxTokens:\n%s", models)
+	}
+	if !strings.Contains(out.String(), "385k (385000 tokens)") || !strings.Contains(out.String(), "maxTokens 65536 (models.json)") {
 		t.Errorf("wizard output:\n%s", out.String())
 	}
 	// The 385k preset's compaction budget equals the built-in defaults, so a
@@ -587,7 +590,10 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 285000`) {
 		t.Errorf("models.json = %s", models)
 	}
-	if !strings.Contains(out.String(), "285k (285000 tokens)") {
+	if models := readFileString(t, filepath.Join(dir, "models.json")); strings.Count(models, `"maxTokens": 32768`) != 1 {
+		t.Errorf("285k preset did not write maxTokens:\n%s", models)
+	}
+	if !strings.Contains(out.String(), "285k (285000 tokens)") || !strings.Contains(out.String(), "maxTokens 32768 (models.json)") {
 		t.Errorf("wizard output:\n%s", out.String())
 	}
 	if settings := readFileString(t, filepath.Join(dir, "settings.json")); !strings.Contains(settings, `"reserveTokens": 49152`) || !strings.Contains(settings, `"keepRecentTokens": 24576`) {
@@ -666,8 +672,14 @@ func TestSetupWizardCustomWindowLeavesCompaction(t *testing.T) {
 	if !strings.Contains(out.String(), "unchanged (settings.json)") {
 		t.Errorf("wizard output:\n%s", out.String())
 	}
+	if !strings.Contains(out.String(), "maxTokens default (65536)") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
 	if strings.Contains(strings.Join(report, "\n"), "compaction.") {
 		t.Errorf("report = %v", report)
+	}
+	if models := readFileString(t, filepath.Join(dir, "models.json")); strings.Contains(models, "maxTokens") {
+		t.Errorf("custom window wrote maxTokens:\n%s", models)
 	}
 }
 
@@ -697,7 +709,10 @@ func TestSetupWizardContextWindowNotSet(t *testing.T) {
 	if strings.Count(models, "contextWindow") != 1 {
 		t.Errorf("unset choice wrote a window:\n%s", models)
 	}
-	if !strings.Contains(out.String(), "default (385000 tokens)") {
+	if strings.Contains(models, "maxTokens") {
+		t.Errorf("unset choice wrote maxTokens:\n%s", models)
+	}
+	if !strings.Contains(out.String(), "default (385000 tokens)") || !strings.Contains(out.String(), "maxTokens default (65536)") {
 		t.Errorf("wizard output:\n%s", out.String())
 	}
 }
@@ -725,8 +740,18 @@ func TestSetupWizardContextWindowGapFill(t *testing.T) {
 	if !strings.Contains(models, `"contextWindow": 385000`) {
 		t.Errorf("entry without a window was not filled in:\n%s", models)
 	}
-	if !strings.Contains(strings.Join(report, "\n"), `model "bare": added "contextWindow": 385000`) {
-		t.Errorf("report = %v", report)
+	if strings.Count(models, `"maxTokens": 65536`) != 2 {
+		t.Errorf("entries without maxTokens were not filled in:\n%s", models)
+	}
+	joined := strings.Join(report, "\n")
+	for _, want := range []string{
+		`model "bare": added "contextWindow": 385000`,
+		`model "old": added "maxTokens": 65536`,
+		`model "bare": added "maxTokens": 65536`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("report missing %s: %v", want, report)
+		}
 	}
 }
 
@@ -750,6 +775,9 @@ func TestModelsAddContextWindow(t *testing.T) {
 	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"contextWindow": 385000`) {
 		t.Errorf("models.json = %s", models)
 	}
+	if models := readFileString(t, filepath.Join(dir, "models.json")); !strings.Contains(models, `"maxTokens": 65536`) {
+		t.Errorf("385k preset did not write maxTokens:\n%s", models)
+	}
 
 	// Adding a second model keeps the first window and fills in missing ones.
 	if err, _, _ := runCommand(t, []string{
@@ -762,6 +790,10 @@ func TestModelsAddContextWindow(t *testing.T) {
 	if strings.Count(models, `"contextWindow": 385000`) != 1 || strings.Count(models, `"contextWindow": 285000`) != 1 {
 		t.Errorf("models.json = %s", models)
 	}
+	// The first model keeps its explicit 65536; the new one gets the 285k budget.
+	if strings.Count(models, `"maxTokens": 65536`) != 1 || strings.Count(models, `"maxTokens": 32768`) != 1 {
+		t.Errorf("maxTokens not paired with each window:\n%s", models)
+	}
 
 	// Without the flag nothing is written.
 	dir2 := t.TempDir()
@@ -771,7 +803,7 @@ func TestModelsAddContextWindow(t *testing.T) {
 	}, strings.NewReader("")); err != nil {
 		t.Fatal(err)
 	}
-	if models := readFileString(t, filepath.Join(dir2, "models.json")); strings.Contains(models, "contextWindow") {
+	if models := readFileString(t, filepath.Join(dir2, "models.json")); strings.Contains(models, "contextWindow") || strings.Contains(models, "maxTokens") {
 		t.Errorf("models.json = %s", models)
 	}
 }
@@ -832,8 +864,8 @@ func TestModelsAddCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	models := readFileString(t, filepath.Join(dir2, "models.json"))
-	if !strings.Contains(models, `"contextWindow": 285000`) {
-		t.Errorf("models.json = %s", models)
+	if !strings.Contains(models, `"contextWindow": 285000`) || !strings.Contains(models, `"maxTokens": 32768`) {
+		t.Errorf("--no-compaction must keep the window/maxTokens pairing:\n%s", models)
 	}
 	if settings := readFileString(t, filepath.Join(dir2, "settings.json")); strings.Contains(settings, "compaction") {
 		t.Errorf("settings.json gained compaction keys:\n%s", settings)
@@ -853,5 +885,8 @@ func TestModelsAddCompaction(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir3, "settings.json")); !os.IsNotExist(err) {
 		t.Errorf("settings.json written for a custom window (err %v)", err)
+	}
+	if models := readFileString(t, filepath.Join(dir3, "models.json")); strings.Contains(models, "maxTokens") {
+		t.Errorf("custom window wrote maxTokens:\n%s", models)
 	}
 }

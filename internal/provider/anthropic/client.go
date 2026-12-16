@@ -163,8 +163,12 @@ type wireThink struct {
 
 const (
 	minThinkingBudget = 1024
-	defaultMaxTokens  = 16384
-	thinkingHeadroom  = 1024
+	// defaultMaxTokens is the last-resort output budget when neither the
+	// request nor the model entry names one. It matches the 385k default in
+	// internal/config so a thinking model cannot eat the whole budget while
+	// reasoning.
+	defaultMaxTokens = 65536
+	thinkingHeadroom = 1024
 )
 
 // thinkingBudgets maps ezpi thinking levels to Anthropic thinking budgets.

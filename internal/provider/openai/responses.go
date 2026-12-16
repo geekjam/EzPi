@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	defaultBaseURL   = "https://api.openai.com"
-	defaultIdle      = 5 * time.Minute
-	defaultMaxTokens = 16384
+	defaultBaseURL = "https://api.openai.com"
+	defaultIdle    = 5 * time.Minute
+	// defaultMaxTokens matches the 385k default in internal/config.
+	defaultMaxTokens = 65536
 )
 
 // clientConfig holds the shared provider settings for both OpenAI adapters.

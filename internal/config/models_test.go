@@ -72,7 +72,7 @@ func TestLoadModels(t *testing.T) {
 	if local == nil || len(local.Models) != 1 {
 		t.Fatal("local provider missing")
 	}
-	if local.Models[0].MaxTokens != 16384 {
+	if local.Models[0].MaxTokens != 65536 {
 		t.Errorf("default maxTokens = %d", local.Models[0].MaxTokens)
 	}
 	if got := local.APIFor(local.Models[0]); got != "openai-completions" {
@@ -123,8 +123,8 @@ func TestLoadModelsDefaultsForMissingValues(t *testing.T) {
 	if m.ContextWindow != 385000 {
 		t.Errorf("default contextWindow = %d, want 385000", m.ContextWindow)
 	}
-	if m.MaxTokens != 16384 {
-		t.Errorf("default maxTokens = %d, want 16384", m.MaxTokens)
+	if m.MaxTokens != 65536 {
+		t.Errorf("default maxTokens = %d, want 65536", m.MaxTokens)
 	}
 }
 
@@ -285,7 +285,7 @@ func TestModelsSaveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := models.UpsertProvider("new", "openai-completions", "https://new.invalid", []string{"m1", "m2"}, false, false, 0); err != nil {
+	if _, err := models.UpsertProvider("new", "openai-completions", "https://new.invalid", []string{"m1", "m2"}, false, false, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -342,7 +342,7 @@ func TestModelsUpsertProviderMerge(t *testing.T) {
 	}
 	// Appending keeps existing entries and their settings and ignores the
 	// blank api/baseUrl.
-	if _, err := models.UpsertProvider("p", "", "", []string{"b", "c"}, false, false, 0); err != nil {
+	if _, err := models.UpsertProvider("p", "", "", []string{"b", "c"}, false, false, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -364,7 +364,7 @@ func TestModelsUpsertProviderMerge(t *testing.T) {
 		t.Errorf("existing model entry was rewritten: %#v", items[0])
 	}
 	// Replacing rewrites the list but keeps the other provider keys.
-	if _, err := models.UpsertProvider("p", "openai-completions", "https://p2.invalid", []string{"z"}, true, false, 0); err != nil {
+	if _, err := models.UpsertProvider("p", "openai-completions", "https://p2.invalid", []string{"z"}, true, false, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -394,7 +394,7 @@ func TestModelsUpsertProviderNewFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := models.UpsertProvider("p", "anthropic-messages", "https://p.invalid", []string{"m"}, false, false, 0); err != nil {
+	if _, err := models.UpsertProvider("p", "anthropic-messages", "https://p.invalid", []string{"m"}, false, false, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -407,7 +407,7 @@ func TestModelsUpsertProviderNewFile(t *testing.T) {
 	if got := reloaded.Providers["p"]; got == nil || len(got.Models) != 1 {
 		t.Fatalf("reloaded = %+v", got)
 	}
-	if _, err := models.UpsertProvider("", "anthropic-messages", "", []string{"m"}, false, false, 0); err == nil {
+	if _, err := models.UpsertProvider("", "anthropic-messages", "", []string{"m"}, false, false, 0, 0); err == nil {
 		t.Error("empty provider id should fail")
 	}
 }
@@ -441,7 +441,7 @@ func TestModelsUpsertProviderReasoning(t *testing.T) {
 		t.Fatal(err)
 	}
 	// New entries get reasoning: true; the existing entry keeps its value.
-	if _, err := models.UpsertProvider("p", "", "", []string{"new", "old"}, false, true, 0); err != nil {
+	if _, err := models.UpsertProvider("p", "", "", []string{"new", "old"}, false, true, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.Save(); err != nil {
@@ -476,7 +476,7 @@ func TestModelsUpsertProviderAddsMissingReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notes, err := models.UpsertProvider("p", "", "", []string{"old", "explicit"}, false, true, 0)
+	notes, err := models.UpsertProvider("p", "", "", []string{"old", "explicit"}, false, true, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,8 +506,73 @@ func TestModelsUpsertProviderAddsMissingReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if notes, err := models2.UpsertProvider("p", "", "", []string{"explicit"}, false, false, 0); err != nil || len(notes) != 0 {
+	if notes, err := models2.UpsertProvider("p", "", "", []string{"explicit"}, false, false, 0, 0); err != nil || len(notes) != 0 {
 		t.Errorf("notes = %v err = %v", notes, err)
+	}
+}
+
+func TestModelsUpsertProviderMaxTokens(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	// has an explicit budget, missing has none, untouched is not requested;
+	// the contextWindow gap-fill uses the same entry to check both keys.
+	original := `{"providers":{"p":{"api":"anthropic-messages","models":[{"id":"has","maxTokens":2048},{"id":"missing","contextWindow":100},{"id":"untouched"}]}}}`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := models.UpsertProvider("p", "", "", []string{"has", "missing", "new"}, false, false, 0, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := models.Save(); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := readJSONFile(t, path)["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)
+	if len(items) != 4 {
+		t.Fatalf("models = %#v", items)
+	}
+	has, _ := items[0].(map[string]any)
+	if asInt(has["maxTokens"]) != 2048 {
+		t.Errorf("explicit maxTokens was overwritten: %#v", has)
+	}
+	missing, _ := items[1].(map[string]any)
+	if asInt(missing["maxTokens"]) != 32768 || asInt(missing["contextWindow"]) != 100 {
+		t.Errorf("entry without maxTokens did not gain it: %#v", missing)
+	}
+	untouched, _ := items[2].(map[string]any)
+	if _, ok := untouched["maxTokens"]; ok {
+		t.Errorf("unrequested entry was edited: %#v", untouched)
+	}
+	added, _ := items[3].(map[string]any)
+	if added["id"] != "new" || asInt(added["maxTokens"]) != 32768 {
+		t.Errorf("added = %#v", added)
+	}
+	found := false
+	for _, note := range notes {
+		if strings.Contains(note, `model "missing"`) && strings.Contains(note, `"maxTokens": 32768`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("notes = %v", notes)
+	}
+	if typed := models.Providers["p"].Models; typed[0].MaxTokens != 2048 || typed[1].MaxTokens != 32768 || typed[3].MaxTokens != 32768 {
+		t.Errorf("typed view = %+v", typed)
+	}
+
+	// Zero leaves the budget alone; the read-time default applies instead.
+	models2, err := LoadModels(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes, err := models2.UpsertProvider("p", "", "", []string{"untouched"}, false, false, 0, 0); err != nil || len(notes) != 0 {
+		t.Errorf("notes = %v err = %v", notes, err)
+	} else if _, ok := readJSONFile(t, path)["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)[2].(map[string]any)["maxTokens"]; ok {
+		t.Error("zero maxTokens wrote a value")
 	}
 }
 
@@ -524,7 +589,7 @@ func TestModelsUpsertProviderContextWindow(t *testing.T) {
 	}
 	// New entries get the chosen window, entries without one gain it, and an
 	// explicit value is never overwritten.
-	notes, err := models.UpsertProvider("p", "", "", []string{"has", "missing", "new"}, false, true, 285000)
+	notes, err := models.UpsertProvider("p", "", "", []string{"has", "missing", "new"}, false, true, 285000, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +639,7 @@ func TestModelsUpsertProviderContextWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if notes, err := models2.UpsertProvider("p", "", "", []string{"untouched"}, false, false, 0); err != nil || len(notes) != 0 {
+	if notes, err := models2.UpsertProvider("p", "", "", []string{"untouched"}, false, false, 0, 0); err != nil || len(notes) != 0 {
 		t.Errorf("notes = %v err = %v", notes, err)
 	} else if _, ok := readJSONFile(t, path)["providers"].(map[string]any)["p"].(map[string]any)["models"].([]any)[2].(map[string]any)["contextWindow"]; ok {
 		t.Error("zero contextWindow wrote a value")
@@ -585,7 +650,7 @@ func TestModelsUpsertProviderContextWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := models3.UpsertProvider("p", "", "", []string{"z"}, true, true, 385000); err != nil {
+	if _, err := models3.UpsertProvider("p", "", "", []string{"z"}, true, true, 385000, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := models3.Save(); err != nil {

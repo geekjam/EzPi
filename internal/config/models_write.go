@@ -56,13 +56,13 @@ func (m *Models) Save() error {
 // key gains it too (its other settings are kept and an explicit false is
 // never overridden); the returned notes describe those edits.
 //
-// contextWindow follows the same rule for the context window: a positive value
-// is written to new entries and added to requested entries that have no
-// "contextWindow" key (an existing value is never overwritten); zero leaves
-// every entry untouched and falls back to the default window at read time
-// (README.md §4.2). The typed view is rebuilt from the written value so
-// follow-up code sees the same data a reload would.
-func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, replace bool, reasoning bool, contextWindow int) ([]string, error) {
+// contextWindow and maxTokens follow the same rule for the context window and
+// the output budget: a positive value is written to new entries and added to
+// requested entries that have no such key (an existing value is never
+// overwritten); zero leaves every entry untouched and falls back to the
+// built-in default at read time (README.md §4.2). The typed view is rebuilt
+// from the written value so follow-up code sees the same data a reload would.
+func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, replace bool, reasoning bool, contextWindow int, maxTokens int) ([]string, error) {
 	if id == "" {
 		return nil, errors.New("models.json: provider id must not be empty")
 	}
@@ -120,6 +120,11 @@ func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, repl
 				raw["contextWindow"] = contextWindow
 				notes = append(notes, fmt.Sprintf("model %q: added %s: %d (the entry had no context window)", existingID, "\"contextWindow\"", contextWindow))
 			}
+			if _, ok := raw["maxTokens"]; !ok && maxTokens > 0 {
+				// And for the output budget that belongs with the window.
+				raw["maxTokens"] = maxTokens
+				notes = append(notes, fmt.Sprintf("model %q: added %s: %d (the entry had no maxTokens)", existingID, "\"maxTokens\"", maxTokens))
+			}
 		}
 	}
 	models := append([]any(nil), existing...)
@@ -134,6 +139,9 @@ func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, repl
 		}
 		if contextWindow > 0 {
 			entry["contextWindow"] = contextWindow
+		}
+		if maxTokens > 0 {
+			entry["maxTokens"] = maxTokens
 		}
 		models = append(models, entry)
 	}

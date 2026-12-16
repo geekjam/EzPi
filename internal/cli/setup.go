@@ -130,23 +130,29 @@ func normalizeBaseURL(preset protocolPreset, raw string) (string, []string) {
 // this table to add options.
 //
 // Each preset also carries the compaction token budget that belongs with it
-// (ReserveTokens/KeepRecentTokens, written to settings.json). The pairs keep
-// the curation threshold and the verbatim tail proportional to the window:
-// 385k reserves 17.0% and keeps 8.5%, 285k reserves 17.2% and keeps 8.6%.
+// (ReserveTokens/KeepRecentTokens, written to settings.json) and the output
+// budget (MaxTokens, written to each model entry). The pairs keep the curation
+// threshold and the verbatim tail proportional to the window: 385k reserves
+// 17.0% and keeps 8.5%, 285k reserves 17.2% and keeps 8.6%. MaxTokens is
+// large enough that a thinking model climbing through curation cannot exhaust
+// the output budget while reasoning (task 034).
 //
 // 385k comes first because it matches the built-in defaults
 // (config.DefaultContextWindow, config compaction tokens), so the default menu
-// answer changes nothing when settings.json is absent.
+// answer changes nothing when settings.json is absent. Its MaxTokens (65536)
+// also equals the built-in default maxTokens, so a pristine directory still
+// needs no extra keys.
 type contextWindowPreset struct {
 	Name             string // menu label and --context-window short name ("385k")
 	Tokens           int    // value written as contextWindow in models.json
 	ReserveTokens    int    // compaction.reserveTokens for this window
 	KeepRecentTokens int    // compaction.keepRecentTokens for this window
+	MaxTokens        int    // maxTokens written to each model entry for this window
 }
 
 var contextWindowPresets = []contextWindowPreset{
-	{Name: "385k", Tokens: 385000, ReserveTokens: 65536, KeepRecentTokens: 32768},
-	{Name: "285k", Tokens: 285000, ReserveTokens: 49152, KeepRecentTokens: 24576},
+	{Name: "385k", Tokens: 385000, ReserveTokens: 65536, KeepRecentTokens: 32768, MaxTokens: 65536},
+	{Name: "285k", Tokens: 285000, ReserveTokens: 49152, KeepRecentTokens: 24576, MaxTokens: 32768},
 }
 
 // presetForWindow returns the preset whose window equals tokens. Custom token
@@ -188,6 +194,29 @@ func compactionSummary(tokens int) string {
 		return "unchanged (settings.json)"
 	}
 	return fmt.Sprintf("reserve %d / keep %d (settings.json)", preset.ReserveTokens, preset.KeepRecentTokens)
+}
+
+// maxTokensSummary describes the output budget in the wizard's confirmation
+// block: the preset's maxTokens, or the read-time default when the window has
+// no preset.
+func maxTokensSummary(tokens int) string {
+	preset, ok := presetForWindow(tokens)
+	if !ok {
+		return fmt.Sprintf("default (%d)", config.DefaultMaxTokens)
+	}
+	return fmt.Sprintf("%d (models.json)", preset.MaxTokens)
+}
+
+// presetMaxTokens returns the output budget written to model entries for a
+// preset window, or 0 for custom token counts and the "not set" answer (they
+// leave maxTokens alone and fall back to the default at read time, exactly
+// like contextWindow).
+func presetMaxTokens(tokens int) int {
+	preset, ok := presetForWindow(tokens)
+	if !ok {
+		return 0
+	}
+	return preset.MaxTokens
 }
 
 // defaultContextWindowChoice is the wizard's default answer (the first preset,
@@ -341,7 +370,8 @@ func applyProviderSpec(agentDir string, spec providerSpec) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
-	notes, err := models.UpsertProvider(spec.ProviderID, spec.Protocol.API, spec.BaseURL, spec.ModelIDs, spec.ReplaceModels, spec.Reasoning, spec.ContextWindow)
+	notes, err := models.UpsertProvider(spec.ProviderID, spec.Protocol.API, spec.BaseURL, spec.ModelIDs,
+		spec.ReplaceModels, spec.Reasoning, spec.ContextWindow, presetMaxTokens(spec.ContextWindow))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
@@ -445,9 +475,12 @@ Flags:
       --api-key-stdin    read the API key from stdin instead
       --context-window N context window written to the model entries
                          (285k | 385k | a token count; empty = leave unset);
-                         the two short names also set compaction.reserveTokens
-                         and compaction.keepRecentTokens in settings.json
+                         the two short names also write maxTokens to the model
+                         entries (385k -> 65536, 285k -> 32768) and set
+                         compaction.reserveTokens/compaction.keepRecentTokens
+                         in settings.json
       --no-compaction    keep settings.json compaction tokens as they are
+                         (maxTokens is written to models.json either way)
       --replace          replace the provider's models instead of appending
       --no-default       do not set the provider/model as the default
       --no-reasoning     do not mark new model entries reasoning: true
@@ -779,10 +812,11 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 
 	fmt.Fprintln(out, "Select the default context window:")
 	for i, preset := range contextWindowPresets {
-		fmt.Fprintf(out, "  %d. %s (%d tokens; compaction reserve %d, keep %d)\n",
-			i+1, preset.Name, preset.Tokens, preset.ReserveTokens, preset.KeepRecentTokens)
+		fmt.Fprintf(out, "  %d. %s (%d tokens; maxTokens %d; compaction reserve %d, keep %d)\n",
+			i+1, preset.Name, preset.Tokens, preset.MaxTokens, preset.ReserveTokens, preset.KeepRecentTokens)
 	}
-	fmt.Fprintf(out, "  %d. not set (default %s, compaction unchanged)\n", len(contextWindowPresets)+1, contextWindowLabel(config.DefaultContextWindow))
+	fmt.Fprintf(out, "  %d. not set (default %s, maxTokens %d, compaction unchanged)\n",
+		len(contextWindowPresets)+1, contextWindowLabel(config.DefaultContextWindow), config.DefaultMaxTokens)
 	windowAnswer, err := p.ask(fmt.Sprintf("context window [%d]: ", defaultContextWindowChoice), strconv.Itoa(defaultContextWindowChoice))
 	if err != nil {
 		return providerSpec{}, false, err
@@ -816,6 +850,7 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 	fmt.Fprintf(out, "  base URL  %s\n", baseURL)
 	fmt.Fprintf(out, "  models    %s (reasoning: true)\n", strings.Join(modelIDs, ", "))
 	fmt.Fprintf(out, "  context   %s\n", contextWindowSummary(contextWindow))
+	fmt.Fprintf(out, "  maxTokens %s\n", maxTokensSummary(contextWindow))
 	fmt.Fprintf(out, "  compact   %s\n", compactionSummary(contextWindow))
 	fmt.Fprintf(out, "  api key   %s\n", keyLine)
 	fmt.Fprintf(out, "  default   %s\n", defaultLine)

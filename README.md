@@ -173,8 +173,9 @@ ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
 ```
 
 `ezpi setup` 的问题顺序：协议 → baseUrl → provider id → 模型 id → 上下文窗口
-（`1) 385k`、`2) 285k`、`3) not set`，回车取 `385k`；选前两项会一并写入配套的 compaction 预算）→
-API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWindow`，读取时按默认的 385000 估算。
+（`1) 385k`、`2) 285k`、`3) not set`，回车取 `385k`；选前两项会一并写入配套的 `maxTokens` 与 compaction 预算）→
+API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWindow`/`maxTokens`，读取时按默认的
+385000 / 65536 估算。
 
 模型 id 一次只问一个：输入完立刻问 `add another model id? [y/N]`，回车即「否」，直接进入下一题；
 要加下一个就答 `y`。一行里也可以逗号或空格分隔写多个 id（`gpt-5, gpt-5-mini`）。
@@ -186,6 +187,7 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 它会同时把第一个模型写为 `settings.json` 的默认模型，并给模型条目加上 `"reasoning": true`：新建的条目直接带上，
 已存在、但没有 `reasoning` 字段的同名条目也会补上（其他字段保留，显式写的 `"reasoning": false` 不改），并在输出里说明。
 `--context-window` 接受短名 `285k`/`385k` 或纯 token 数（如 `285000`），不给则不写。
+两个短名会同时给模型条目写入配套的 `maxTokens`（`385k` → 65536，`285k` → 32768）。
 
 手编的最小示例：
 
@@ -220,14 +222,16 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 - **`modelOverrides`**：按 pi 语义在 provider 的 `compat` 与模型字段之上做字段级合并（`cost`/`compat` 按字段覆盖，
   未知模型 ID 忽略）；`ezpi models` 显示合并后的值，agent、压缩阈值与计费都使用合并后的值。
 - **费用**：`cost` 缺省时用内置价格表；都没有则显示 `—`，不瞎猜。
-- **窗口缺省**：未写 `contextWindow` 时按 385000 估算（同时作用于策展阈值与状态行的占用百分比）；未写 `maxTokens` 时按 16384。
+- **窗口与输出上限缺省**：未写 `contextWindow` 时按 385000 估算（同时作用于策展阈值与状态行的占用百分比）；未写 `maxTokens` 时按 65536。
   `ezpi setup` / `ezpi models add --context-window` 可以按条目写入 `385k`（385000）或 `285k`（285000）：
   新建条目直接带上，缺这个字段的已有条目补上，已有值不覆盖。
-- **窗口与压缩预算是配对的**：这两个短名同时把 `settings.json` 的 `compaction.reserveTokens` /
-  `compaction.keepRecentTokens` 改成对应值（`385k` → 65536 / 32768，`285k` → 49152 / 24576），
-  已有值直接覆盖（`enabled`、`modelOverrides` 等其它键保留），改动的键会在输出里逐条报告；
-  `385k` 这一组正好是内置默认值，所以全新的配置目录不会为它多写一份 `settings.json`；
-  选「不设置」或传自定义 token 数时不动 `compaction`（`ezpi models add --no-compaction` 可只改窗口）。
+- **窗口、输出上限与压缩预算是配对的**：这两个短名同时给模型条目写 `maxTokens`
+  （`385k` → 65536，`285k` → 32768；新建条目直接带上，缺 `maxTokens` 的已有条目补上，已有值不覆盖），
+  并把 `settings.json` 的 `compaction.reserveTokens` / `compaction.keepRecentTokens` 改成对应值
+  （`385k` → 65536 / 32768，`285k` → 49152 / 24576），已有值直接覆盖（`enabled`、`modelOverrides` 等
+  其它键保留），改动的键会在输出里逐条报告；`385k` 这一组正好是内置默认值，所以全新的配置目录不会为它
+  多写一份 `settings.json`；选「不设置」或传自定义 token 数时不写 `maxTokens`、也不动 `compaction`
+  （`ezpi models add --no-compaction` 可只改窗口与 `maxTokens`）。
 
 字段全集、兼容端点与模型覆盖的完整说明以 pi 官方文档为准：
 
@@ -245,7 +249,7 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 | `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；缺省 `high`（模型 `reasoning: true` 时才真正发送 thinking 参数，缺这个字段会警告）；`/thinking` 写回 |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
-| `compaction` | `enabled`（缺省 `true`）、`reserveTokens`（默认 65536）、`keepRecentTokens`（默认 32768）、`modelOverrides`（与 pi 同义）；`ezpi setup`/`ezpi models add --context-window 385k\|285k` 会改写这两个 token 值（385k → 65536/32768，285k → 49152/24576） |
+| `compaction` | `enabled`（缺省 `true`）、`reserveTokens`（默认 65536）、`keepRecentTokens`（默认 32768）、`modelOverrides`（与 pi 同义）；`ezpi setup`/`ezpi models add --context-window 385k\|285k` 会改写这两个 token 值（385k → 65536/32768，285k → 49152/24576），并给模型条目写配套的 `maxTokens`（385k → 65536，285k → 32768） |
 | `retry` | `enabled`、`maxRetries`、`baseDelayMs`、`maxAgentDelayMs` |
 | `sessionDir` | 会话存储目录 |
 | `shellPath` / `shellCommandPrefix` | 自定义 shell 与前缀 |
@@ -256,7 +260,7 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
 
-> **默认值**：ezpi 的默认配置是「打开即用」——思考等级缺省 `high`，自动压缩缺省开启（与 pi 一致），`ezpi setup` / `ezpi models add` 新建的模型条目带 `"reasoning": true`。不需要时用 `--thinking off`、`"compaction": {"enabled": false}` 或 `ezpi models add --no-reasoning` 关闭。自动压缩的 token 默认值按 385k 窗口设定（reserve 17%、keepRecent 8.5%）；`ezpi setup` 选了 `385k`/`285k` 时，配套的 `reserveTokens`/`keepRecentTokens` 会一起写入 `settings.json`。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
+> **默认值**：ezpi 的默认配置是「打开即用」——思考等级缺省 `high`，自动压缩缺省开启（与 pi 一致），`ezpi setup` / `ezpi models add` 新建的模型条目带 `"reasoning": true`。不需要时用 `--thinking off`、`"compaction": {"enabled": false}` 或 `ezpi models add --no-reasoning` 关闭。自动压缩的 token 默认值按 385k 窗口设定（reserve 17%、keepRecent 8.5%），未写 `maxTokens` 的模型条目按 65536 兜底；`ezpi setup` 选了 `385k`/`285k` 时，配套的 `maxTokens` 与 `reserveTokens`/`keepRecentTokens` 会一起写入 `models.json`/`settings.json`。`/model`、`/thinking`、`/settings` 写回前会备份 `settings.json.bak-<时间戳>`。
 
 ### 4.4 ezpi.json（可选扩展）
 
@@ -529,7 +533,7 @@ cmd/ezpi
 - 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。替换结果在落页**之前**先过 `pi.SanitizeForRequest` 与 `Context.Validate`：被裁区间以 tool result 收尾时，cut 会把配对的 tool call 一并留在尾部（找不到配对则整轮保留），所以不会产生「孤儿 tool result」。
 - 失败的策展也计费：空文本、截断、解析失败，以及调用之后的拒绝（`ErrNotShrinking`、校验、写页失败）都带着本次 usage 回传，计入状态行、`max_cost_usd`、journal（含 `stop_reason`）与 `--json` 的 `memory_curate_failed`。连续 2 次自动策展失败后暂停自动策展，直到上下文再增长 `max(窗口/20, 4096)` token 或用户执行 `/compact`；暂停状态由失败事件提示（`paused` / TUI 文案）。
 - **离开分支**：在 `/tree` 里把位置移到别的分支时，选择 `No summary` 只移动；选择 `Curate the branch into a memory page` 会把离开的整段分支策展成一页记忆（同一套页面 / INDEX / 归档规则），并在**原分支点**下追加一条 `custom_message` 指针（`customType: ezpi.branch`，`display:false`），模型看得到指针、读得到页面。位置本身由隐藏的 `ezpi.tree` `custom` 标记持久化：重开会话仍在原处，标记不进 `context.json`、也不显示在树里。
-- 默认口径（385k 基准）：未声明窗口的模型按 385000 估算，`reserveTokens` 65536、`keepRecentTokens` 32768，即策展阈值 319464（约 83%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
+- 默认口径（385k 基准）：未声明窗口的模型按 385000 估算，未声明输出上限的按 `maxTokens` 65536 兜底，`reserveTokens` 65536、`keepRecentTokens` 32768，即策展阈值 319464（约 83%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
 - 阈值判据优先用 provider 真实回报的 usage：`锚点 + 锚点之后消息的字符估算`（锚点取 `context.json` 里最后一条有效 assistant 的 `totalTokens`，与 pi 的 `calculateContextTokens` 同义）。新会话或没有可用报告时退回全量字符估算，并补上 system 提示词与工具声明的估算——它们随请求单独发送，不在 `context.json` 里。压缩后保留尾部的 usage 会被清空，`/tree` 导航重建上下文时、以及 resume 时 `context.json` 不存在由会话 JSONL 重建时，也会清掉最后一次 compaction 之前的 usage，避免拿描述旧上下文的报告当锚点。
 
 ### 6.5 与 FreeHand / pi 的取舍
