@@ -27,6 +27,12 @@
   文案含实际请求路径（如 `/v1/v1/chat/completions`）；模型级 `baseUrl` 单独检查，继承值不重复报。
 - `ezpi init` 在还没有 `models.json` 时提示下一步用 `ezpi setup`。
 - `config.LoadModelsForWrite`、`(*Models).Save`、`(*Models).UpsertProvider`（`internal/config/models_write.go`）。
+- Windows 启动时切换终端编码：stdout 是终端且控制台输出代码页不是 65001 时，把输出/输入代码页都设为
+  UTF-8，并在进程内覆盖写入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`（bash 子进程按 `os.Environ()` 继承，
+  Python 工具链不再把中文写成 GBK）。`cli.Run` 在全局参数解析后与子命令 `hoistGlobalFlags` 后各调用一次
+  `applyTerminalUTF8`（幂等，覆盖 `--agent-dir` 写在子命令之后的写法）；新增 `ezpi.json` 顶层开关
+  `windows_utf8`（默认 `true`）。已是 65001、非终端、非 Windows 或开关关闭时不动；退出不恢复代码页；
+  `go test` 的 stdout 是管道，不会碰宿主控制台。新增 `internal/cli/terminal_utf8{,_windows,_other}.go`。
 - 记忆宫殿：上下文跨过阈值时，框架安排一次无工具的策展调用，把被裁区间写成
   `memory/<主题>.md`，追加 `memory/INDEX.md`，并用一条指针 user 消息替换原文。
   页面正文不占上下文窗口，可逐字保留命令输出、diff 与决策理由。

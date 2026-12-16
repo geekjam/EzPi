@@ -36,6 +36,9 @@ ezpi/
 │   │   ├── clipboard_windows.go  # Win32 原生剪贴板（避开 clip.exe 的代码页乱码）
 │   │   ├── clipboard_other.go    # macOS pbcopy / Linux wl-copy、xclip
 │   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
+│   │   ├── terminal_utf8.go      # 启动时切 UTF-8：代码页与 PYTHON* 环境（依赖注入）
+│   │   ├── terminal_utf8_windows.go # Win32 控制台代码页读写（GetConsoleOutputCP / SetConsole*CP）
+│   │   ├── terminal_utf8_other.go   # 非 Windows：空实现（不读 ezpi.json）
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
 │   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
 │   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任

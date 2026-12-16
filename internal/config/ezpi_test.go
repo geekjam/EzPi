@@ -177,3 +177,35 @@ func TestEzpiExtensionsDisabled(t *testing.T) {
 		t.Fatal("enabled should be true after save")
 	}
 }
+
+func TestEzpiWindowsUTF8(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"missing file", "", true},
+		{"absent key", `{"bash_timeout_s": 300}`, true},
+		{"explicit true", `{"windows_utf8": true}`, true},
+		{"explicit false", `{"windows_utf8": false}`, false},
+		{"non-bool string", `{"windows_utf8": "no"}`, true},
+		{"non-bool number", `{"windows_utf8": 0}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ezpi.json")
+			if tc.content != "" {
+				if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, err := LoadEzpi(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.WindowsUTF8 != tc.want {
+				t.Errorf("windows_utf8 = %v, want %v", c.WindowsUTF8, tc.want)
+			}
+		})
+	}
+}

@@ -128,6 +128,20 @@ Go 侧实现一个字符级扫描器，并覆盖这些用例：
 - `type: "oauth"`：读出后返回 `ErrUnsupportedAuth`，提示"ezpi 不支持 OAuth 登录，请用 pi 登录或改用 API key"。
 - 任何日志/事件/导出都经过 `internal/log/redact.go`；禁止打印 `key`、`Authorization`、`apiKey` 字段。
 
+### 3.5 终端编码（Windows）
+
+- 启动钩子（`internal/cli/terminal_utf8*.go`）：`cli.Run` 在全局参数解析后与子命令参数 `hoistGlobalFlags`
+  后各调用一次 `applyTerminalUTF8`；函数幂等，第二处覆盖 `--agent-dir` 写在子命令/位置参数之后的写法。
+- 触发条件：仅 Windows 且 stdout 是终端（`isTerminal(os.Stdout)`）且 `GetConsoleOutputCP() != 65001`
+  （读数为 0 表示没有控制台，跳过）。命中时把输出与输入代码页一起设为 65001，并在进程内覆盖写入
+  `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`（bash 子进程按 `os.Environ()` 继承）。已是 65001、非终端、
+  非 Windows 或开关关闭时完全不动，连环境变量也不设。
+- 失败不阻塞：`Setenv` 的错误忽略；读 `ezpi.json` 失败按关闭处理，具体错误由命令自身的 `LoadEzpi` 路径报出。
+- 不恢复：退出时不还原原代码页（与手动 `chcp 65001` 一致）；不捕获/重写 stdout，不做 `chcp` 子进程调用。
+- 开关：`ezpi.json` 顶层布尔 `windows_utf8`，缺省 `true`，仅布尔 `false` 关闭（非布尔值忽略）。非 Windows
+  上只解析、不生效（`applyTerminalUTF8` 在 `OS != "windows"` 时直接返回，连 `ezpi.json` 都不读）。
+- 测试：`ensureWindowsUTF8` 用注入的 `utf8Deps` 单测（所有平台可跑），不触碰宿主控制台。
+
 ## 4. pi 会话格式（`internal/pi`）
 
 ### 4.1 文件与目录
@@ -504,6 +518,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - [ ] 键位 action id 与默认绑定
 - [ ] `--json` 事件字段
 - [ ] `ezpi.json` 的 `extensions` 键（默认值、禁用列表、超时、per-extension config）
+- [ ] `ezpi.json` 的 `windows_utf8`（默认值、触发条件，§3.5）
 - [ ] 扩展工具的注册顺序（bash → 扩展 → MCP）与 `promptSnippet` 在系统提示词里的行
 - [ ] 通用组件协议（`render`/`onKey`/`onPaste` 的返回值）与 `tool.Display` 的转录块形状
 - [ ] 内置 `ask_user_question` 的 schema、错误码、信封文案（与 pi 版逐字一致）

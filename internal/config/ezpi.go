@@ -30,6 +30,10 @@ type EzpiConfig struct {
 	ShellEnvironmentPolicy *ShellEnvPolicy
 	Hooks                  *Hooks
 	Extensions             Extensions
+	// WindowsUTF8 switches the console code page to UTF-8 and sets PYTHONUTF8
+	// and PYTHONIOENCODING for child processes on Windows at startup. It
+	// defaults to true and has no effect on other platforms (README.md §4.4).
+	WindowsUTF8 bool
 }
 
 // Extensions configures the JavaScript extension host (README.md §4.4).
@@ -170,6 +174,11 @@ func (c *EzpiConfig) decode() {
 			PostTurn:       asStringSlice(m["post_turn"]),
 			OnSessionStart: asStringSlice(m["on_session_start"]),
 		}
+	}
+
+	c.WindowsUTF8 = true
+	if v := asBoolPtr(c.raw["windows_utf8"]); v != nil {
+		c.WindowsUTF8 = *v
 	}
 
 	c.Extensions = Extensions{Enabled: true, TimeoutS: DefaultExtensionsTimeoutS, Config: map[string]map[string]any{}}

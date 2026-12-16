@@ -65,6 +65,11 @@ func Run(ctx context.Context, args []string, streams Streams) error {
 	if err != nil {
 		return err
 	}
+	// Windows UTF-8 startup hook (Standards.md §3.5). Called twice on purpose:
+	// --agent-dir may appear after the subcommand or positional arguments, so
+	// hoistGlobalFlags below can still change g.AgentDir. applyTerminalUTF8 is
+	// idempotent and has no error path, so the return value is ignored.
+	applyTerminalUTF8(g)
 	if g.Version {
 		return cmdVersion(streams)
 	}
@@ -81,6 +86,8 @@ func Run(ctx context.Context, args []string, streams Streams) error {
 	if err != nil {
 		return err
 	}
+	// Re-run with the fully hoisted --agent-dir (see the first call above).
+	applyTerminalUTF8(g)
 	switch command {
 	case "run":
 		return cmdRun(ctx, g, commandArgs, streams)

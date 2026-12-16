@@ -71,6 +71,8 @@ ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人
 
 **前置要求**：Go 1.26+（仅构建需要）；一个可用的 `bash`（Windows 上推荐 Git Bash，WSL 亦可）。支持 Windows / macOS / Linux。
 
+Windows 上启动时会把控制台代码页切到 UTF-8（`chcp 65001`），并设置进程环境变量 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`，避免中文与 Python 子进程乱码；已在 UTF-8 控制台、stdout 被重定向或 `ezpi.json` 的 `windows_utf8: false` 时不动（§4.4）。
+
 ```bash
 # 方式一：从模块安装
 go install github.com/cnjam/ezpi/cmd/ezpi@latest
@@ -274,7 +276,8 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
     "disabled": [],
     "timeout_s": 5,
     "config": { "ask-user-question": { "collapseKey": "ctrl+]" } }
-  }
+  },
+  "windows_utf8": true
 }
 ```
 
@@ -291,6 +294,7 @@ pi 不认识的 FreeHand 风格旋钮放在 `<agent-dir>/ezpi.json`；pi 会忽�
 | `extensions.disabled` | `[]` | 跳过的扩展 id（文件名去掉 `.js`）；去重排序 |
 | `extensions.timeout_s` | `5` | 每次进入 JavaScript 的时间上限（加载、工具执行、组件渲染/按键） |
 | `extensions.config` | `{}` | 按扩展 id 分组的设置，扩展里通过 `pi.config` 读取 |
+| `windows_utf8` | `true` | Windows 启动时把控制台代码页切到 UTF-8（`chcp 65001`）并设 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`；非 Windows 只解析不生效 |
 
 ### 4.5 从 pi 迁移与兼容性
 
@@ -420,7 +424,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` … | 供应商密钥；解析顺序：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量 |
 | `PI_OFFLINE`、`PI_TUI_ESC_TIMEOUT` | v1 未读取（ezpi 没有更新检查；Esc 由 TUI 框架直接处理） |
 
-`bash` 子进程还会收到 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` 等标识；`shell_environment_policy` 可以过滤掉不该传给子进程的变量。
+`bash` 子进程还会收到 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` 等标识；Windows 上另有 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`（§4.4 `windows_utf8`）；`shell_environment_policy` 可以过滤掉不该传给子进程的变量。
 
 ### 5.5 JSON 事件（`--json`，schema 1）
 
