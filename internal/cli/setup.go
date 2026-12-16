@@ -573,6 +573,10 @@ OpenAI Chat Completions, OpenAI Responses), the base URL, the provider id, the
 model ids, the context window (385k / 285k / not set) and the API key, then
 write models.json, auth.json and settings.json.
 
+Model ids are asked one at a time: after each answer the wizard asks whether to
+add another (default: no, an empty line works too). One line may also list
+several ids separated by commas or spaces.
+
 Needs an interactive terminal. Scripts and CI should use ezpi models add.
 `)
 }
@@ -743,9 +747,13 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 		}
 	}
 
+	// One model id per question: after each answer the wizard asks whether to
+	// add another, defaulting to no, so a single model needs no "how do I
+	// finish" guesswork. An empty answer ends the list as well.
+	fmt.Fprintln(out, "Model ids (one per line; commas or spaces are allowed):")
 	var modelIDs []string
 	for {
-		answer, err := p.ask("model id (empty to finish): ", "")
+		answer, err := p.ask("model id: ", "")
 		if err != nil {
 			return providerSpec{}, false, err
 		}
@@ -756,6 +764,13 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 			if item != "" {
 				modelIDs = append(modelIDs, item)
 			}
+		}
+		more, err := p.confirm("add another model id? [y/N]: ", false)
+		if err != nil {
+			return providerSpec{}, false, err
+		}
+		if !more {
+			break
 		}
 	}
 	if len(modelIDs) == 0 {

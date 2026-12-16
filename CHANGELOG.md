@@ -44,6 +44,9 @@
 
 ### 变更
 
+- `ezpi setup` 的模型 id 输入改为「一问一答」：每次输入完问一句 `add another model id? [y/N]`，
+  回车（默认否）即结束，替代原先需要空行才结束的 `model id (empty to finish)`；需要多个模型时回答 `y`，
+  一行内仍可用逗号/空格分隔写多个 id。
 - 默认配置改为「打开即用」：`defaultThinkingLevel` 缺省 `high`（原 `medium`），`compaction.enabled` 缺省
   `true`（与 pi 一致，原默认关闭），`provider.ParseThinkingLevel("")` 也返回 `high`。
 - 初始默认值改为 385k 口径：未声明 `contextWindow` 的模型按 385000 估算（原 262144），`compaction.reserveTokens`

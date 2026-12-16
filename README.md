@@ -195,9 +195,12 @@ ezpi models add --protocol openai-chat --base-url https://aihub.1zz.one \
                 --model gpt-5 --model gpt-5-mini --api-key-stdin
 ```
 
-`ezpi setup` 的问题顺序：协议 → baseUrl → provider id → 模型 id（逐行，空行结束）→ 上下文窗口
+`ezpi setup` 的问题顺序：协议 → baseUrl → provider id → 模型 id → 上下文窗口
 （`1) 385k`、`2) 285k`、`3) not set`，回车取 `385k`；选前两项会一并写入配套的 compaction 预算）→
 API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWindow`，读取时按默认的 385000 估算。
+
+模型 id 一次只问一个：输入完立刻问 `add another model id? [y/N]`，回车即「否」，直接进入下一题；
+要加下一个就答 `y`。一行里也可以逗号或空格分隔写多个 id（`gpt-5, gpt-5-mini`）。
 
 `ezpi models add` 的常用 flag：`--protocol anthropic|openai-chat|openai-responses`（也接受原值
 `anthropic-messages`/`openai-completions`）、`--provider ID`（缺省由 baseUrl 主机名推导）、

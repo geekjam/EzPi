@@ -241,9 +241,9 @@ func TestSetupWizardScripted(t *testing.T) {
 		"2",                        // protocol: OpenAI Chat Completions
 		"https://aihub.1zz.one/v1", // base URL (normalized)
 		"",                         // provider id: derived
-		"gpt-5, gpt-5-mini",        // model ids
-		"",                         // end of model ids
-		"",                         // context window: default (285k)
+		"gpt-5, gpt-5-mini",        // first model id (comma list)
+		"n",                        // add another model id? default is no
+		"",                         // context window: default (385k)
 		"sk-test",                  // API key
 		"y",                        // set as default
 		"y",                        // write
@@ -295,7 +295,7 @@ func TestSetupWizardExistingProviderAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "b", "", "", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "b", "n", "", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
 		t.Fatalf("wizard: %v\n%s", err, out.String())
@@ -315,7 +315,7 @@ func TestSetupWizardExistingProviderAsks(t *testing.T) {
 	}
 
 	// The replace branch drops the old list.
-	input = strings.Join([]string{"1", "https://p.invalid", "p", "1", "z", "", "", "", "n", "y"}, "\n") + "\n"
+	input = strings.Join([]string{"1", "https://p.invalid", "p", "1", "z", "n", "", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed || !spec.ReplaceModels {
 		t.Fatalf("replace branch: spec = %+v confirmed = %v err = %v", spec, confirmed, err)
@@ -331,7 +331,7 @@ func TestSetupWizardExistingProviderAsks(t *testing.T) {
 
 func TestSetupWizardAbort(t *testing.T) {
 	dir := t.TempDir()
-	input := strings.Join([]string{"1", "", "", "m", "", "", "sk", "y", "n"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "n", "", "sk", "y", "n"}, "\n") + "\n"
 	var out bytes.Buffer
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
@@ -355,6 +355,43 @@ func TestSetupWizardRequiresModel(t *testing.T) {
 	input := strings.Join([]string{"1", "", "", "", "sk"}, "\n") + "\n"
 	if _, _, err := runSetupWizard(strings.NewReader(input), &out, t.TempDir()); err == nil ||
 		!strings.Contains(err.Error(), "at least one model id") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSetupWizardModelIDsYesNo(t *testing.T) {
+	// Each model id is its own question; the follow-up "add another model id?"
+	// defaults to no, so a single model needs no terminator line.
+	var out bytes.Buffer
+	input := strings.Join([]string{"1", "", "", "a", "y", "b", "y", "c,d", "", "", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, t.TempDir())
+	if err != nil || !confirmed {
+		t.Fatalf("wizard: err = %v confirmed = %v\n%s", err, confirmed, out.String())
+	}
+	want := []string{"a", "b", "c", "d"}
+	if strings.Join(spec.ModelIDs, ",") != strings.Join(want, ",") {
+		t.Errorf("models = %v, want %v", spec.ModelIDs, want)
+	}
+	if !strings.Contains(out.String(), "add another model id? [y/N]: ") {
+		t.Errorf("wizard output:\n%s", out.String())
+	}
+
+	// An empty answer to the follow-up takes the default (no) and ends the list.
+	out.Reset()
+	input = strings.Join([]string{"1", "", "", "solo", "", "", "", "n", "y"}, "\n") + "\n"
+	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, t.TempDir())
+	if err != nil || !confirmed {
+		t.Fatalf("wizard: err = %v confirmed = %v\n%s", err, confirmed, out.String())
+	}
+	if len(spec.ModelIDs) != 1 || spec.ModelIDs[0] != "solo" {
+		t.Errorf("models = %v, want [solo]", spec.ModelIDs)
+	}
+
+	// Anything that is not y/n is a usage error, not a silent "no".
+	out.Reset()
+	input = strings.Join([]string{"1", "", "", "m", "maybe"}, "\n") + "\n"
+	if _, _, err := runSetupWizard(strings.NewReader(input), &out, t.TempDir()); err == nil ||
+		!strings.Contains(err.Error(), "expected y or n") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -489,7 +526,7 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	// the built-in defaults, so settings.json needs no token overrides.
 	dir := t.TempDir()
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "", "", "m", "", "1", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "n", "1", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
 		t.Fatalf("wizard: %v\n%s", err, out.String())
@@ -515,7 +552,7 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	// The default answer (an empty line) is the first preset, 385k.
 	out.Reset()
 	dir = t.TempDir()
-	input = strings.Join([]string{"1", "", "", "m", "", "", "", "n", "y"}, "\n") + "\n"
+	input = strings.Join([]string{"1", "", "", "m", "n", "", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed {
 		t.Fatalf("default: spec = %+v err = %v\n%s", spec, err, out.String())
@@ -539,7 +576,7 @@ func TestSetupWizardContextWindow(t *testing.T) {
 	// Menu 2 is the 285k preset with its own compaction budget.
 	out.Reset()
 	dir = t.TempDir()
-	input = strings.Join([]string{"1", "", "", "m", "", "2", "", "n", "y"}, "\n") + "\n"
+	input = strings.Join([]string{"1", "", "", "m", "n", "2", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err = runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed || spec.ContextWindow != 285000 {
 		t.Fatalf("285k: spec = %+v confirmed = %v err = %v\n%s", spec, confirmed, err, out.String())
@@ -569,7 +606,7 @@ func TestSetupWizardCompactionOverwritesAndKeepsKeys(t *testing.T) {
 	var out bytes.Buffer
 	// Not the default model ("n") on purpose: compaction is still written.
 	// Menu 2 is 285k, which differs from the 65536/65536 already in settings.json.
-	input := strings.Join([]string{"1", "", "", "m", "", "2", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "n", "2", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed {
 		t.Fatalf("wizard: %v %v\n%s", err, confirmed, out.String())
@@ -613,7 +650,7 @@ func TestSetupWizardCustomWindowLeavesCompaction(t *testing.T) {
 	}
 	var out bytes.Buffer
 	// A plain token count has no preset, so compaction stays as it is.
-	input := strings.Join([]string{"1", "", "", "m", "", "300000", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "n", "300000", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed || spec.ContextWindow != 300000 {
 		t.Fatalf("wizard: spec = %+v err = %v\n%s", spec, err, out.String())
@@ -642,7 +679,7 @@ func TestSetupWizardContextWindowNotSet(t *testing.T) {
 	}
 	var out bytes.Buffer
 	// Existing provider, append; "3" leaves the window unset.
-	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "new", "", "3", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "y", "new", "n", "3", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil {
 		t.Fatalf("wizard: %v\n%s", err, out.String())
@@ -672,7 +709,7 @@ func TestSetupWizardContextWindowGapFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "bare", "", "1", "", "n", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "https://p.invalid", "p", "2", "old", "y", "bare", "n", "1", "", "n", "y"}, "\n") + "\n"
 	spec, confirmed, err := runSetupWizard(strings.NewReader(input), &out, dir)
 	if err != nil || !confirmed {
 		t.Fatalf("wizard: %v %v\n%s", err, confirmed, out.String())
@@ -695,7 +732,7 @@ func TestSetupWizardContextWindowGapFill(t *testing.T) {
 
 func TestSetupWizardContextWindowInvalid(t *testing.T) {
 	var out bytes.Buffer
-	input := strings.Join([]string{"1", "", "", "m", "", "abc", "sk", "y", "y"}, "\n") + "\n"
+	input := strings.Join([]string{"1", "", "", "m", "n", "abc", "sk", "y", "y"}, "\n") + "\n"
 	if _, _, err := runSetupWizard(strings.NewReader(input), &out, t.TempDir()); err == nil ||
 		!strings.Contains(err.Error(), "unknown context window") {
 		t.Fatalf("err = %v", err)
