@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
 ### 新增
 
 - 模型配置命令：`ezpi setup`（交互向导：协议 → baseUrl → provider id → 模型 id → 上下文窗口 → API key →
@@ -295,7 +297,8 @@
 - Windows 剪贴板写入改为 UTF-16，修复中文粘贴乱码。
 - 加固 agent 循环，长会话下不再因单轮异常中断。
 
-[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/geekjam/EzPi/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.5.0
 [0.4.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/geekjam/EzPi/compare/v0.2.0...v0.3.0
