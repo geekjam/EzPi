@@ -160,3 +160,95 @@ func TestE2EMemoryOffload(t *testing.T) {
 		t.Errorf("outputs dir missing: %v", err)
 	}
 }
+
+// TestE2EDuplicateToolCallIDResume drives a full run against a context.json
+// that holds the same tool call id twice (a proxy derived id from the call's
+// content hash, task 031). The run must proceed, the model must see unique
+// ids, and the stored context must keep the ids the provider handed out.
+func TestE2EDuplicateToolCallIDResume(t *testing.T) {
+	shell := resolveTestShell(t)
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	bashTool, err := bash.New(bash.Config{
+		ShellPath:      shell,
+		Dir:            dir,
+		DefaultTimeout: 30 * time.Second,
+		MaxOutputChars: 65536,
+		OutputsDir:     filepath.Join(dir, "outputs"),
+	})
+	if err != nil {
+		t.Fatalf("bash.New: %v", err)
+	}
+	call := func() pi.Message {
+		message := pi.NewAssistantMessage(pi.NewToolCallBlock("call_0_aad84d7bf4c53dbb", "bash",
+			map[string]any{"command": "echo before"}))
+		message.StopReason = pi.StopReasonToolUse
+		return message
+	}
+	result := func() pi.Message {
+		return pi.NewToolResultMessage("call_0_aad84d7bf4c53dbb", "bash", "before", false)
+	}
+	stored := ctxstore.New()
+	stored.Messages = []pi.Message{
+		pi.NewUserMessage("first"), call(), result(),
+		pi.NewUserMessage("again"), call(), result(),
+	}
+	if err := stored.Save(contextPath); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := fake.New(
+		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_0_aad84d7bf4c53dbb", Name: "bash",
+			Arguments: map[string]any{"command": "echo alive"}}}},
+		fake.Step{Text: "done"},
+	)
+	ag, err := agent.New(agent.Options{
+		Provider: p,
+		Tools:    tool.NewRegistry(bashTool),
+		Model:    provider.Model{ID: "fake-model", API: "fake", MaxTokens: 4096},
+		Session: agent.SessionInfo{
+			Schema: 1, ID: "e2e-dup-id", Path: filepath.Join(dir, "session.jsonl"), Version: 3,
+		},
+		ContextPath:       contextPath,
+		ContextBackupPath: filepath.Join(dir, "context.bak.json"),
+		ArchiveDir:        filepath.Join(dir, "outputs"),
+		MemoryDir:         filepath.Join(dir, "memory"),
+		Retry:             agent.RetryPolicy{Enabled: false},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	ids := map[string]int{}
+	for _, message := range requests[1].Messages {
+		switch message.Role {
+		case pi.RoleAssistant:
+			for _, block := range message.ToolCalls() {
+				ids[block.ID]++
+			}
+		case pi.RoleToolResult:
+			ids[message.ToolCallID]--
+		}
+	}
+	// The two seeded pairs plus the new call: the third occurrence is _3.
+	for _, id := range []string{"call_0_aad84d7bf4c53dbb", "call_0_aad84d7bf4c53dbb_2", "call_0_aad84d7bf4c53dbb_3"} {
+		if ids[id] != 0 {
+			t.Errorf("request tool call id %q = %d, want a balanced pair", id, ids[id])
+		}
+	}
+	if len(ids) != 3 {
+		t.Errorf("request tool call ids = %v, want 3 balanced pairs", ids)
+	}
+	reloaded, err := ctxstore.Load(contextPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(reloaded.Messages) != 10 {
+		t.Errorf("context messages = %d, want 10", len(reloaded.Messages))
+	}
+}

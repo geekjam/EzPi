@@ -62,7 +62,7 @@ ezpi/
 │   │   ├── message.go            # AgentMessage、content blocks、Usage、stopReason
 │   │   ├── session.go            # v3 JSONL：读写、id/parentId 树、resume、fork、clone
 │   │   ├── context.go            # 会话树 → 模型消息（compaction/firstKeptEntryId 语义、过期 usage 清理）
-│   │   ├── request.go            # 请求边界兜底：工具调用/结果配对、丢弃 aborted/error 轮次
+│   │   ├── request.go            # 请求边界兜底：工具调用/结果配对、tool call id 归一化/去重、丢弃 aborted/error 轮次
 │   │   ├── sanitize.go           # 会话目录名：--path-- 规则
 │   │   ├── skills.go             # SKILL.md 发现、名称/描述校验、正文按需读取
 │   │   ├── prompts.go            # 模板发现与 $1/$@/${1:-default}/${@:N:L} 替换、引号规则

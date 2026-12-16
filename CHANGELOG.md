@@ -78,6 +78,12 @@
 
 ### 修复
 
+- 中转代理按内容哈希发 tool call id 时，同一工具用相同参数调两次会拿到同一个 id，`context.Validate`
+  的全局唯一检查随即把整份 `context.json` 判非法，之后每次 `Run` 与 `/resume` 都在加载时报
+  `message N: duplicate tool call id ...`（会话能跑完那一轮，却再也打不开）。现在加载只查结构
+  （重复 id、空 id 都放行），id 的归一化 / 去重 / 补 id 全部在请求边界做：`pi.SanitizeForRequest`
+  把 `[A-Za-z0-9_-]` 以外换 `_`、截到 64 字符，重复的追加 `_2`/`_3`，空的生成 `call_<n>`，
+  toolCall 与配对的 toolResult 同步改名（确定性且幂等，第一次出现的 id 不变，`context.json` 不写回）。
 - `bash` 工具此前一律以 `bash -c <脚本>` 执行，长脚本会被截断或无法启动：Windows 的 `CreateProcess`
   限整条命令行 32767 个 UTF-16 代码元，Git Bash（MSYS2）更会在约 8186 字节处静默截断带引号的参数
   （退出码仍是 0，后半段命令凭空消失），Linux 的 `MAX_ARG_STRLEN` 限单个参数 128 KiB。

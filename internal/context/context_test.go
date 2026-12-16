@@ -241,13 +241,8 @@ func TestValidateRejectsBadContexts(t *testing.T) {
 		{"bad role", []pi.Message{{Role: "system", Content: []pi.ContentBlock{pi.NewTextBlock("x")}}}},
 		{"empty assistant", []pi.Message{{Role: pi.RoleAssistant, Content: nil}}},
 		{
-			"duplicate tool call",
-			[]pi.Message{
-				{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
-					pi.NewToolCallBlock("call_1", "bash", nil),
-					pi.NewToolCallBlock("call_1", "bash", nil),
-				}},
-			},
+			"tool result without a call and without an id",
+			[]pi.Message{{Role: pi.RoleToolResult, Content: []pi.ContentBlock{pi.NewTextBlock("x")}}},
 		},
 		{
 			"unmatched tool result",
@@ -261,6 +256,85 @@ func TestValidateRejectsBadContexts(t *testing.T) {
 				t.Fatal("expected a validation error")
 			}
 		})
+	}
+}
+
+// TestValidateAcceptsDuplicateAndEmptyToolCallIDs pins that the load-time
+// check is structural only: a proxy may hand out the same tool call id twice
+// (content-hash derived ids) or no id at all, and the request boundary repairs
+// it (task 031).
+func TestValidateAcceptsDuplicateAndEmptyToolCallIDs(t *testing.T) {
+	cases := []struct {
+		name     string
+		messages []pi.Message
+	}{
+		{
+			"duplicate tool call ids",
+			[]pi.Message{
+				{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+					pi.NewToolCallBlock("call_1", "bash", nil),
+					pi.NewToolCallBlock("call_1", "bash", nil),
+				}},
+				{Role: pi.RoleToolResult, ToolCallID: "call_1", Content: []pi.ContentBlock{pi.NewTextBlock("ok")}},
+				{Role: pi.RoleToolResult, ToolCallID: "call_1", Content: []pi.ContentBlock{pi.NewTextBlock("ok")}},
+			},
+		},
+		{
+			"tool call without id",
+			[]pi.Message{
+				{Role: pi.RoleAssistant, Content: []pi.ContentBlock{pi.NewToolCallBlock("", "bash", nil)}},
+				{Role: pi.RoleToolResult, Content: []pi.ContentBlock{pi.NewTextBlock("ok")}},
+			},
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := &Context{Version: Version, Messages: test.messages}
+			if err := ctx.Validate(); err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+		})
+	}
+}
+
+// TestOpenStoreKeepsDuplicateToolCallIDs resumes the shape that broke the
+// session in the test111 workspace: the same tool call id twice. Opening it
+// must succeed and must not rewrite the file.
+func TestOpenStoreKeepsDuplicateToolCallIDs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "context.json")
+	stored := New()
+	call := func() pi.Message {
+		message := pi.NewAssistantMessage(pi.NewToolCallBlock("call_0_aad84d7bf4c53dbb", "bash",
+			map[string]any{"command": "true"}))
+		message.StopReason = pi.StopReasonToolUse
+		return message
+	}
+	result := pi.NewToolResultMessage("call_0_aad84d7bf4c53dbb", "bash", "ok", false)
+	stored.Messages = []pi.Message{
+		pi.NewUserMessage("first"), call(), result,
+		pi.NewUserMessage("again"), call(), result,
+	}
+	if err := stored.Save(path); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	store, err := OpenStore(path, filepath.Join(dir, "context.bak.json"), NormalizeOptions{Now: time.UnixMilli(1)})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if len(store.Current.Messages) != 6 {
+		t.Fatalf("messages = %d, want 6", len(store.Current.Messages))
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("OpenStore rewrote a context with duplicate ids")
 	}
 }
 

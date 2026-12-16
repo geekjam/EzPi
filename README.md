@@ -511,7 +511,7 @@ cmd/ezpi
 ### 6.4 上下文管理（记忆宫殿）
 
 - `context.json` 是 provider 中立的消息列表（`{"version": 1, "messages": [...]}`），消息形状与 pi 一致；**框架是唯一写入者**，模型不再直接编辑它。
-- 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除。
+- 请求边界兜底：配对工具调用与结果，缺失结果补 `No result provided`，孤儿结果与 `aborted`/`error` 的 assistant 消息被剔除；tool call id 在这里归一化并去重（非法字符换 `_`、截到 64 字符，重复的追加 `_2`/`_3`，空的给 `call_<n>`；配对的 tool result 同步改名），所以代理给出重复 id 的会话照样能 resume，`context.json` 本身不改写。
 - 策展只在回合边界发生。默认开启（与 pi 一致）；显式 `"compaction": {"enabled": false}` 时关闭，此时上下文顶到窗口或服务端报溢出仍会兜底策展一次。
 - 策展调用无工具：把 `messages[:cut]` 发给当前模型，要求它写一页记忆。框架把回复落成 `memory/<主题>.md`，追加 `memory/INDEX.md`，并用一条指针消息替换被裁区间：
 

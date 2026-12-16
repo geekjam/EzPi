@@ -321,8 +321,8 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - **框架是唯一写入者**：`internal/context.Store` 只暴露 `Append`/`Replace`/`Save`，没有变更检测，也没有回执。模型不再编辑这个文件（2026-12 起）。
 - assistant 消息在 `context.json` 里只要求 `role`、`content`、`timestamp`；`api`、`provider`、`model`、`usage`、`stopReason` 由框架在写入会话 JSONL 时补齐。
 - 首次创建：从会话树按 pi 语义（含 compaction 的 `firstKeptEntryId`）投影；之后不再自动重建。
-- 校验：角色合法、`toolCall.id` 唯一、`toolResult.toolCallId` 必须能对上、assistant 内容非空、图片块按模型 `input` 能力裁剪。provider 可能以 `stop` 结束一个没有任何内容块的回合（例如代理只回传了 stop），这类空 assistant 消息只留在会话 JSONL 供界面显示：`Store.Append` 不写入 `context.json`，`Normalize` 在加载/替换时丢弃并回写修复后的文件，使已存在的坏文件仍可 resume。
-- 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult、`aborted`/`error` 的 assistant 消息与内容为空的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall。
+- 校验：角色合法、assistant 内容非空、`toolResult.toolCallId` 必须指向前文出现过的某个 toolCall id（集合判定，重复与空 id 都算出现过）、图片块按模型 `input` 能力裁剪。**`toolCall.id` 的存在性与唯一性不校验**：provider 给的 id 不可信（中转代理会按「工具名 + 参数」的哈希生成，同一调用出现两次就是同一个 id），provider 也接受重复 id 的回放——把唯一性当加载门槛只会让能跑的会话永远不能 resume（task 031）。provider 可能以 `stop` 结束一个没有任何内容块的回合（例如代理只回传了 stop），这类空 assistant 消息只留在会话 JSONL 供界面显示：`Store.Append` 不写入 `context.json`，`Normalize` 在加载/替换时丢弃并回写修复后的文件，使已存在的坏文件仍可 resume。
+- 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时**归一化并去重 tool call id**（`[A-Za-z0-9_-]` 以外换 `_`、截到 64 字符；同一请求内重复的追加 `_2`/`_3`，空的生成 `call_<n>`；toolCall 与配对的 toolResult 同步改名；确定性且幂等，**不写回 `context.json`**），补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult、`aborted`/`error` 的 assistant 消息与内容为空的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall。
 - 备份：`Store.Replace` 前把当前版本原子写到 `context.bak.json`。
 - 事件：策展相关事件见 §7.3；`context_edit` 已移除。
 

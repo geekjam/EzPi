@@ -410,6 +410,63 @@ func TestRunSanitizesMissingToolResult(t *testing.T) {
 	}
 }
 
+// TestRunRepairsDuplicateToolCallIDs resumes the context that used to break a
+// session: a proxy derived the tool call id from the call's content, so the
+// same tool with the same arguments appeared twice with one id (task 031). The
+// run must continue, and the request must carry unique ids.
+func TestRunRepairsDuplicateToolCallIDs(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	stored := ctxstore.New()
+	call := func() pi.Message {
+		message := pi.NewAssistantMessage(pi.NewToolCallBlock("call_0_aad84d7bf4c53dbb", "bash",
+			map[string]any{"command": "true"}))
+		message.StopReason = pi.StopReasonToolUse
+		return message
+	}
+	result := func() pi.Message {
+		return pi.NewToolResultMessage("call_0_aad84d7bf4c53dbb", "bash", "ok", false)
+	}
+	stored.Messages = []pi.Message{
+		pi.NewUserMessage("first"), call(), result(),
+		pi.NewUserMessage("again"), call(), result(),
+	}
+	if err := stored.Save(contextPath); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := fake.New(fake.Step{Text: "done"})
+	ag, _ := contextAgent(t, p, dir, contextPath, nil)
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	ids := map[string]int{}
+	for _, message := range requests[0].Messages {
+		switch message.Role {
+		case pi.RoleAssistant:
+			for _, block := range message.ToolCalls() {
+				ids[block.ID]++
+			}
+		case pi.RoleToolResult:
+			ids[message.ToolCallID]--
+		}
+	}
+	if len(ids) != 2 || ids["call_0_aad84d7bf4c53dbb"] != 0 || ids["call_0_aad84d7bf4c53dbb_2"] != 0 {
+		t.Fatalf("request tool call ids = %v, want two balanced pairs", ids)
+	}
+	// The stored context keeps the ids the provider handed out.
+	reloaded, err := ctxstore.Load(contextPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(reloaded.Messages) != 8 {
+		t.Fatalf("context messages = %d, want 8 (6 seeded + prompt + reply)", len(reloaded.Messages))
+	}
+}
+
 // TestRunResumeDropsAbortedAssistant covers a resumed session whose last
 // assistant turn was aborted: it stays in the session but never reaches
 // context.json or a request.
