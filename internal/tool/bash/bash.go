@@ -32,7 +32,94 @@ const (
 	// report its real exit status before the tool gives up and answers with the
 	// output captured so far.
 	bashCancelGrace = 400 * time.Millisecond
+
+	// windowsArgLimit is the longest script `bash -c` can carry on Windows.
+	// CreateProcess itself allows 32767 UTF-16 code units for the whole command
+	// line, but Git Bash (MSYS2) silently truncates a *quoted* argument at
+	// ~8186 bytes before bash ever sees it (measured on bash 5.2.37, Git for
+	// Windows: a 9000-byte script runs up to 8186 bytes and exits 0 with the
+	// rest missing), so the practical budget is well below the Windows cap.
+	windowsArgLimit = 8000
+
+	// unixArgLimit stays under Linux's MAX_ARG_STRLEN (128 KiB) for a single
+	// argv element. macOS allows more, so this is the bound that holds
+	// everywhere; the 8 KiB of slack keeps argv+envp clear of the cap.
+	unixArgLimit = 120 * 1024
 )
+
+// argvLimitFor returns the longest script that still fits in a single `bash -c`
+// argument on goos, after reserving room for the command prefix. Longer scripts
+// run as `bash <file>` instead, which has no such limit.
+func argvLimitFor(goos, prefix string) int {
+	if goos == "windows" {
+		return max(windowsArgLimit-len(prefix), 0)
+	}
+	return max(unixArgLimit-len(prefix)-1, 0)
+}
+
+// fitsArgv reports whether script can travel as a single `bash -c` argument.
+func fitsArgv(limit int, script string) bool { return len(script) <= limit }
+
+// Invocation returns the bash argv for prefix+script and, when the script does
+// not fit in one command-line argument, the file in dir that carries it. An
+// empty dir means the system temp directory. The caller owns that file: bash
+// reads a script as it runs it, so it has to outlive the process, and the caller
+// may remove it once the process is gone.
+//
+// Long scripts go through a file rather than the stdin of `bash -s` because the
+// script would then be the only stdin content: a `read` inside it would consume
+// the following lines instead of seeing EOF, which `bash -c` gives it.
+func Invocation(dir, prefix, script string) ([]string, string, error) {
+	return invocation(argvLimitFor(runtime.GOOS, prefix), dir, prefix+script)
+}
+
+// invocation is Invocation against a precomputed limit.
+func invocation(limit int, dir, script string) ([]string, string, error) {
+	if fitsArgv(limit, script) {
+		return []string{"-c", script}, "", nil
+	}
+	path, err := writeScript(dir, script)
+	if err != nil {
+		return nil, "", err
+	}
+	return []string{path}, path, nil
+}
+
+// writeScript writes script to a fresh file in dir (the system temp directory
+// when dir is empty) and returns its path. CreateTemp picks a name that cannot
+// collide with a concurrent long command and creates the file 0600.
+func writeScript(dir, script string) (string, error) {
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("bash: create script dir: %w", err)
+	}
+	file, err := os.CreateTemp(dir, "bash-*.sh")
+	if err != nil {
+		return "", fmt.Errorf("bash: create script: %w", err)
+	}
+	path := file.Name()
+	if _, err := file.WriteString(script); err != nil {
+		file.Close()
+		os.Remove(path)
+		return "", fmt.Errorf("bash: write script: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(path)
+		return "", fmt.Errorf("bash: write script: %w", err)
+	}
+	return path, nil
+}
+
+// writeScriptFile writes script to path with owner-only permissions. Used by the
+// detached path, where the script sits next to the log and stays there.
+func writeScriptFile(path, script string) error {
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		return fmt.Errorf("bash: write script: %w", err)
+	}
+	return nil
+}
 
 // Config builds a Bash tool. ShellPath is resolved from the environment when
 // empty; zero values fall back to the documented defaults.
@@ -48,10 +135,12 @@ type Config struct {
 	OnChunk        func([]byte)
 }
 
-// Bash runs commands through bash -c.
+// Bash runs commands through bash -c, or through a script file when the command
+// is too long for a single argument.
 type Bash struct {
 	shellPath      string
 	commandPrefix  string
+	argvLimit      int
 	dir            string
 	defaultTimeout time.Duration
 	maxOutputChars int
@@ -82,6 +171,7 @@ func New(cfg Config) (*Bash, error) {
 	return &Bash{
 		shellPath:      shellPath,
 		commandPrefix:  cfg.CommandPrefix,
+		argvLimit:      argvLimitFor(runtime.GOOS, cfg.CommandPrefix),
 		dir:            cfg.Dir,
 		defaultTimeout: timeout,
 		maxOutputChars: maxChars,
@@ -145,11 +235,31 @@ func (b *Bash) Call(ctx context.Context, args map[string]any) (tool.Result, erro
 	return b.run(ctx, command, timeout)
 }
 
+// scriptDir is where long scripts are written: the session's outputs directory
+// when the tool has one, the system temp directory otherwise.
+func (b *Bash) scriptDir() string {
+	if b.outputsDir != "" {
+		return b.outputsDir
+	}
+	return os.TempDir()
+}
+
 func (b *Bash) run(ctx context.Context, command string, timeout time.Duration) (tool.Result, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, b.shellPath, "-c", b.commandPrefix+command)
+	args, scriptPath, err := invocation(b.argvLimit, b.scriptDir(), b.commandPrefix+command)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	if scriptPath != "" {
+		// bash reads a script as it runs it, so the file has to survive until
+		// the process is gone; the tool call returns only after that. Removal is
+		// best effort: Windows refuses to delete a file a surviving grandchild
+		// still holds open.
+		defer os.Remove(scriptPath)
+	}
+	cmd := exec.CommandContext(runCtx, b.shellPath, args...)
 	cmd.Dir = b.dir
 	cmd.Env = BuildEnv(os.Environ(), b.env, b.inject)
 	cmd.SysProcAttr = sysProcAttr(false)
@@ -243,14 +353,27 @@ func (b *Bash) startDetached(command string) (tool.Result, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return tool.Result{}, fmt.Errorf("bash: create outputs dir: %w", err)
 	}
-	logPath := filepath.Join(dir, fmt.Sprintf("bash-%d.log", time.Now().UnixNano()))
+	stamp := time.Now().UnixNano()
+	logPath := filepath.Join(dir, fmt.Sprintf("bash-%d.log", stamp))
 	file, err := os.Create(logPath)
 	if err != nil {
 		return tool.Result{}, fmt.Errorf("bash: create log: %w", err)
 	}
 	defer file.Close()
 
-	cmd := exec.Command(b.shellPath, "-c", b.commandPrefix+command)
+	script := b.commandPrefix + command
+	args := []string{"-c", script}
+	if !fitsArgv(b.argvLimit, script) {
+		// The script has to outlive this process: bash reads it as it runs, and
+		// the detached child keeps going after ezpi exits. Keep it on disk next
+		// to the log, where it stays for debugging.
+		scriptPath := filepath.Join(dir, fmt.Sprintf("bash-%d.sh", stamp))
+		if err := writeScriptFile(scriptPath, script); err != nil {
+			return tool.Result{}, err
+		}
+		args = []string{scriptPath}
+	}
+	cmd := exec.Command(b.shellPath, args...)
 	cmd.Dir = b.dir
 	cmd.Env = BuildEnv(os.Environ(), b.env, b.inject)
 	cmd.Stdout = file

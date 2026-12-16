@@ -78,6 +78,13 @@
 
 ### 修复
 
+- `bash` 工具此前一律以 `bash -c <脚本>` 执行，长脚本会被截断或无法启动：Windows 的 `CreateProcess`
+  限整条命令行 32767 个 UTF-16 代码元，Git Bash（MSYS2）更会在约 8186 字节处静默截断带引号的参数
+  （退出码仍是 0，后半段命令凭空消失），Linux 的 `MAX_ARG_STRLEN` 限单个参数 128 KiB。
+  现在超限的脚本先落到 `<outputs>/bash-*.sh`（`os.CreateTemp` 唯一名、0600）再以 `bash <文件>` 执行
+  （短命令仍是 `bash -c`）：Windows 的预算按 8000 字节算，Linux/macOS 按 120 KiB 算。同步命令跑完删除
+  脚本，`detached` 的脚本留在 `<outputs>/bash-<时间戳>.sh`（后台进程要活过 ezpi，也便于事后查脚本）；
+  脚本不占用 stdin，命令里的 `read` 与 `bash -c` 一样立即 EOF。`!`/`!!` 本地 shell 模式（`tuiHost.RunShell`）走同一套判断（`bash.Invocation`）。
 - `modelOverrides` 此前只解析不生效（`toProviderModel` 与 `buildAgent` 都不读），从 pi 迁来的覆盖设置全部
   静默失效。新增 `(*Provider).EffectiveModel`：按 pi 语义在 provider `compat` 与模型字段之上做字段级合并
   （`cost`/`compat` 逐字段覆盖，未知模型 ID 忽略）；`buildAgent` 在 `selectModel` 之后统一使用它，

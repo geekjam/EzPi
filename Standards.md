@@ -272,6 +272,7 @@ type Stream interface {
 | 入参 | `command`（必填）、`timeout_s`（可选，clamp 到 1–86400）、`detached`（可选）；`stopReason=length` 的截断回合不执行工具，统一回错误结果让模型重发 |
 | 默认超时 | `ezpi.json` 的 `bash_timeout_s`（默认 120） |
 | 工作目录 | 会话 cwd；不限制可写范围（无 sandbox） |
+| 长命令 | 脚本超过单参数上限时改用 `bash <文件>`：Windows 取 8000 字节（`CreateProcess` 允许 32767 UTF-16 代码元，但 Git Bash/MSYS2 会把**带引号的参数**在约 8186 字节处静默截断、退出码仍是 0，所以按 8000 留余量），其他平台取 120 KiB（`MAX_ARG_STRLEN` 是 128 KiB 的单参数上限）。短命令仍走 `bash -c`（stdin 为 `/dev/null`）。长脚本不经过 stdin，所以命令里的 `read` 照旧立即 EOF；同步执行时脚本写到 `<outputs>/bash-*.sh`（`os.CreateTemp` 生成的唯一名，0600）、命令结束后删除，`detached` 的脚本留在 `<outputs>/bash-<时间戳>.sh`（进程要活过 ezpi，也便于事后查脚本） |
 | 输出 | stdout+stderr 合并；上限 `tool_output_max_chars`，超出保留头尾各 50%，中间插 `… [truncated N chars] …`；头尾切点对齐 UTF-8 rune 边界（`OutputBuffer` 与 `tool.Truncate` 同一规则），绝不切断多字节字符 |
 | 退出码 | 非零时结果标记 `isError: true`，并在输出尾部追加 `[exit code N]` |
 | 超时 | 杀进程组（Unix `Setpgid`；Windows `taskkill /T`），结果标注 `[timeout after Ns]`；`Cmd.WaitDelay`=2s 兜住被孤儿子进程占用的 stdout/stderr 管道 |

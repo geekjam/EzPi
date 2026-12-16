@@ -531,7 +531,7 @@ cmd/ezpi
 
 第一轮请求的 system 提示词与工具描述合计约 0.5K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 日期 / git root / agent 目录）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表：内置 `bash`、启用的 JavaScript 扩展工具（名称 + 扩展自己声明的 `promptSnippet`，例如 `ask_user_question`），以及 `mcp.json` 中启用的服务器（注册为 `<server>_<tool>`）。注册顺序固定为 bash → 扩展 → MCP。
 
-`bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。
+`bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。命令平时以 `bash -c` 执行，超过单参数上限（Windows 按 8000 字节——Git Bash 在约 8186 字节处静默截断带引号的参数；其他平台 120 KiB）时自动把脚本写进会话 `outputs/` 目录再以 `bash <文件>` 执行（同步命令跑完即删，`detached` 的留在原处备查）。长脚本不占用 stdin，命令里的 `read` 行为与 `bash -c` 一致。
 
 ### 6.4 上下文管理（记忆宫殿）
 

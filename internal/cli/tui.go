@@ -535,7 +535,14 @@ func (h *tuiHost) RunShell(ctx context.Context, command string) (string, int, er
 	if err != nil {
 		return "", -1, err
 	}
-	cmd := exec.CommandContext(ctx, shellPath, "-c", command)
+	args, scriptPath, err := bash.Invocation("", "", command)
+	if err != nil {
+		return "", -1, err
+	}
+	if scriptPath != "" {
+		defer os.Remove(scriptPath)
+	}
+	cmd := exec.CommandContext(ctx, shellPath, args...)
 	cmd.Dir = h.cwd
 	out, err := cmd.CombinedOutput()
 	code := 0

@@ -297,6 +297,176 @@ func TestBuildEnv(t *testing.T) {
 	}
 }
 
+func TestArgvLimit(t *testing.T) {
+	if got := argvLimitFor("windows", "set -e; "); got != windowsArgLimit-len("set -e; ") {
+		t.Errorf("windows limit = %d", got)
+	}
+	if got := argvLimitFor("linux", ""); got != unixArgLimit-1 {
+		t.Errorf("linux limit = %d", got)
+	}
+	if got := argvLimitFor("darwin", "prefix"); got != unixArgLimit-len("prefix")-1 {
+		t.Errorf("darwin limit = %d", got)
+	}
+	// The prefix is spent out of the same budget, not appended past it.
+	if got := argvLimitFor("linux", strings.Repeat("p", 100)); got != unixArgLimit-101 {
+		t.Errorf("prefixed limit = %d", got)
+	}
+}
+
+func TestInvocation(t *testing.T) {
+	dir := t.TempDir()
+	args, path, err := invocation(10, dir, "echo short")
+	if err != nil {
+		t.Fatalf("short: %v", err)
+	}
+	if len(args) != 2 || args[0] != "-c" || args[1] != "echo short" || path != "" {
+		t.Errorf("short: args=%v path=%q", args, path)
+	}
+	args, path, err = invocation(10, dir, "echo way too long")
+	if err != nil {
+		t.Fatalf("long: %v", err)
+	}
+	if len(args) != 1 || args[0] != path || path == "" {
+		t.Fatalf("long: args=%v path=%q", args, path)
+	}
+	if filepath.Dir(path) != dir {
+		t.Errorf("script written to %q, want %q", filepath.Dir(path), dir)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "echo way too long" {
+		t.Errorf("script = %q", data)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+// TestInvocationDefaultsToTempDir covers the tool without a session outputs
+// directory: the script still has to land somewhere bash can read it.
+func TestInvocationDefaultsToTempDir(t *testing.T) {
+	args, path, err := invocation(4, "", "echo long")
+	if err != nil {
+		t.Fatalf("invocation: %v", err)
+	}
+	defer os.Remove(path)
+	if len(args) != 1 || args[0] != path {
+		t.Fatalf("args=%v path=%q", args, path)
+	}
+	if filepath.Dir(path) != os.TempDir() {
+		t.Errorf("script written to %q, want %q", filepath.Dir(path), os.TempDir())
+	}
+}
+
+// padding is long enough to push a script past a forced -c budget, so the
+// script travels as a file instead of a single argv element.
+const padding = "echo padding; echo padding; echo padding; echo padding; echo padding;"
+
+func longScript(body string) string {
+	return strings.Repeat(padding+padding+padding, 4) + body
+}
+
+// TestLongCommandUsesScriptFile runs a script past the -c budget through a
+// script file: it must run in full, keep the injected environment, and report
+// the real exit code instead of dying on argv or losing the tail.
+func TestLongCommandUsesScriptFile(t *testing.T) {
+	script := longScript(`echo from-long-script
+printf '%s' "$PI_MODEL"
+false
+`)
+	b := newTestBash(t, nil)
+	b.argvLimit = 64
+	result, err := b.Call(context.Background(), map[string]any{"command": script})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.ExitCode != 1 || !result.IsError {
+		t.Errorf("result = %+v", result)
+	}
+	if !strings.Contains(result.Text, "from-long-script"+"\n"+"test-model") {
+		t.Errorf("text = %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "[exit code 1]") {
+		t.Errorf("missing exit note: %q", result.Text)
+	}
+}
+
+// TestLongCommandRemovesScriptFile pins the cleanup: a sync long command must
+// not leave its script behind in the session outputs directory.
+func TestLongCommandRemovesScriptFile(t *testing.T) {
+	outputs := t.TempDir()
+	b := newTestBash(t, func(c *Config) { c.OutputsDir = outputs })
+	b.argvLimit = 64
+	result, err := b.Call(context.Background(), map[string]any{
+		"command": longScript("echo done\n"),
+	})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("result = %+v", result)
+	}
+	if scripts, _ := filepath.Glob(filepath.Join(outputs, "*.sh")); len(scripts) != 0 {
+		t.Errorf("script files left behind: %v", scripts)
+	}
+}
+
+func TestLongCommandTimeoutUsesScriptFile(t *testing.T) {
+	b := newTestBash(t, nil)
+	b.argvLimit = 64
+	start := time.Now()
+	result, err := b.Call(context.Background(), map[string]any{
+		"command": longScript("sleep 30"), "timeout_s": float64(1),
+	})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("timeout took %v", elapsed)
+	}
+	if !result.IsError || !strings.Contains(result.Text, "[timeout after 1s]") {
+		t.Errorf("result = %+v", result)
+	}
+}
+
+// TestLongCommandDetachedUsesScriptFile pins the detached path: a long script
+// must reach the background bash as a file on disk, because bash reads a script
+// as it runs and the child outlives the ezpi process that started it.
+func TestLongCommandDetachedUsesScriptFile(t *testing.T) {
+	outputs := t.TempDir()
+	b := newTestBash(t, func(c *Config) { c.OutputsDir = outputs })
+	b.argvLimit = 64
+	result, err := b.Call(context.Background(), map[string]any{
+		"command": longScript("echo started; sleep 1; echo finished"), "detached": true,
+	})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	scripts, _ := filepath.Glob(filepath.Join(outputs, "*.sh"))
+	if len(scripts) != 1 {
+		t.Fatalf("scripts = %v", scripts)
+	}
+	if data, err := os.ReadFile(scripts[0]); err != nil {
+		t.Fatalf("read script: %v", err)
+	} else if !strings.Contains(string(data), "echo finished") {
+		t.Errorf("script content = %q", data)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(result.LogPath)
+		if err == nil && strings.Contains(string(data), "finished") {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	data, _ := os.ReadFile(result.LogPath)
+	t.Fatalf("detached log never completed: %q", string(data))
+}
+
 func TestResolveShell(t *testing.T) {
 	lookPath := func(name string) (string, error) { return "/fake/" + name, nil }
 	if got, err := ResolveShell("/configured/bash", "linux", nil, lookPath); err != nil || got != "/configured/bash" {
@@ -366,5 +536,145 @@ func TestOutputBufferTruncationKeepsUTF8Valid(t *testing.T) {
 				t.Fatalf("max=%d unit=%q: replacement rune in %q", boundary, unit, text)
 			}
 		}
+	}
+}
+
+// TestLongCommandEarlyExitUsesScriptFile stops the script before the padding is
+// consumed: bash exits early and the result must still carry the script's own
+// exit code rather than a read error.
+func TestLongCommandEarlyExitUsesScriptFile(t *testing.T) {
+	script := "exit 7\n" + longScript("echo never")
+	b := newTestBash(t, nil)
+	b.argvLimit = 64
+	result, err := b.Call(context.Background(), map[string]any{"command": script})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.ExitCode != 7 || !result.IsError {
+		t.Errorf("result = %+v", result)
+	}
+	if strings.Contains(result.Text, "never") {
+		t.Errorf("script ran past exit: %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "[exit code 7]") {
+		t.Errorf("missing exit note: %q", result.Text)
+	}
+}
+
+// TestVeryLongCommandRunsOnThisPlatform keeps the real argv budget: a script
+// past the platform limit used to fail at Start with "argument list too long"
+// (Unix) or an over-long command line (Windows). It must now simply run.
+func TestVeryLongCommandRunsOnThisPlatform(t *testing.T) {
+	var script strings.Builder
+	for script.Len() < 40000 {
+		script.WriteString(": padding for the long command test\n")
+	}
+	script.WriteString("echo long-command-finished\n")
+	b := newTestBash(t, nil)
+	if len(script.String()) <= b.argvLimit {
+		t.Skipf("argvLimit %d already covers %d bytes", b.argvLimit, script.Len())
+	}
+	result, err := b.Call(context.Background(), map[string]any{"command": script.String()})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.IsError || result.ExitCode != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Text != "long-command-finished\n" {
+		t.Errorf("text = %q", result.Text)
+	}
+}
+
+// TestScriptAtArgvLimitIsNotTruncated pins the real per-platform budget: a
+// script that just fits must run to the last byte through bash -c. Git Bash on
+// Windows silently cuts a quoted argument at ~8186 bytes, so the limit has to
+// stay under that, and one byte over must take the script-file path instead of
+// losing the tail.
+func TestScriptAtArgvLimitIsNotTruncated(t *testing.T) {
+	b := newTestBash(t, nil)
+	marker := "echo ENDMARK\n"
+	fit := b.argvLimit - len(marker) - 2
+	if fit < 100 {
+		t.Skipf("argvLimit %d too small for the test", b.argvLimit)
+	}
+	script := "#" + strings.Repeat("p", fit) + "\n" + marker
+	if len(script) != b.argvLimit {
+		t.Fatalf("script is %d bytes, want %d", len(script), b.argvLimit)
+	}
+	result, err := b.Call(context.Background(), map[string]any{"command": script})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.IsError || result.Text != "ENDMARK\n" {
+		t.Fatalf("script at the limit was cut short: %+v", result)
+	}
+
+	over := script + "#" // one byte past the budget, so it goes through a file
+	result, err = b.Call(context.Background(), map[string]any{"command": over})
+	if err != nil {
+		t.Fatalf("Call over: %v", err)
+	}
+	if result.IsError || result.Text != "ENDMARK\n" {
+		t.Fatalf("script over the limit was cut short: %+v", result)
+	}
+}
+
+// TestLongCommandKeepsStdinEmpty pins why long scripts go through a file and
+// not the stdin of bash -s: the script must not become stdin, or a `read`
+// inside it would swallow the following lines instead of seeing EOF the way
+// bash -c leaves it.
+func TestLongCommandKeepsStdinEmpty(t *testing.T) {
+	b := newTestBash(t, nil)
+	b.argvLimit = 64
+	body := `if read -r line; then echo "got:$line"; else echo eof; fi
+echo after-read
+`
+	script := longScript(body)
+	result, err := b.Call(context.Background(), map[string]any{"command": script})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("result = %+v", result)
+	}
+	fields := strings.Fields(result.Text)
+	if n := len(fields); n < 2 || fields[n-2] != "eof" || fields[n-1] != "after-read" {
+		t.Errorf("read consumed the script: %q", result.Text)
+	}
+}
+
+// TestLongCommandConcurrentScriptsDoNotCollide runs several long commands at
+// once: each needs its own script file, and every one has to see its own body.
+func TestLongCommandConcurrentScriptsDoNotCollide(t *testing.T) {
+	outputs := t.TempDir()
+	b := newTestBash(t, func(c *Config) { c.OutputsDir = outputs })
+	b.argvLimit = 64
+	const n = 4
+	results := make(chan string, n)
+	for i := range n {
+		go func() {
+			script := longScript("echo worker-" + string(rune('0'+i)) + "\n")
+			result, err := b.Call(context.Background(), map[string]any{"command": script})
+			if err != nil {
+				results <- "error: " + err.Error()
+				return
+			}
+			results <- strings.TrimSpace(result.Text)
+		}()
+	}
+	seen := map[string]bool{}
+	for range n {
+		text := <-results
+		if !strings.Contains(text, "worker-") {
+			t.Fatalf("unexpected result: %q", text)
+		}
+		seen[text] = true
+	}
+	if len(seen) != n {
+		t.Errorf("workers did not all run: %v", seen)
+	}
+	if scripts, _ := filepath.Glob(filepath.Join(outputs, "*.sh")); len(scripts) != 0 {
+		t.Errorf("script files left behind: %v", scripts)
 	}
 }
