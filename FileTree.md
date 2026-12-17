@@ -96,7 +96,7 @@ ezpi/
 │   │   ├── context.go            # context.json 读写、规范化
 │   │   ├── validate.go           # 角色/工具配对/图片裁剪校验
 │   │   ├── store.go              # Store：Append/Replace/备份（框架是唯一写入者）
-│   │   ├── memory.go             # 记忆页、INDEX.md 索引、指针生成
+│   │   ├── memory.go             # 记忆页、INDEX.md 索引、指针生成；EnsureIndex / CopyPages / Earlier pages 兜底
 │   │   ├── compact.go            # 阈值策展、cutPoint、ErrNotShrinking 保护、CurationError 记账
 │   │   └── archive.go            # outputs/memory-archive-*.json 归档
 │   ├── meter/                    # 用量与费用（只给界面）

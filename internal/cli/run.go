@@ -286,6 +286,20 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 			return nil, nil, fmt.Errorf("%w: fork session %s: %v", ErrConfig, targetPath, err)
 		}
 		sessionID, sessionPath = newID, forkPath
+		// The forked branch inherits memory pointers to the source session's
+		// pages, so copy the pages into the new session's own memory dir.
+		// The copy happens after the fork succeeded: a failed fork leaves no
+		// orphan state behind (task 035).
+		sourceHeader := source.Header()
+		sourceCwd := sourceHeader.Cwd
+		if sourceCwd == "" {
+			sourceCwd = cwd
+		}
+		sourceMemory := config.MemoryDir(sessionRoot, sourceCwd, sourceHeader.ID)
+		targetMemory := config.MemoryDir(sessionRoot, cwd, newID)
+		if _, err := ctxstore.CopyPages(sourceMemory, targetMemory); err != nil {
+			warnings = append(warnings, fmt.Sprintf("fork memory pages: %v", err))
+		}
 	case targetPath != "":
 		session, err = pi.OpenSession(targetPath)
 		if err != nil {
@@ -332,6 +346,12 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	contextPath := config.ContextPath(sessionRoot, cwd, sessionID)
 	contextBackupPath := config.ContextBackupPath(sessionRoot, cwd, sessionID)
 	memoryDir := config.MemoryDir(sessionRoot, cwd, sessionID)
+	// A memory palace whose INDEX.md lost or gained rows (an interrupted
+	// append, a hand edit) heals at startup; a memory dir that already matches
+	// is left byte-for-byte alone, and a missing one is not created (task 035).
+	if err := ctxstore.EnsureIndex(memoryDir); err != nil {
+		warnings = append(warnings, fmt.Sprintf("memory index: %v", err))
+	}
 	outputsDir := config.OutputsDir(sessionRoot, cwd, sessionID)
 	journal, err := log.OpenJournal(config.JournalPath(sessionRoot, cwd, sessionID))
 	if err != nil {

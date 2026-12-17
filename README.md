@@ -353,7 +353,7 @@ ezpi version
 |---|---|
 | `-c`, `--continue` | 继续当前目录最近的会话 |
 | `-r`, `--resume [ID]` | 恢复会话（不带 ID 时取最近；ID 可为前缀或路径） |
-| `--fork` | 把选中的会话复制成新会话，`parentSession` 指向原文件 |
+| `--fork` | 把选中的会话复制成新会话，`parentSession` 指向原文件；源会话的 `memory/*.md` 一并复制并在新会话重建 `INDEX.md` |
 | `-p`, `--print` | 无头模式：过程走 stderr，最终总结走 stdout |
 | `--json` | 无头模式输出 schema 1 JSONL 事件 |
 | `--model` / `--provider` / `--thinking` | 本次运行覆盖模型与思考等级（`--model` 只做精确匹配） |
@@ -461,7 +461,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
     └── outputs/            detached 命令日志与外置前归档
 ```
 
-目录命名规则与 pi 相同：去掉开头的路径分隔符，把 `/`、`\`、`:` 全部替换成 `-`，再在两边各加 `--`。`sessions rm` 把 JSONL 与同名状态目录一起移入 `<session-dir>/.trash/<--cwd-->/`；`sessions import` 只导入 JSONL。
+目录命名规则与 pi 相同：去掉开头的路径分隔符，把 `/`、`\`、`:` 全部替换成 `-`，再在两边各加 `--`。`sessions rm` 把 JSONL 与会话 id 对应的状态目录（`<session-id>/`）一起移入 `<session-dir>/.trash/<--cwd-->/`；`sessions import` 只导入 JSONL。
 
 ### 5.7 用量与费用
 
@@ -529,6 +529,9 @@ cmd/ezpi
 
 - **页面正文不占上下文窗口**，所以可以逐字保留命令输出、diff、报错原文与决策理由；指针只带主题、token 量与一行 gist，模型按需再读页面。主题由模型给出、框架 slug 化成 `[a-z0-9-]`，重名追加 `-2`、`-3`。
 - `memory/INDEX.md` 是页面的总索引（`| page | source | gist |`）；索引写失败不影响策展，下次可由页面重建。外置前的完整 `context.json` 归档到 `outputs/memory-archive-<ts>.json`。
+- 策展调用附带 `memory/INDEX.md`，要求新页在正文末尾（`<!-- end -->` 之前）用 `## Earlier pages` 保留更早页面的引用；模型漏写时框架在落页前兜底补出这一节（把未被正文引用的旧页列成 `- [<page>.md](<page>.md) — <gist>`），所以指针链不依赖模型自觉。
+- 启动时如果 `memory/` 存在但 `INDEX.md` 与磁盘页面不一致（追加被中断、手工改过），框架按页面自动重建索引；一致的索引一个字节都不改（保留策展追加顺序与既有 gist），没有 `memory/` 的会话不会被凭空创建。
+- `--fork` 把源会话的 `memory/*.md` 复制到新会话自己的 `memory/` 并重建 `INDEX.md`，fork 出来的指针指向新会话的页面；两个会话此后各自独立，`sessions rm` 分别清理。
 - 页面必须以 `<!-- end -->` 结尾：提示词把这一行定为正文的最后一行，框架剥掉它后落页。标记缺失、标记后还有内容，或 provider 报 `stop_reason=length`，都判为截断——**不落页、不动上下文**。判定偏严是有意的：漏判会静默丢掉页面尾巴，误判只是多花一次调用。
 - 指针比被裁区间还大时不替换（`ErrNotShrinking`），也不会留下孤立页面；策展调用失败时本轮继续，上下文保持未替换。替换结果在落页**之前**先过 `pi.SanitizeForRequest` 与 `Context.Validate`：被裁区间以 tool result 收尾时，cut 会把配对的 tool call 一并留在尾部（找不到配对则整轮保留），所以不会产生「孤儿 tool result」。
 - 失败的策展也计费：空文本、截断、解析失败，以及调用之后的拒绝（`ErrNotShrinking`、校验、写页失败）都带着本次 usage 回传，计入状态行、`max_cost_usd`、journal（含 `stop_reason`）与 `--json` 的 `memory_curate_failed`。连续 2 次自动策展失败后暂停自动策展，直到上下文再增长 `max(窗口/20, 4096)` token 或用户执行 `/compact`；暂停状态由失败事件提示（`paused` / TUI 文案）。
@@ -550,7 +553,7 @@ cmd/ezpi
 | 策展默认 | 关闭 | 开启 | 未设置时**关闭** |
 | 扩展 | 无 | TypeScript 扩展/包 | **纯 JS 扩展**（内置 QuickJS 宿主，`ask_user_question` 就是其中之一）；TypeScript/npm 包不执行 |
 
-已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 策展过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`。记忆页存放在会话状态目录，`sessions rm` 一并清理。
+已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 策展过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`。记忆页存放在会话状态目录，`sessions rm` 一并清理；`--fork` 只复制 fork 当时的页面（日志、归档与 `context.json` 都不带过去），fork 后两个会话的记忆各自演进。
 
 ## 7. 开发说明
 

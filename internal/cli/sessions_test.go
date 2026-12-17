@@ -102,8 +102,22 @@ func TestSessionsListJSON(t *testing.T) {
 
 func TestSessionsRmMovesToTrash(t *testing.T) {
 	agentDir, root := testSessionRoot(t)
-	path := makeSession(t, root, "/tmp/proj", "dddddddd-1111-7222-8333-444455556666", time.Now(),
+	id := "dddddddd-1111-7222-8333-444455556666"
+	path := makeSession(t, root, "/tmp/proj", id, time.Now(),
 		pi.NewUserMessage("remove me"))
+	// The state directory is named after the session header's ID, next to the
+	// timestamped JSONL file; it must travel into .trash with the session
+	// (task 035).
+	stateDir := filepath.Join(filepath.Dir(path), id)
+	if err := os.MkdirAll(filepath.Join(stateDir, "memory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "context.json"), []byte(`{"version":1,"messages":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "memory", "INDEX.md"), []byte("# Memory index\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out, _, err := runSessions(t, agentDir, root, "rm", "dddddddd")
 	if err != nil {
 		t.Fatalf("rm: %v", err)
@@ -115,8 +129,27 @@ func TestSessionsRmMovesToTrash(t *testing.T) {
 	if _, err := os.Stat(trash); err != nil {
 		t.Errorf("trash file missing: %v (output %q)", err, out)
 	}
-	if !strings.Contains(out, "moved ") {
-		t.Errorf("output = %q", out)
+	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state directory was left behind: %v", err)
+	}
+	trashState := filepath.Join(root, ".trash", "--tmp-proj--", id)
+	for _, name := range []string{"context.json", filepath.Join("memory", "INDEX.md")} {
+		if _, err := os.Stat(filepath.Join(trashState, name)); err != nil {
+			t.Errorf("trashed state file missing: %v", err)
+		}
+	}
+	if !strings.Contains(out, "moved ") || !strings.Contains(out, filepath.Base(path)) {
+		t.Errorf("output = %q, want the moved JSONL path", out)
+	}
+
+	// A session without a state directory still trashes cleanly.
+	bare := makeSession(t, root, "/tmp/proj", "dddddddd-2222-7222-8333-444455556666", time.Now(),
+		pi.NewUserMessage("no state"))
+	if _, _, err := runSessions(t, agentDir, root, "rm", filepath.Base(bare)); err != nil {
+		t.Fatalf("rm without state: %v", err)
+	}
+	if _, err := os.Stat(bare); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("bare session still exists: %v", err)
 	}
 }
 

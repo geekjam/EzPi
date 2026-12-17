@@ -267,6 +267,10 @@ func (c *Compactor) writeMemory(name string, curation Curation, now time.Time, a
 	}
 	scope := fmt.Sprintf("%d messages", offloaded)
 	meta := PageMeta{Scope: scope, Archived: filepath.Base(archivePath), Now: now}
+	// The model is asked to link the older pages itself; when it forgets, the
+	// framework appends the section so the pointer chain of a session never
+	// drops the pages its earlier ranges wrote (task 035).
+	curation.Body = ensureEarlierPages(c.MemoryDir, name, curation.Body)
 	pagePath, err := writePage(c.MemoryDir, name, curation, meta)
 	if err != nil {
 		return "", fmt.Errorf("curate: %w", err)

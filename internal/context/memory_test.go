@@ -1,6 +1,7 @@
 package context
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,4 +143,237 @@ func TestPointerStaysSmallerThanReplacedRange(t *testing.T) {
 func testCurationResult() Curation {
 	curation, _, _ := testCuration(nil, []pi.Message{pi.NewUserMessage("x")})
 	return curation
+}
+
+func TestEnsureIndex(t *testing.T) {
+	meta := PageMeta{Scope: "3 messages", Now: time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC)}
+	write := func(t *testing.T, dir, name, gist string) {
+		t.Helper()
+		if _, err := writePage(dir, name+".md", Curation{Topic: name, Body: "body", Gist: gist}, meta); err != nil {
+			t.Fatalf("writePage %s: %v", name, err)
+		}
+	}
+	indexText := func(t *testing.T, dir string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, IndexName))
+		if err != nil {
+			return ""
+		}
+		return string(data)
+	}
+
+	t.Run("missing directory is not created", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "memory")
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("memory dir was created: %v", err)
+		}
+	})
+
+	t.Run("missing index is rebuilt from pages", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "alpha", "first gist")
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		if got := indexText(t, dir); !strings.Contains(got, "[alpha](alpha.md)") ||
+			!strings.Contains(got, "first gist") {
+			t.Errorf("index = %q", got)
+		}
+	})
+
+	t.Run("missing row is added", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "alpha", "a")
+		write(t, dir, "beta", "b")
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		// Drop the beta row, keeping the rest of the file.
+		text := indexText(t, dir)
+		var kept []string
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "[beta]") {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		if err := os.WriteFile(filepath.Join(dir, IndexName), []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		got := indexText(t, dir)
+		if !strings.Contains(got, "[alpha](alpha.md)") || !strings.Contains(got, "[beta](beta.md)") {
+			t.Errorf("index = %q", got)
+		}
+	})
+
+	t.Run("ghost row is dropped", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "alpha", "a")
+		if err := appendIndex(dir, indexRow{Name: "ghost", Scope: "1 messages", Gist: "gone"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		if got := indexText(t, dir); strings.Contains(got, "ghost") {
+			t.Errorf("index kept the ghost row: %q", got)
+		}
+	})
+
+	t.Run("corrupt index is rebuilt", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "alpha", "a")
+		if err := os.WriteFile(filepath.Join(dir, IndexName), []byte("not a table"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		if got := indexText(t, dir); !strings.Contains(got, "[alpha](alpha.md)") {
+			t.Errorf("index = %q", got)
+		}
+	})
+
+	t.Run("matching index is left alone", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "alpha", "a")
+		write(t, dir, "beta", "b")
+		// A hand-written index in a non-alphabetical order: same set of names,
+		// so it must survive byte-for-byte.
+		custom := "# Memory index\n\n| page | source | gist |\n|---|---|---|\n" +
+			"| [beta](beta.md) | 3 messages | hand gist |\n" +
+			"| [alpha](alpha.md) | 3 messages | a |\n"
+		if err := os.WriteFile(filepath.Join(dir, IndexName), []byte(custom), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		if got := indexText(t, dir); got != custom {
+			t.Errorf("index was rewritten:\n%q\nwant\n%q", got, custom)
+		}
+	})
+
+	t.Run("empty directory without index stays without index", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := EnsureIndex(dir); err != nil {
+			t.Fatalf("EnsureIndex: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, IndexName)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("an empty directory got an index: %v", err)
+		}
+	})
+}
+
+func TestCopyPagesAndRebuildIndex(t *testing.T) {
+	src := t.TempDir()
+	meta := PageMeta{Scope: "3 messages", Now: time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC)}
+	for _, name := range []string{"alpha", "beta"} {
+		if _, err := writePage(src, name+".md", Curation{Topic: name, Body: "body " + name, Gist: name + " gist"}, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := appendIndex(src, indexRow{Name: "alpha", Scope: "3 messages", Gist: "alpha gist"}); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "memory")
+	copied, err := CopyPages(src, dst)
+	if err != nil {
+		t.Fatalf("CopyPages: %v", err)
+	}
+	if copied != 2 {
+		t.Errorf("copied = %d, want 2", copied)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		data, err := os.ReadFile(filepath.Join(dst, name+".md"))
+		if err != nil {
+			t.Fatalf("copied page %s: %v", name, err)
+		}
+		if !strings.Contains(string(data), "body "+name) {
+			t.Errorf("page %s = %s", name, data)
+		}
+	}
+	index, err := os.ReadFile(filepath.Join(dst, IndexName))
+	if err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	for _, want := range []string{"[alpha](alpha.md)", "alpha gist", "[beta](beta.md)", "beta gist"} {
+		if !strings.Contains(string(index), want) {
+			t.Errorf("index missing %q:\n%s", want, index)
+		}
+	}
+	// The source is untouched and still holds exactly its own files.
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Errorf("source entries = %d, want 3", len(entries))
+	}
+
+	// An empty source creates nothing.
+	emptyDst := filepath.Join(t.TempDir(), "memory")
+	if copied, err := CopyPages(t.TempDir(), emptyDst); err != nil || copied != 0 {
+		t.Errorf("empty CopyPages = %d, %v", copied, err)
+	}
+	if _, err := os.Stat(emptyDst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("empty source created the destination: %v", err)
+	}
+}
+
+func TestEnsureEarlierPages(t *testing.T) {
+	dir := t.TempDir()
+	meta := PageMeta{Scope: "2 messages", Now: time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC)}
+	if _, err := writePage(dir, "old.md", Curation{Topic: "old", Body: "old body", Gist: "the old gist"}, meta); err != nil {
+		t.Fatal(err)
+	}
+	// An index row with a different gist wins over the page header.
+	if err := appendIndex(dir, indexRow{Name: "old", Scope: "2 messages", Gist: "index gist"}); err != nil {
+		t.Fatal(err)
+	}
+	got := ensureEarlierPages(dir, "new.md", "fresh body\n\n")
+	want := "fresh body\n\n## Earlier pages\n\n- [old.md](old.md) — index gist\n"
+	if got != want {
+		t.Errorf("ensureEarlierPages =\n%q\nwant\n%q", got, want)
+	}
+
+	// No index row: the page header supplies the gist.
+	dir2 := t.TempDir()
+	if _, err := writePage(dir2, "old.md", Curation{Topic: "old", Body: "old body", Gist: "header gist"}, meta); err != nil {
+		t.Fatal(err)
+	}
+	got2 := ensureEarlierPages(dir2, "new.md", "fresh body")
+	if !strings.Contains(got2, "- [old.md](old.md) — header gist\n") {
+		t.Errorf("fallback gist missing:\n%q", got2)
+	}
+
+	// A page with no gist at all yields a bare link.
+	dir3 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir3, "bare.md"), []byte("# bare\n\n## Body\n\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got3 := ensureEarlierPages(dir3, "new.md", "fresh body")
+	if !strings.Contains(got3, "- [bare.md](bare.md)\n") {
+		t.Errorf("bare link missing:\n%q", got3)
+	}
+
+	// A body that already names the page (as a link or inline) is left alone.
+	body := "see [old.md](old.md) for details"
+	if got := ensureEarlierPages(dir, "new.md", body); got != body {
+		t.Errorf("body was changed despite the reference:\n%q", got)
+	}
+	if got := ensureEarlierPages(dir, "new.md", "see old.md for details"); got != "see old.md for details" {
+		t.Errorf("body was changed despite the mention:\n%q", got)
+	}
+
+	// No earlier pages: the body is returned unchanged.
+	if got := ensureEarlierPages(t.TempDir(), "new.md", "fresh body"); got != "fresh body" {
+		t.Errorf("empty directory changed the body: %q", got)
+	}
 }

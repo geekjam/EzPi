@@ -91,6 +91,9 @@ func TestCompactWritesPagePointerAndIndex(t *testing.T) {
 	if !strings.Contains(string(page), "verbatim detail") {
 		t.Errorf("page body = %s", page)
 	}
+	if strings.Contains(string(page), "## Earlier pages") {
+		t.Errorf("first page has an Earlier pages section: %s", page)
+	}
 	indexPath := filepath.Join(memoryDir, IndexName)
 	index, err := os.ReadFile(indexPath)
 	if err != nil {
@@ -112,6 +115,94 @@ func TestCompactWritesPagePointerAndIndex(t *testing.T) {
 	}
 	if len(archived.Messages) != len(messages) {
 		t.Errorf("archived messages = %d", len(archived.Messages))
+	}
+}
+
+// seedOldPage writes an earlier memory page and its index row, so the next
+// curation has an older page to link (task 035).
+func seedOldPage(t *testing.T, memoryDir string) {
+	t.Helper()
+	meta := PageMeta{Scope: "2 messages", Now: time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC)}
+	if _, err := writePage(memoryDir, "old.md", Curation{Topic: "old", Body: "old detail", Gist: "old gist"}, meta); err != nil {
+		t.Fatalf("seed old page: %v", err)
+	}
+	if err := appendIndex(memoryDir, indexRow{Name: "old", Scope: "2 messages", Gist: "old gist"}); err != nil {
+		t.Fatalf("seed old index row: %v", err)
+	}
+}
+
+// TestCompactAddsEarlierPagesWhenModelOmitsThem pins the framework fallback:
+// a model that forgets to link the older pages still produces a page whose
+// pointer chain reaches them (task 035).
+func TestCompactAddsEarlierPagesWhenModelOmitsThem(t *testing.T) {
+	dir := t.TempDir()
+	memoryDir := filepath.Join(dir, "memory")
+	seedOldPage(t, memoryDir)
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 450, ContextWindow: 1000, ReserveTokens: 100},
+		CountTokens: testCount,
+		ArchiveDir:  filepath.Join(dir, "outputs"),
+		MemoryDir:   memoryDir,
+		Now:         func() time.Time { return time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC) },
+		Curate:      testCuration,
+	}
+	result, err := compactor.Compact(context.Background(), compactMessages())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	page, err := os.ReadFile(result.PagePath)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if !strings.Contains(string(page), "## Earlier pages") {
+		t.Errorf("page has no Earlier pages section:\n%s", page)
+	}
+	if !strings.Contains(string(page), "- [old.md](old.md) — old gist") {
+		t.Errorf("page does not link the old page:\n%s", page)
+	}
+	index, err := os.ReadFile(filepath.Join(memoryDir, IndexName))
+	if err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	if rows := strings.Count(string(index), "| ["); rows != 2 {
+		t.Errorf("index rows = %d, want 2:\n%s", rows, index)
+	}
+}
+
+// TestCompactKeepsBodyWhenAlreadyReferencesEarlierPages pins that the
+// fallback only fills the gap: a body that already links the older page is
+// written verbatim (task 035).
+func TestCompactKeepsBodyWhenAlreadyReferencesEarlierPages(t *testing.T) {
+	dir := t.TempDir()
+	memoryDir := filepath.Join(dir, "memory")
+	seedOldPage(t, memoryDir)
+	compactor := &Compactor{
+		Config:      CompactionConfig{KeepRecentTokens: 450, ContextWindow: 1000, ReserveTokens: 100},
+		CountTokens: testCount,
+		ArchiveDir:  filepath.Join(dir, "outputs"),
+		MemoryDir:   memoryDir,
+		Now:         func() time.Time { return time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC) },
+		Curate: func(context.Context, []pi.Message) (Curation, pi.Usage, error) {
+			return Curation{
+				Topic: "Session Start",
+				Body:  "## Body\n\ncontinues [old.md](old.md)\n\n## Earlier pages\n\n- [old.md](old.md) — old gist",
+				Gist:  "the older messages said a lot",
+			}, pi.Usage{Input: 10, Output: 5}, nil
+		},
+	}
+	result, err := compactor.Compact(context.Background(), compactMessages())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	page, err := os.ReadFile(result.PagePath)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if got := strings.Count(string(page), "## Earlier pages"); got != 1 {
+		t.Errorf("Earlier pages sections = %d, want 1:\n%s", got, page)
+	}
+	if strings.Contains(string(page), "old.md) — old gist\n\n## Earlier pages") {
+		t.Errorf("fallback section was appended:\n%s", page)
 	}
 }
 

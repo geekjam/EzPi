@@ -5,10 +5,32 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `context.EnsureIndex`：启动时自愈 `memory/INDEX.md`——`memory/` 存在而索引与磁盘页面集合不一致
+  （追加被中断、手工改过、缺行或多出幽灵行）时按页面重建；集合一致时一个字节都不改（保留策展追加
+  顺序与既有 gist）；目录不存在时不创建。`buildAgent` 在算出 `memoryDir` 后调用，失败只告警不阻断。
+- `context.CopyPages`：`--fork` 把源会话的 `memory/*.md` 复制到新会话自己的 `memory/` 并重建
+  `INDEX.md`（不复制 INDEX、`outputs/`、`context.json`；空源不创建目录）。复制在 fork 成功后进行，
+  失败只告警，不让 fork 失败。
+
 ### 修复
 
 - `max_tokens` 不再被 thinking 预算反向抬高：anthropic 适配器把 thinking 预算夹到 `max_tokens - 1024`（不足最小预算 1024 时不发 `thinking`），并把 `max_tokens` 压到模型 `maxTokens` 以内；`--thinking off` 对 reasoning 模型真正关闭：Anthropic 发 `thinking: {type: "disabled"}`，Responses 发 `reasoning: {effort: "none"}`，Completions 按 `compat.thinkingFormat` 发对应关闭载荷（`zai`/`deepseek`、`qwen`、`qwen-chat-template`、`openrouter`、`together`、`string-thinking`；未知格式维持原样）。
 - agent 层按剩余上下文窗口统一裁剪请求 `max_tokens`（`clampMaxTokensToWindow`，主回合与策展调用共用，窗口未知时不裁剪），输入加输出不再溢出窗口；`requestOverheadTokens` 在无 `context.json` 的内存模式下也计入输入估算。
+- 策展不再丢旧页指针链：策展请求附带 `memory/INDEX.md`（`Existing memory pages (memory/INDEX.md):`
+  段），`curationSystemPrompt` 要求新页用 `## Earlier pages` 保留更早页面的引用；模型漏写时框架在
+  落页前兜底补出这一节（列出正文未引用的旧页与 gist，`context.ensureEarlierPages`），链不依赖模型
+  自觉。
+- `--fork` 不再丢记忆页可达性：fork 上下文里的 `[memory] … offloaded to <page>.md` 指针原本指向
+  源会话才有的页；现在 fork 时复制页面并在新会话重建索引，两个会话此后各自独立。
+- 会话 `compaction` 条目的 `Summary` 只存指针文本（含页名），不再拼绝对路径（`pi.ProjectEntriesWithIDs`
+  会把 Summary 投影进模型上下文与 resume 的首条消息）；页目录由 system 提示里的 `{{MEMORY_DIR}}`
+  解析。事件 / TUI 的 `page` 字段仍为绝对路径。
+- `sessions rm` 现在真的清理状态目录：状态目录名是会话 header 的 `ID`，而原实现用 JSONL 文件名的
+  词干（`<timestamp>_<id>`）去找，目录永远找不到，删除会话后 `context.json` / `memory/` /
+  `outputs/` 留在磁盘上。改为先读 header 的 `ID` 再定位，读不到时退回旧写法；JSONL 与状态目录一起
+  移入 `.trash/<--cwd-->/`。
 
 ## [0.6.0] - 2026-12-16
 

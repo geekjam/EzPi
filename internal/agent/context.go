@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -409,9 +410,11 @@ func (a *Agent) compact(ctx context.Context, reason string) error {
 		}
 		entry := &pi.Entry{
 			Type: pi.EntryTypeCompaction,
-			// pi has no memory-page field, so the pointer text and the page
-			// path travel in Summary: pi resume renders it as readable text.
-			Summary:          fmt.Sprintf("%s (%s)", result.Pointer, result.PagePath),
+			// pi has no memory-page field, so Summary holds the pointer text
+			// (which names the page) and pi resume renders it as readable
+			// text. The page directory is resolved from {{MEMORY_DIR}} in the
+			// system prompt, so no absolute path is stored (task 035).
+			Summary:          result.Pointer,
 			FirstKeptEntryID: a.firstKeptEntryID(kept),
 			TokensBefore:     result.TokensBefore,
 			Usage:            &result.Usage,
@@ -512,7 +515,16 @@ const curationEndMarker = "<!-- end -->"
 // the messages that are about to leave the context window. Every failure
 // carries the usage the call already spent, so the caller can bill it.
 func (a *Agent) curate(ctx context.Context, messages []pi.Message) (ctxstore.Curation, pi.Usage, error) {
-	prompt := buildCurationPrompt(messages)
+	// The index is attached so the model can link the older pages instead of
+	// dropping their pointers; a missing or unreadable index just means there
+	// is nothing to link yet and is not an error (task 035).
+	index := ""
+	if a.options.MemoryDir != "" {
+		if data, err := os.ReadFile(filepath.Join(a.options.MemoryDir, ctxstore.IndexName)); err == nil {
+			index = string(data)
+		}
+	}
+	prompt := buildCurationPrompt(messages, index)
 	// The curation call has no tools; its input is the system prompt plus the
 	// single user message (task 036).
 	input := meter.Estimate(curationSystemPrompt) +
@@ -583,6 +595,12 @@ const curationSystemPrompt = `You turn part of a coding session into one memory 
 	`<!-- gist: <one line, at most 200 characters> -->\n` +
 	`<page body in Markdown>\n` +
 	`<!-- end -->\n\n` +
+	`If the transcript above mentions an older page (a "[memory] ... offloaded to <page>.md" pointer) or the ` +
+	`existing memory pages listed with this request include earlier pages, end the page body with a ` +
+	`"## Earlier pages" section before the end marker. List each such page on its own line as ` +
+	`"- [<page>.md](<page>.md) — <one-line description>", using the page name exactly as the pointer ` +
+	`or the index spells it. Do not rewrite or drop the older pages, and keep every detail the transcript ` +
+	`gives about them.\n\n` +
 	`The last line must be exactly ` + "`<!-- end -->`" + `, after the page body. It is the only proof that the ` +
 	`page was not cut off by the output limit; a reply without it is discarded.`
 
@@ -608,9 +626,16 @@ func countBlocks(message pi.Message, blockType string) int {
 	return n
 }
 
-// buildCurationPrompt serializes the offloaded messages as a transcript.
-func buildCurationPrompt(messages []pi.Message) string {
+// buildCurationPrompt serializes the offloaded messages as a transcript. When
+// the session already has memory pages, index carries memory/INDEX.md so the
+// model can link them from the new page (task 035).
+func buildCurationPrompt(messages []pi.Message, index string) string {
 	var b strings.Builder
+	if index = strings.TrimSpace(index); index != "" {
+		b.WriteString("Existing memory pages (memory/INDEX.md):\n")
+		b.WriteString(index)
+		b.WriteString("\n\n")
+	}
 	b.WriteString("Write one memory page for this part of the session:\n\n")
 	for _, message := range messages {
 		switch message.Role {

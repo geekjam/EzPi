@@ -326,3 +326,113 @@ func TestRunWarnsWhenModelLacksReasoning(t *testing.T) {
 		t.Errorf("stderr with --thinking off = %q", errOut.String())
 	}
 }
+
+// runHeadlessJSON runs one headless --json invocation and returns the
+// session and result events.
+func runHeadlessJSON(t *testing.T, args ...string) (session, result map[string]any) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	if err := Run(context.Background(), args, Streams{In: strings.NewReader(""), Out: &out, Err: &errOut}); err != nil {
+		t.Fatalf("Run %v: %v\nstderr: %s", args, err, errOut.String())
+	}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("event line %q: %v", line, err)
+		}
+		switch event["type"] {
+		case "session":
+			session = event
+		case "result":
+			result = event
+		}
+	}
+	if session == nil || result == nil {
+		t.Fatalf("missing session/result event:\n%s", out.String())
+	}
+	return session, result
+}
+
+// seedIndex writes a memory page and an index that disagrees with the pages
+// on disk (a ghost row and no row for the page), the state an interrupted
+// append leaves behind.
+func seedStaleMemory(t *testing.T, memoryDir string) {
+	t.Helper()
+	if err := os.MkdirAll(memoryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	page := "# old\n\n- time: 2026-12-11T03:00:00Z\n- source: 4 messages\n\n## Gist\n\nold gist\n\n## Body\n\nold detail\n"
+	if err := os.WriteFile(filepath.Join(memoryDir, "old.md"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := "# Memory index\n\n| page | source | gist |\n|---|---|---|\n" +
+		"| [ghost](ghost.md) | 9 messages | gone |\n"
+	if err := os.WriteFile(filepath.Join(memoryDir, "INDEX.md"), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRunHeadlessHealsStaleMemoryIndexAndForkCopiesPages pins task 035 at the
+// CLI level: startup rebuilds a memory/INDEX.md that disagrees with the pages
+// on disk, and --fork copies the source session's pages into the new session
+// with a fresh index.
+func TestRunHeadlessHealsStaleMemoryIndexAndForkCopiesPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(testAnthropicSSE))
+	}))
+	defer server.Close()
+	agentDir := writeAgentDir(t, server.URL)
+	sessionDir := t.TempDir()
+
+	session, _ := runHeadlessJSON(t, "-p", "--json", "first", "--agent-dir", agentDir, "--session-dir", sessionDir)
+	id, _ := session["id"].(string)
+	path, _ := session["path"].(string)
+	if id == "" || path == "" {
+		t.Fatalf("session event = %#v", session)
+	}
+	stateDir := filepath.Join(filepath.Dir(path), id)
+	memoryDir := filepath.Join(stateDir, "memory")
+	seedStaleMemory(t, memoryDir)
+
+	// Resuming the session rebuilds the index before the run starts.
+	runHeadlessJSON(t, "--resume", id, "-p", "--json", "second", "--agent-dir", agentDir, "--session-dir", sessionDir)
+	index, err := os.ReadFile(filepath.Join(memoryDir, "INDEX.md"))
+	if err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	if strings.Contains(string(index), "ghost") {
+		t.Errorf("stale ghost row survived startup:\n%s", index)
+	}
+	if !strings.Contains(string(index), "[old](old.md)") || !strings.Contains(string(index), "old gist") {
+		t.Errorf("index was not rebuilt from the page:\n%s", index)
+	}
+
+	// --fork copies the pages into the new session's own memory dir.
+	forked, _ := runHeadlessJSON(t, "--fork", "-p", "--json", "forked", "--agent-dir", agentDir, "--session-dir", sessionDir)
+	forkID, _ := forked["id"].(string)
+	forkPath, _ := forked["path"].(string)
+	if forkID == "" || forkID == id {
+		t.Fatalf("fork session event = %#v", forked)
+	}
+	forkMemory := filepath.Join(filepath.Dir(forkPath), forkID, "memory")
+	page, err := os.ReadFile(filepath.Join(forkMemory, "old.md"))
+	if err != nil {
+		t.Fatalf("forked page: %v", err)
+	}
+	if !strings.Contains(string(page), "old detail") {
+		t.Errorf("forked page = %s", page)
+	}
+	forkIndex, err := os.ReadFile(filepath.Join(forkMemory, "INDEX.md"))
+	if err != nil {
+		t.Fatalf("forked index: %v", err)
+	}
+	if !strings.Contains(string(forkIndex), "[old](old.md)") || !strings.Contains(string(forkIndex), "old gist") {
+		t.Errorf("forked index = %s", forkIndex)
+	}
+	// The source keeps its own page and index.
+	sourcePage, err := os.ReadFile(filepath.Join(memoryDir, "old.md"))
+	if err != nil || !strings.Contains(string(sourcePage), "old detail") {
+		t.Errorf("source page changed: %v\n%s", err, sourcePage)
+	}
+}

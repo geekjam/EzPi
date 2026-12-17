@@ -167,6 +167,17 @@ func cmdSessionsRm(g globalFlags, args []string, streams Streams) error {
 // context.json simply starts from the JSONL again, but leaving stale state
 // behind would keep the deleted session's history on disk.
 func trashSession(root, path string) (string, error) {
+	// The state directory is named after the session header's ID, not after
+	// the JSONL file name (which carries a timestamp prefix). The header has
+	// to be read before the file moves; fall back to the old file-stem guess
+	// when it cannot be read, so a damaged session still trashes what it can
+	// (task 035).
+	stateDir := strings.TrimSuffix(path, ".jsonl")
+	if session, err := pi.ReadSession(path); err == nil {
+		if id := session.Header().ID; id != "" {
+			stateDir = filepath.Join(filepath.Dir(path), id)
+		}
+	}
 	trashDir := filepath.Join(root, ".trash", filepath.Base(filepath.Dir(path)))
 	if err := os.MkdirAll(trashDir, 0o755); err != nil {
 		return "", err
@@ -179,7 +190,6 @@ func trashSession(root, path string) (string, error) {
 	if err := os.Rename(path, target); err != nil {
 		return "", err
 	}
-	stateDir := strings.TrimSuffix(path, ".jsonl")
 	if info, err := os.Stat(stateDir); err != nil || !info.IsDir() {
 		return target, nil
 	}

@@ -218,3 +218,66 @@ func TestE2ESessionsContinueResumeFork(t *testing.T) {
 		t.Errorf("state dirs = %v, want 2", stateDirs)
 	}
 }
+
+// TestE2EForkCopiesMemoryPagesAndHealsIndex pins task 035 end to end: a
+// session with a memory palace forks with its pages copied into the new
+// session's own memory dir and a rebuilt index, and a stale index is repaired
+// on the next startup.
+func TestE2EForkCopiesMemoryPagesAndHealsIndex(t *testing.T) {
+	server := startLocalProvider(t)
+	agentDir := writeLocalAgentDir(t, server.URL)
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+
+	first := runEZPI(t, agentDir, sessionDir, "-p", "--json", "first task")
+	firstPath, _ := first.Session["path"].(string)
+	firstID, _ := first.Session["id"].(string)
+	if firstPath == "" || firstID == "" {
+		t.Fatalf("session event = %#v", first.Session)
+	}
+	memoryDir := filepath.Join(filepath.Dir(firstPath), firstID, "memory")
+	if err := os.MkdirAll(memoryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	page := "# old\n\n- time: 2026-12-11T03:00:00Z\n- source: 4 messages\n\n## Gist\n\nold gist\n\n## Body\n\nold detail\n"
+	if err := os.WriteFile(filepath.Join(memoryDir, "old.md"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A stale index (ghost row, missing the page row) heals on startup.
+	stale := "# Memory index\n\n| page | source | gist |\n|---|---|---|\n| [ghost](ghost.md) | 9 messages | gone |\n"
+	if err := os.WriteFile(filepath.Join(memoryDir, "INDEX.md"), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runEZPI(t, agentDir, sessionDir, "--resume", firstID, "-p", "--json", "second task")
+	healed, err := os.ReadFile(filepath.Join(memoryDir, "INDEX.md"))
+	if err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	if strings.Contains(string(healed), "ghost") || !strings.Contains(string(healed), "[old](old.md)") {
+		t.Errorf("startup did not heal the index:\n%s", healed)
+	}
+
+	forked := runEZPI(t, agentDir, sessionDir, "--fork", "-p", "--json", "forked task")
+	forkPath, _ := forked.Session["path"].(string)
+	forkID, _ := forked.Session["id"].(string)
+	if forkPath == "" || forkID == "" || forkID == firstID {
+		t.Fatalf("fork session = %#v", forked.Session)
+	}
+	forkMemory := filepath.Join(filepath.Dir(forkPath), forkID, "memory")
+	copied, err := os.ReadFile(filepath.Join(forkMemory, "old.md"))
+	if err != nil {
+		t.Fatalf("forked page: %v", err)
+	}
+	if !strings.Contains(string(copied), "old detail") {
+		t.Errorf("forked page = %s", copied)
+	}
+	forkIndex, err := os.ReadFile(filepath.Join(forkMemory, "INDEX.md"))
+	if err != nil {
+		t.Fatalf("forked index: %v", err)
+	}
+	if !strings.Contains(string(forkIndex), "[old](old.md)") || !strings.Contains(string(forkIndex), "old gist") {
+		t.Errorf("forked index = %s", forkIndex)
+	}
+	if _, err := os.Stat(filepath.Join(memoryDir, "old.md")); err != nil {
+		t.Errorf("source page disappeared: %v", err)
+	}
+}

@@ -203,8 +203,13 @@ func TestRunCuratesToMemoryAtThreshold(t *testing.T) {
 			if entry.Usage == nil || entry.Usage.TotalTokens != 2100 {
 				t.Errorf("compaction entry usage = %+v", entry.Usage)
 			}
-			if !strings.Contains(entry.Summary, "session-start.md") {
+			// The summary is the pointer text only: it names the page but
+			// carries no absolute path (task 035).
+			if !strings.Contains(entry.Summary, "[memory]") || !strings.Contains(entry.Summary, "session-start.md") {
 				t.Errorf("compaction entry summary = %q", entry.Summary)
+			}
+			if strings.Contains(entry.Summary, dir) {
+				t.Errorf("compaction entry summary leaks an absolute path: %q", entry.Summary)
 			}
 		}
 	}
@@ -856,7 +861,7 @@ func TestBuildCurationPromptSkipsEmptyToolResult(t *testing.T) {
 		pi.NewAssistantMessage(pi.NewToolCallBlock("call_2", "bash", map[string]any{"command": "ls"})),
 		pi.NewToolResultMessage("call_2", "bash", "a.txt", false),
 	}
-	prompt := buildCurationPrompt(messages)
+	prompt := buildCurationPrompt(messages, "")
 	if strings.Contains(prompt, "[Tool result]: \n") || strings.HasSuffix(prompt, "[Tool result]: ") {
 		t.Errorf("prompt kept an empty tool result line:\n%s", prompt)
 	}
@@ -865,6 +870,97 @@ func TestBuildCurationPromptSkipsEmptyToolResult(t *testing.T) {
 	}
 	if got := strings.Count(prompt, "[Tool result]:"); got != 1 {
 		t.Errorf("tool result lines = %d, want 1:\n%s", got, prompt)
+	}
+}
+
+// TestCurationPromptCarriesIndexAndSummaryIsPointerOnly pins task 035: the
+// curation request carries memory/INDEX.md when the session has one (and no
+// "Existing memory pages" block when it has none), and the compaction entry's
+// Summary is the pointer text with no absolute path.
+func TestCurationPromptCarriesIndexAndSummaryIsPointerOnly(t *testing.T) {
+	reply := curationPage("Session Start", "the older work said a lot", "## Body\n\nverbatim detail")
+	run := func(t *testing.T, seedIndex bool) (requests []provider.Request, entry *pi.Entry, dir string) {
+		t.Helper()
+		dir = t.TempDir()
+		contextPath := filepath.Join(dir, "context.json")
+		if seedIndex {
+			memoryDir := filepath.Join(dir, "memory")
+			if err := os.MkdirAll(memoryDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			index := "# Memory index\n\n| page | source | gist |\n|---|---|---|\n" +
+				"| [old](old.md) | 4 messages | the old gist |\n"
+			if err := os.WriteFile(filepath.Join(memoryDir, ctxstore.IndexName), []byte(index), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sessionPath := filepath.Join(dir, "session.jsonl")
+		session, err := pi.CreateSession(sessionPath, pi.NewSessionHeader("s1", dir, time.UnixMilli(1)))
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		defer session.Close()
+		p := fake.New(
+			fake.Step{Text: reply, Usage: &pi.Usage{Input: 2000, Output: 100, TotalTokens: 2100}},
+			fake.Step{Text: "done"},
+		)
+		ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+			options.InitialHistory = curationTestHistory()
+			options.SessionFile = session
+			options.Compaction = compactConfigForTest()
+		})
+		if _, err := ag.Run(context.Background(), "continue"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		for _, e := range session.Entries() {
+			if e.Type == pi.EntryTypeCompaction {
+				entry = e
+			}
+		}
+		// A resume rebuilds the request from the JSONL: the compaction entry
+		// projects into the first message as the pointer text alone.
+		rebuilt, err := pi.BuildRequestContext(session)
+		if err != nil {
+			t.Fatalf("BuildRequestContext: %v", err)
+		}
+		if len(rebuilt) == 0 || !strings.Contains(rebuilt[0].TextContent(), "session-start.md") ||
+			strings.Contains(rebuilt[0].TextContent(), dir) {
+			t.Errorf("resumed first message = %q", rebuilt[0].TextContent())
+		}
+		return p.Requests(), entry, dir
+	}
+
+	requests, entry, dir := run(t, true)
+	if got := curationRequests(requests); got != 1 {
+		t.Fatalf("curation requests = %d, want 1", got)
+	}
+	var curationBody string
+	for _, request := range requests {
+		if request.System == curationSystemPrompt && len(request.Messages) > 0 {
+			curationBody = request.Messages[0].TextContent()
+		}
+	}
+	if !strings.Contains(curationBody, "Existing memory pages (memory/INDEX.md):") ||
+		!strings.Contains(curationBody, "[old](old.md)") {
+		t.Errorf("curation prompt has no index block:\n%s", curationBody)
+	}
+	if entry == nil {
+		t.Fatal("no compaction entry")
+	}
+	if !strings.Contains(entry.Summary, "[memory]") || !strings.Contains(entry.Summary, "session-start.md") {
+		t.Errorf("summary = %q, want the pointer text", entry.Summary)
+	}
+	if strings.Contains(entry.Summary, dir) {
+		t.Errorf("summary leaks an absolute path: %q", entry.Summary)
+	}
+
+	requests, _, _ = run(t, false)
+	for _, request := range requests {
+		if request.System == curationSystemPrompt && len(request.Messages) > 0 {
+			if body := request.Messages[0].TextContent(); strings.Contains(body, "Existing memory pages") {
+				t.Errorf("curation prompt has an index block without an index:\n%s", body)
+			}
+		}
 	}
 }
 
