@@ -207,12 +207,19 @@ func buildResponsesRequest(req provider.Request) (*responsesBody, error) {
 		body.Include = []string{"reasoning.encrypted_content"}
 	}
 
-	if req.Model.Reasoning && req.Thinking != provider.ThinkingOff {
-		supported := req.Model.Compat.SupportsReasoningEffort == nil || *req.Model.Compat.SupportsReasoningEffort
-		if supported {
-			body.Reasoning = &responsesReason{
-				Effort:  responsesEffort(req.Thinking),
-				Summary: "auto",
+	if req.Model.Reasoning {
+		if req.Thinking == provider.ThinkingOff {
+			// Explicitly ask for no reasoning: omitting the field lets a
+			// reasoning model use its default effort (task 036, matching pi's
+			// openai-responses.js).
+			body.Reasoning = &responsesReason{Effort: "none"}
+		} else {
+			supported := req.Model.Compat.SupportsReasoningEffort == nil || *req.Model.Compat.SupportsReasoningEffort
+			if supported {
+				body.Reasoning = &responsesReason{
+					Effort:  responsesEffort(req.Thinking),
+					Summary: "auto",
+				}
 			}
 		}
 	}

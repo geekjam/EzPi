@@ -102,8 +102,14 @@ func TestStreamTextAndUsage(t *testing.T) {
 	if payload["system"] != "you are ezpi" {
 		t.Errorf("system = %#v", payload["system"])
 	}
-	if thinking, _ := payload["thinking"].(map[string]any); thinking["budget_tokens"] != float64(16384) {
+	// The 16384 budget for high does not fit under max_tokens=4096: the budget
+	// is clamped to max_tokens - thinkingHeadroom (1024) instead of raising
+	// max_tokens over the model cap (task 036).
+	if thinking, _ := payload["thinking"].(map[string]any); thinking["budget_tokens"] != float64(3072) {
 		t.Errorf("thinking = %#v", payload["thinking"])
+	}
+	if payload["max_tokens"] != float64(4096) {
+		t.Errorf("max_tokens = %#v, want 4096", payload["max_tokens"])
 	}
 	tools, _ := payload["tools"].([]any)
 	if len(tools) != 1 {
@@ -353,6 +359,75 @@ func TestUserImageBlock(t *testing.T) {
 	blocks := body.Messages[0].Content
 	if len(blocks) != 2 || blocks[1].Type != "image" || blocks[1].Source.Data != "aGk=" {
 		t.Errorf("blocks = %#v", blocks)
+	}
+}
+
+// TestBuildRequestThinkingClampsAndHandlesOff pins task 036: max_tokens never
+// exceeds the model cap, --thinking off becomes an explicit disabled payload
+// for reasoning models, and an unusable budget drops thinking instead of
+// sending an illegal request.
+func TestBuildRequestThinkingClampsAndHandlesOff(t *testing.T) {
+	// off sends {type:disabled} with no budget_tokens.
+	request := testRequest()
+	request.Thinking = provider.ThinkingOff
+	body, err := buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if body.Thinking == nil || body.Thinking.Type != "disabled" || body.Thinking.BudgetTokens != 0 {
+		t.Fatalf("thinking = %+v", body.Thinking)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"thinking":{"type":"disabled"}`) {
+		t.Errorf("payload = %s", data)
+	}
+
+	// A requested max_tokens above the model cap is clamped to the cap.
+	request = testRequest()
+	request.MaxTokens = 66560
+	request.Model.MaxTokens = 65536
+	request.Thinking = provider.ThinkingMax
+	body, err = buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if body.MaxTokens != 65536 {
+		t.Errorf("max_tokens = %d, want 65536", body.MaxTokens)
+	}
+	if body.Thinking == nil || body.Thinking.BudgetTokens != 65536-1024 {
+		t.Errorf("thinking = %+v, want budget %d", body.Thinking, 65536-1024)
+	}
+
+	// No legal budget (max_tokens <= 2048) drops thinking rather than sending
+	// a budget that eats the whole answer.
+	request = testRequest()
+	request.MaxTokens = 1536
+	request.Model.MaxTokens = 1536
+	request.Thinking = provider.ThinkingHigh
+	body, err = buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if body.Thinking != nil {
+		t.Errorf("thinking = %+v, want nil", body.Thinking)
+	}
+	if body.MaxTokens != 1536 {
+		t.Errorf("max_tokens = %d, want 1536", body.MaxTokens)
+	}
+
+	// A non-reasoning model never gets a disabled payload.
+	request = testRequest()
+	request.Model.Reasoning = false
+	request.Thinking = provider.ThinkingOff
+	body, err = buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if body.Thinking != nil {
+		t.Errorf("thinking = %+v, want nil", body.Thinking)
 	}
 }
 

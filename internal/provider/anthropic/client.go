@@ -158,7 +158,7 @@ type wireTool struct {
 
 type wireThink struct {
 	Type         string `json:"type"`
-	BudgetTokens int    `json:"budget_tokens"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
 }
 
 const (
@@ -192,6 +192,11 @@ func buildRequest(req provider.Request) (*requestBody, error) {
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
 	}
+	// Never ask for more output than the model accepts (task 036): pi clamps
+	// the request to the model cap instead of raising it for thinking.
+	if req.Model.MaxTokens > 0 && maxTokens > req.Model.MaxTokens {
+		maxTokens = req.Model.MaxTokens
+	}
 
 	body := &requestBody{
 		Model:     req.Model.ID,
@@ -199,14 +204,24 @@ func buildRequest(req provider.Request) (*requestBody, error) {
 		System:    req.System,
 		Stream:    true,
 	}
-	if req.Model.Reasoning && req.Thinking != provider.ThinkingOff {
-		budget := thinkingBudgets[req.Thinking]
-		if budget < minThinkingBudget {
-			budget = minThinkingBudget
-		}
-		body.Thinking = &wireThink{Type: "enabled", BudgetTokens: budget}
-		if body.MaxTokens < budget+thinkingHeadroom {
-			body.MaxTokens = budget + thinkingHeadroom
+	if req.Model.Reasoning {
+		if req.Thinking == provider.ThinkingOff {
+			// Disabled thinking is an explicit payload for reasoning models, not
+			// an omitted field: the API default would still think (task 036).
+			body.Thinking = &wireThink{Type: "disabled"}
+		} else {
+			budget := thinkingBudgets[req.Thinking]
+			if budget < minThinkingBudget {
+				budget = minThinkingBudget
+			}
+			// The thinking budget shares max_tokens with the answer: keep at least
+			// thinkingHeadroom (1024) tokens for the reply and skip thinking
+			// entirely when no legal budget is left (task 036, matching pi's
+			// clampThinkingBudgetToAnswerRoom).
+			budget = min(budget, max(0, body.MaxTokens-thinkingHeadroom))
+			if budget >= minThinkingBudget {
+				body.Thinking = &wireThink{Type: "enabled", BudgetTokens: budget}
+			}
 		}
 	}
 	for _, spec := range req.Tools {

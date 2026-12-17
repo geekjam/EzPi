@@ -235,3 +235,36 @@ func TestResponsesInputEmptyToolResult(t *testing.T) {
 		t.Errorf("user item carries output: %s", user)
 	}
 }
+
+// TestResponsesThinkingOff pins task 036: with --thinking off a reasoning
+// model gets an explicit effort "none" (no summary), not an omitted field that
+// falls back to the model default.
+func TestResponsesThinkingOff(t *testing.T) {
+	request := testResponsesRequest()
+	request.Thinking = provider.ThinkingOff
+	body, err := buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	if body.Reasoning == nil || body.Reasoning.Effort != "none" || body.Reasoning.Summary != "" {
+		t.Fatalf("reasoning = %+v, want effort none without summary", body.Reasoning)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"reasoning":{"effort":"none"}`) {
+		t.Errorf("payload = %s", data)
+	}
+
+	// A non-reasoning model never carries a reasoning field.
+	request = testResponsesRequest()
+	request.Model.Reasoning = false
+	body, err = buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	if body.Reasoning != nil {
+		t.Errorf("reasoning = %+v, want nil", body.Reasoning)
+	}
+}

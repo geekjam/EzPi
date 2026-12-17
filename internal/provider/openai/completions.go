@@ -55,6 +55,9 @@ type completionsBody struct {
 	StreamOptions       *streamOptions     `json:"stream_options,omitempty"`
 	ReasoningEffort     string             `json:"reasoning_effort,omitempty"`
 	Reasoning           *completionsReason `json:"reasoning,omitempty"`
+	Thinking            any                `json:"thinking,omitempty"`
+	EnableThinking      *bool              `json:"enable_thinking,omitempty"`
+	ChatTemplateKwargs  map[string]any     `json:"chat_template_kwargs,omitempty"`
 	MaxTokens           *int               `json:"max_tokens,omitempty"`
 	MaxCompletionTokens *int               `json:"max_completion_tokens,omitempty"`
 }
@@ -64,7 +67,14 @@ type streamOptions struct {
 }
 
 type completionsReason struct {
-	Effort string `json:"effort,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
+}
+
+// completionsThinking is the object form of the top-level thinking field
+// (zai/deepseek). string-thinking uses the plain string form instead.
+type completionsThinking struct {
+	Type string `json:"type"`
 }
 
 type completionsMsg struct {
@@ -119,7 +129,9 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 	// is what pi's detectCompat assumes for OpenAI-compatible providers and
 	// what the responses adapter does. Only an explicit false disables it.
 	supportsReasoningEffort := compat.SupportsReasoningEffort == nil || *compat.SupportsReasoningEffort
-	if req.Model.Reasoning && req.Thinking != provider.ThinkingOff && supportsReasoningEffort {
+	if req.Model.Reasoning && req.Thinking == provider.ThinkingOff {
+		setCompletionsThinkingOff(body, compat.ThinkingFormat)
+	} else if req.Model.Reasoning && supportsReasoningEffort {
 		switch compat.ThinkingFormat {
 		case "openrouter", "reasoning":
 			body.Reasoning = &completionsReason{Effort: responsesEffort(req.Thinking)}
@@ -226,6 +238,28 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 		return nil, errors.New("openai-completions: request has no messages")
 	}
 	return body, nil
+}
+
+// setCompletionsThinkingOff writes the payload that actually turns thinking
+// off for the given compat.thinkingFormat (task 036, matching pi's
+// openai-completions.js). Unknown or unset formats keep the old behavior of
+// sending nothing; enabling keeps the existing effort path.
+func setCompletionsThinkingOff(body *completionsBody, format string) {
+	disabled := false
+	switch format {
+	case "zai", "deepseek":
+		body.Thinking = &completionsThinking{Type: "disabled"}
+	case "qwen":
+		body.EnableThinking = &disabled
+	case "qwen-chat-template":
+		body.ChatTemplateKwargs = map[string]any{"enable_thinking": false, "preserve_thinking": true}
+	case "openrouter":
+		body.Reasoning = &completionsReason{Effort: "none"}
+	case "together":
+		body.Reasoning = &completionsReason{Enabled: &disabled}
+	case "string-thinking":
+		body.Thinking = "none"
+	}
 }
 
 type completionsChunk struct {

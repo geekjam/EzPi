@@ -246,7 +246,7 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 | 键 | 行为 |
 |---|---|
 | `defaultProvider` / `defaultModel` | 启动默认模型；`/model` 写回 |
-| `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；缺省 `high`（模型 `reasoning: true` 时才真正发送 thinking 参数，缺这个字段会警告）；`/thinking` 写回 |
+| `defaultThinkingLevel` | `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；缺省 `high`（模型 `reasoning: true` 时才真正发送 thinking 参数，缺这个字段会警告）；`/thinking` 写回。`off` 对 reasoning 模型是显式关闭而不是省略字段：Anthropic 发 `thinking:{type:"disabled"}`，Responses 发 `reasoning:{effort:"none"}`，Completions 按 `compat.thinkingFormat` 发对应关闭载荷（`zai`/`deepseek` 的 `thinking:{type:"disabled"}`、`qwen` 的 `enable_thinking:false`、`qwen-chat-template` 的 `chat_template_kwargs`、`openrouter` 的 `reasoning.effort:"none"`、`together` 的 `reasoning.enabled:false`、`string-thinking` 的 `thinking:"none"`；未知格式不发） |
 | `modelThinkingLevels` | 按 `provider/modelId` 覆盖启动等级 |
 | `theme` | `system` / `dark` / `light` / `light/dark` / 自定义主题名 |
 | `compaction` | `enabled`（缺省 `true`）、`reserveTokens`（默认 65536）、`keepRecentTokens`（默认 32768）、`modelOverrides`（与 pi 同义）；`ezpi setup`/`ezpi models add --context-window 385k\|285k` 会改写这两个 token 值（385k → 65536/32768，285k → 49152/24576），并给模型条目写配套的 `maxTokens`（385k → 65536，285k → 32768） |
@@ -534,6 +534,7 @@ cmd/ezpi
 - 失败的策展也计费：空文本、截断、解析失败，以及调用之后的拒绝（`ErrNotShrinking`、校验、写页失败）都带着本次 usage 回传，计入状态行、`max_cost_usd`、journal（含 `stop_reason`）与 `--json` 的 `memory_curate_failed`。连续 2 次自动策展失败后暂停自动策展，直到上下文再增长 `max(窗口/20, 4096)` token 或用户执行 `/compact`；暂停状态由失败事件提示（`paused` / TUI 文案）。
 - **离开分支**：在 `/tree` 里把位置移到别的分支时，选择 `No summary` 只移动；选择 `Curate the branch into a memory page` 会把离开的整段分支策展成一页记忆（同一套页面 / INDEX / 归档规则），并在**原分支点**下追加一条 `custom_message` 指针（`customType: ezpi.branch`，`display:false`），模型看得到指针、读得到页面。位置本身由隐藏的 `ezpi.tree` `custom` 标记持久化：重开会话仍在原处，标记不进 `context.json`、也不显示在树里。
 - 默认口径（385k 基准）：未声明窗口的模型按 385000 估算，未声明输出上限的按 `maxTokens` 65536 兜底，`reserveTokens` 65536、`keepRecentTokens` 32768，即策展阈值 319464（约 83%）。当前用量只在 TUI 状态行显示，不写进 `context.json`。
+- 请求输出预算按剩余窗口裁剪：主回合与策展调用共用 `clampMaxTokensToWindow`——`margin = max(4096, ceil(输入 × 15%))`，`room = 窗口 - 输入 - margin`，`room < 32768` 时改用 `min(32768, 窗口 - 输入 - 4096)`，取 `min(模型 maxTokens, max(1, room))`；窗口未知（`<= 0`）时不裁剪。Anthropic 的 thinking 预算也被夹进 `max_tokens - 1024`，不足 1024 时不发 thinking，`max_tokens` 不再被 thinking 反向抬高或超过模型 `maxTokens`。
 - 阈值判据优先用 provider 真实回报的 usage：`锚点 + 锚点之后消息的字符估算`（锚点取 `context.json` 里最后一条有效 assistant 的 `totalTokens`，与 pi 的 `calculateContextTokens` 同义）。新会话或没有可用报告时退回全量字符估算，并补上 system 提示词与工具声明的估算——它们随请求单独发送，不在 `context.json` 里。压缩后保留尾部的 usage 会被清空，`/tree` 导航重建上下文时、以及 resume 时 `context.json` 不存在由会话 JSONL 重建时，也会清掉最后一次 compaction 之前的 usage，避免拿描述旧上下文的报告当锚点。
 
 ### 6.5 与 FreeHand / pi 的取舍

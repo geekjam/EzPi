@@ -1221,3 +1221,109 @@ func TestCurationPauseResumesAfterGrowth(t *testing.T) {
 		t.Errorf("after growth: failures=%d pausedUntil=%d", ag.curateFailures, ag.curatePausedUntil)
 	}
 }
+
+// TestClampMaxTokensToWindow pins the pi-equivalent clamp (task 036): unknown
+// windows keep the budget, large windows keep the 15% safety margin, and small
+// or nearly full windows fall back to the fixed 4096 margin with a 32768 cap.
+func TestClampMaxTokensToWindow(t *testing.T) {
+	cases := []struct {
+		name                     string
+		input, window, maxTokens int
+		want                     int
+	}{
+		{"unknown window keeps budget", 1000, 0, 4096, 4096},
+		{"unknown window floors at 1", 1000, 0, 0, 1},
+		{"large window keeps budget", 1000, 385000, 65536, 65536},
+		{"ratio margin clamps", 100000, 200000, 100000, 85000},
+		{"ratio margin leaves budget intact", 100000, 385000, 65536, 65536},
+		{"small window uses fixed margin", 10000, 32000, 65536, 17904},
+		{"small room capped at 32768", 150000, 200000, 65536, 32768},
+		{"negative room floors at 1", 100000, 32000, 65536, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := clampMaxTokensToWindow(tc.input, tc.window, tc.maxTokens); got != tc.want {
+				t.Errorf("clampMaxTokensToWindow(%d, %d, %d) = %d, want %d",
+					tc.input, tc.window, tc.maxTokens, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRunTurnClampsMaxTokensToWindow pins that the agent clamps the request's
+// max_tokens to the remaining context window and leaves it untouched when the
+// window is unknown (task 036).
+func TestRunTurnClampsMaxTokensToWindow(t *testing.T) {
+	t.Run("window clamps", func(t *testing.T) {
+		p := fake.New(fake.Step{Text: "ok"})
+		ag, _, _ := newTestAgent(t, p, func(options *Options) {
+			options.ContextWindow = 8192
+			options.System = "sys"
+		})
+		if _, err := ag.Run(context.Background(), "hi"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		requests := p.Requests()
+		if len(requests) != 1 {
+			t.Fatalf("requests = %d, want 1", len(requests))
+		}
+		input := meter.CountMessages([]pi.Message{pi.NewUserMessage("hi")}) +
+			requestOverheadTokens("sys", ag.options.Tools.Specs())
+		want := clampMaxTokensToWindow(input, 8192, 4096)
+		if want >= 4096 {
+			t.Fatalf("test setup does not clamp: want %d", want)
+		}
+		if requests[0].MaxTokens != want {
+			t.Errorf("max_tokens = %d, want %d", requests[0].MaxTokens, want)
+		}
+	})
+	t.Run("unknown window keeps the model budget", func(t *testing.T) {
+		p := fake.New(fake.Step{Text: "ok"})
+		ag, _, _ := newTestAgent(t, p, nil)
+		if _, err := ag.Run(context.Background(), "hi"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got := p.Requests()[0].MaxTokens; got != 4096 {
+			t.Errorf("max_tokens = %d, want 4096", got)
+		}
+	})
+}
+
+// TestCurationClampsMaxTokensToWindow pins that the curation call uses the
+// same remaining-window clamp as the main turn (task 036).
+func TestCurationClampsMaxTokensToWindow(t *testing.T) {
+	dir := t.TempDir()
+	contextPath := filepath.Join(dir, "context.json")
+	p := fake.New(
+		fake.Step{Text: curationPage("Window Clamp", "curation max tokens clamped", "## Body\n\ndetail")},
+		fake.Step{Text: "done"},
+	)
+	ag, _ := contextAgent(t, p, dir, contextPath, func(options *Options) {
+		options.InitialHistory = curationTestHistory()
+		options.Compaction = compactConfigForTest()
+		options.ContextWindow = 8192
+	})
+	if _, err := ag.Run(context.Background(), "continue"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var curation *provider.Request
+	for _, request := range p.Requests() {
+		if request.System == curationSystemPrompt {
+			request := request
+			curation = &request
+		}
+	}
+	if curation == nil {
+		t.Fatal("no curation request")
+	}
+	prompt := curation.Messages[0].TextContent()
+	input := meter.Estimate(curationSystemPrompt) +
+		meter.CountMessages([]pi.Message{pi.NewUserMessage(prompt)})
+	want := clampMaxTokensToWindow(input, 8192, 4096)
+	if want >= 4096 {
+		t.Fatalf("test setup does not clamp: want %d", want)
+	}
+	if curation.MaxTokens != want {
+		t.Errorf("curation max_tokens = %d, want %d", curation.MaxTokens, want)
+	}
+}

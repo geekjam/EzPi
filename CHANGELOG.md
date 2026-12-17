@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### 修复
+
+- `max_tokens` 不再被 thinking 预算反向抬高：anthropic 适配器把 thinking 预算夹到 `max_tokens - 1024`（不足最小预算 1024 时不发 `thinking`），并把 `max_tokens` 压到模型 `maxTokens` 以内；`--thinking off` 对 reasoning 模型真正关闭：Anthropic 发 `thinking: {type: "disabled"}`，Responses 发 `reasoning: {effort: "none"}`，Completions 按 `compat.thinkingFormat` 发对应关闭载荷（`zai`/`deepseek`、`qwen`、`qwen-chat-template`、`openrouter`、`together`、`string-thinking`；未知格式维持原样）。
+- agent 层按剩余上下文窗口统一裁剪请求 `max_tokens`（`clampMaxTokensToWindow`，主回合与策展调用共用，窗口未知时不裁剪），输入加输出不再溢出窗口；`requestOverheadTokens` 在无 `context.json` 的内存模式下也计入输入估算。
+
 ## [0.6.0] - 2026-12-16
 
 ### 新增

@@ -277,8 +277,10 @@ func TestRunHeadlessDefaultsToHighThinking(t *testing.T) {
 	defer server.Close()
 
 	// No defaultThinkingLevel in settings.json: the default must be high, and
-	// a reasoning model must get a thinking block with the high budget.
-	agentDir := writeAgentDirModel(t, server.URL, `{"id": "test-model", "maxTokens": 1024, "reasoning": true}`, "")
+	// a reasoning model must get a thinking block with the high budget. The
+	// model needs room for the 16384 budget plus the 1024 answer headroom
+	// (task 036), so maxTokens is raised from the 1024 used by the other tests.
+	agentDir := writeAgentDirModel(t, server.URL, `{"id": "test-model", "maxTokens": 32768, "reasoning": true}`, "")
 	var out, errOut bytes.Buffer
 	if err := Run(context.Background(), []string{"-p", "say hello", "--agent-dir", agentDir}, Streams{
 		In: strings.NewReader(""), Out: &out, Err: &errOut,

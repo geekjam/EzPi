@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -16,9 +17,45 @@ import (
 	"github.com/geekjam/ezpi/internal/provider"
 )
 
+// Constants of clampMaxTokensToWindow, mirroring pi's simple-options.js: the
+// input may be counted higher than estimated (OpenRouter counted prose up to
+// 12% above the provider's count), so max_tokens keeps a safety margin below
+// the window. The 15% margin is kept only while it leaves a useful answer
+// budget; a small or nearly full window falls back to the fixed margin and
+// caps the output so an overcount still fits (task 036).
+const (
+	contextSafetyTokens      = 4096
+	contextSafetyRatio       = 0.15
+	minOutputWithRatioMargin = 32768
+	minMaxTokens             = 1
+)
+
+// clampMaxTokensToWindow fits maxTokens into the context window, leaving room
+// for the input being counted higher than estimated. A non-positive window
+// means unknown: the request keeps its budget (task 036).
+func clampMaxTokensToWindow(inputTokens, contextWindow, maxTokens int) int {
+	if contextWindow <= 0 {
+		return max(minMaxTokens, maxTokens)
+	}
+	margin := int(math.Ceil(float64(inputTokens) * contextSafetyRatio))
+	if margin < contextSafetyTokens {
+		margin = contextSafetyTokens
+	}
+	room := contextWindow - inputTokens - margin
+	if room < minOutputWithRatioMargin {
+		room = min(minOutputWithRatioMargin, contextWindow-inputTokens-contextSafetyTokens)
+	}
+	return min(maxTokens, max(minMaxTokens, room))
+}
+
 // initContext opens (and seeds) context.json when the run uses model-managed
 // context.
 func (a *Agent) initContext() error {
+	// The system prompt and the tool declarations travel next to the messages
+	// and no message carries them, so they are counted once here for contexts
+	// that have no provider usage anchor yet (Standards.md §7.3). The estimate
+	// is also needed when context mode is off (task 036).
+	a.requestOverhead = requestOverheadTokens(a.options.System, a.options.Tools.Specs())
 	if a.options.ContextPath == "" {
 		return nil
 	}
@@ -54,10 +91,6 @@ func (a *Agent) initContext() error {
 		MemoryDir:   a.options.MemoryDir,
 		Now:         a.now,
 	}
-	// The system prompt and the tool declarations travel next to the messages
-	// and no message carries them, so they are counted once here for contexts
-	// that have no provider usage anchor yet (Standards.md §7.3).
-	a.requestOverhead = requestOverheadTokens(a.options.System, a.options.Tools.Specs())
 	a.seedMeter()
 	return nil
 }
@@ -223,6 +256,16 @@ func (a *Agent) liveContextTokens() int {
 		tokens += a.requestOverhead
 	}
 	return tokens
+}
+
+// requestInputTokens estimates the input size of the next main request: the
+// anchored live context when context.json backs the run, otherwise the message
+// estimate plus the system+tools overhead (task 036).
+func (a *Agent) requestInputTokens() int {
+	if a.ctx != nil {
+		return a.liveContextTokens()
+	}
+	return meter.CountMessages(a.requestMessages()) + a.requestOverhead
 }
 
 // maybeCompact curates the context when it crosses the threshold. After
@@ -469,12 +512,17 @@ const curationEndMarker = "<!-- end -->"
 // the messages that are about to leave the context window. Every failure
 // carries the usage the call already spent, so the caller can bill it.
 func (a *Agent) curate(ctx context.Context, messages []pi.Message) (ctxstore.Curation, pi.Usage, error) {
+	prompt := buildCurationPrompt(messages)
+	// The curation call has no tools; its input is the system prompt plus the
+	// single user message (task 036).
+	input := meter.Estimate(curationSystemPrompt) +
+		meter.CountMessages([]pi.Message{pi.NewUserMessage(prompt)})
 	request := provider.Request{
 		Model:     a.options.Model,
 		System:    curationSystemPrompt,
-		Messages:  []pi.Message{pi.NewUserMessage(buildCurationPrompt(messages))},
+		Messages:  []pi.Message{pi.NewUserMessage(prompt)},
 		Thinking:  provider.ThinkingOff,
-		MaxTokens: a.options.Model.MaxTokens,
+		MaxTokens: clampMaxTokensToWindow(input, a.options.ContextWindow, a.options.Model.MaxTokens),
 	}
 	assistant, err := a.streamOnce(ctx, request, false)
 	usage := pi.Usage{}

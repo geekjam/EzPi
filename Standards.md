@@ -273,9 +273,9 @@ type Stream interface {
 
 | api | 状态 | 备注 |
 |---|---|---|
-| `anthropic-messages` | v1 | SSE；thinking；cache_control；`compat.supportsTemperature` 等兼容开关按需读取 |
-| `openai-responses` | v1 | SSE；reasoning；`store`/`stream` 约束；`max_output_tokens` 可关 |
-| `openai-completions` | v1 | SSE；`reasoning_effort` 与 `compat.thinkingFormat` 的常用取值（`compat.supportsReasoningEffort` 未设置视为支持，显式 `false` 才关）；`stream_options.include_usage` |
+| `anthropic-messages` | v1 | SSE；thinking（思考预算夹到 `max_tokens - 1024`，不足 `1024` 不发 thinking；`max_tokens` 不高于模型 `maxTokens`；`--thinking off` 对 reasoning 模型发 `thinking: {type: "disabled"}`）；cache_control；`compat.supportsTemperature` 等兼容开关按需读取 |
+| `openai-responses` | v1 | SSE；reasoning（`off` 发 `reasoning: {effort: "none"}`，不带 `summary`）；`store`/`stream` 约束；`max_output_tokens` 可关 |
+| `openai-completions` | v1 | SSE；`reasoning_effort` 与 `compat.thinkingFormat` 的常用取值（`compat.supportsReasoningEffort` 未设置视为支持，显式 `false` 才关；`off` 按格式发关闭载荷：`zai`/`deepseek` → `thinking: {type: "disabled"}`、`qwen` → `enable_thinking: false`、`qwen-chat-template` → `chat_template_kwargs`、`openrouter` → `reasoning.effort: "none"`、`together` → `reasoning.enabled: false`、`string-thinking` → `thinking: "none"`，未知格式不发；开启路径不变）；`stream_options.include_usage` |
 | `google-generative-ai`、`bedrock-converse-stream`、`mistral-conversations`、`typesafe-system-one` | 不支持 | 配置里出现时给出明确错误，不静默跳过 |
 
 `models.json` 的 `compat` 只需实现与所支持协议相关的字段；未实现的字段读取后忽略，并在 `ezpi doctor` 中列一条提示。
@@ -357,6 +357,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 默认开启（`settings.json` 未写 `compaction` 时，与 pi 一致；显式 `compaction.enabled: false` 才关，届时每轮只兜底策展一次）。配置项与阈值语义沿用 pi 的 `compaction`，但产物是记忆页而不是摘要。
 - 默认 token 值按 385k 窗口设定：`reserveTokens = 65536`（17%）、`keepRecentTokens = 32768`（8.5%）；未声明窗口的模型按 385000 估算，阈值 319464（约 83%）。
 - 阈值判据优先用 provider 真实回报的 usage 作锚点：`tokens = 锚点 + CountMessages(锚点之后的消息)`。锚点取 `context.json` 里最后一条有效 assistant 的 usage（`stopReason` 不是 `error`/`aborted` 且 `ContextTokens()` 非零）。没有锚点时 `tokens = CountMessages(全部消息) + requestOverheadTokens`，即再加上 system 提示词与每个工具声明的粗略估算（这些字段随请求单独发送，不在 `context.json` 里）。
+- 请求输出预算按剩余窗口裁剪：agent 层统一调 `clampMaxTokensToWindow(input, window, model.MaxTokens)`（等价 pi 的 `clampMaxTokensToContext`，`runTurn` 与 `curate` 共用，三个 adapter 自动生效）。`window <= 0` 不裁剪，取 `max(1, maxTokens)`；否则 `margin = max(4096, ceil(input × 0.15))`，`room = window - input - margin`，`room < 32768` 时改为 `room = min(32768, window - input - 4096)`，返回 `min(maxTokens, max(1, room))`。输入估算：有 `context.json` 时用 `liveContextTokens()`（含锚点与 requestOverhead）；无 `context.json` 时用 `CountMessages(requestMessages()) + requestOverheadTokens`；策展调用无工具，输入为 `Estimate(curationSystemPrompt) + CountMessages([user 策展提示])`。
 - 只在回合边界执行：一批工具结果全部落盘后、下一次请求前，不会在工具批次中间策展。`cutPoint` 保证 tool call 与 tool result 不被拆开。
 - 流程：归档原 `context.json` → `outputs/memory-archive-<ts>.json` → 无工具策展调用（`curate`，system = `curationSystemPrompt`）→ 解析 `<!-- topic -->`、`<!-- gist -->` 与正文 → 校验结尾标记 → 写 `memory/<slug>.md` → 追加 `memory/INDEX.md` → 用指针 user 消息替换被裁区间。
 - 截断判定：提示词要求正文最后一行为 `<!-- end -->`，`parseCuration` 剥掉该标记后返回正文；标记缺失或不在结尾即判 `errCurationTruncated`，`curate` 在 `StopReason == length` 时同样判截断（先于空文本判断）。截断走与空文本相同的失败路径：**不写页面、不追加索引、不动上下文**。判定刻意严格：漏判会静默丢细节，误判只多花一次调用，且有下面的失败上限兜底。

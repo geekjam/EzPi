@@ -215,6 +215,77 @@ func TestCompletionsEmptyToolResult(t *testing.T) {
 	}
 }
 
+// TestCompletionsThinkingOffPayloads covers the per-format disable payload of
+// task 036: --thinking off must reach endpoints whose reasoning is on by
+// default. Unknown formats keep the old behavior of sending nothing, and
+// reasoning_effort is never invented as "none".
+func TestCompletionsThinkingOffPayloads(t *testing.T) {
+	cases := []struct {
+		format string
+		want   string
+	}{
+		{"zai", `"thinking":{"type":"disabled"}`},
+		{"deepseek", `"thinking":{"type":"disabled"}`},
+		{"qwen", `"enable_thinking":false`},
+		{"qwen-chat-template", `"chat_template_kwargs":{"enable_thinking":false,"preserve_thinking":true}`},
+		{"openrouter", `"reasoning":{"effort":"none"}`},
+		{"together", `"reasoning":{"enabled":false}`},
+		{"string-thinking", `"thinking":"none"`},
+		{"", ""},
+		{"unknown", ""},
+	}
+	for _, tc := range cases {
+		name := tc.format
+		if name == "" {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			request := testCompletionsRequest()
+			request.Model.Compat.ThinkingFormat = tc.format
+			request.Thinking = provider.ThinkingOff
+			body, err := buildCompletionsRequest(request)
+			if err != nil {
+				t.Fatalf("buildCompletionsRequest: %v", err)
+			}
+			data, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(data, &payload); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if _, ok := payload["reasoning_effort"]; ok {
+				t.Errorf("reasoning_effort sent on off: %s", data)
+			}
+			if tc.want == "" {
+				for _, key := range []string{"thinking", "enable_thinking", "chat_template_kwargs", "reasoning"} {
+					if _, ok := payload[key]; ok {
+						t.Errorf("unexpected %q on off: %s", key, data)
+					}
+				}
+				return
+			}
+			if !strings.Contains(string(data), tc.want) {
+				t.Errorf("payload = %s, want %s", data, tc.want)
+			}
+		})
+	}
+
+	// A non-reasoning model gets no disable payload even when off is selected.
+	request := testCompletionsRequest()
+	request.Model.Reasoning = false
+	request.Model.Compat.ThinkingFormat = "qwen"
+	request.Thinking = provider.ThinkingOff
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	if body.EnableThinking != nil || body.Thinking != nil || body.Reasoning != nil {
+		t.Errorf("non-reasoning off sent thinking payload: %+v", body)
+	}
+}
+
 // TestCompletionsReasoningEffortDefault covers the compat default: an unset
 // supportsReasoningEffort means the endpoint supports it (pi's detectCompat
 // default), so a reasoning model with a thinking level still sends

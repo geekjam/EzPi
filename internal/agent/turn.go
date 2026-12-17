@@ -14,12 +14,14 @@ import (
 // of retries and the wall-clock duration for the journal.
 func (a *Agent) runTurn(ctx context.Context) (pi.Message, int, time.Duration, error) {
 	request := provider.Request{
-		Model:     a.options.Model,
-		System:    a.options.System,
-		Messages:  a.requestMessages(),
-		Tools:     a.options.Tools.Specs(),
-		Thinking:  a.options.Thinking,
-		MaxTokens: a.options.Model.MaxTokens,
+		Model:    a.options.Model,
+		System:   a.options.System,
+		Messages: a.requestMessages(),
+		Tools:    a.options.Tools.Specs(),
+		Thinking: a.options.Thinking,
+		// Clamp the output budget to what remains of the context window so
+		// input and output together fit (task 036).
+		MaxTokens: clampMaxTokensToWindow(a.requestInputTokens(), a.options.ContextWindow, a.options.Model.MaxTokens),
 	}
 	start := a.now()
 	assistant, retries, err := a.streamWithRetry(ctx, request)
