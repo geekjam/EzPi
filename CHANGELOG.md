@@ -14,6 +14,15 @@
   文件缺失或解析失败只在输出里报告，命令始终退出 0。新增 `internal/cli/env.go`、
   `internal/cli/env_test.go`、`internal/cli/testdata/env.golden`；`config.AgentDirWithSource` /
   `config.SessionDirWithSource` 返回命中的规则标签。
+- 系统提示词的环境块补字段：`language:`（OS 默认语言，BCP-47；Windows 用
+  `GetUserDefaultLocaleName`，其余读 `LC_ALL` → `LC_MESSAGES` → `LANG` 并归一为 `zh-CN` 形式）、
+  `skills dir:`（`<agent-dir>/skills`，恒输出）、`project skills dir:`（`<repo>/.ezpi/skills`，
+  仅项目受信任时输出）与 `executable:`（`os.Executable()` 的绝对路径）。字段顺序为 `cwd, os,
+  shell, language, date, git root, agent dir, skills dir, project skills dir, executable`；
+  取不到值时省略该行，不加 `settings.json` 配置键。新增 `internal/prompt/locale.go`、
+  `locale_windows.go`、`locale_other.go` 与 `resourceSet.SkillDirs()`，
+  `internal/cli/run.go` 的 `buildAgent` 传入 `prompt.DetectLanguage()`、`executablePath()`
+  与技能目录。
 - `context.EnsureIndex`：启动时自愈 `memory/INDEX.md`——`memory/` 存在而索引与磁盘页面集合不一致
   （追加被中断、手工改过、缺行或多出幽灵行）时按页面重建；集合一致时一个字节都不改（保留策展追加
   顺序与既有 gist）；目录不存在时不创建。`buildAgent` 在算出 `memoryDir` 后调用，失败只告警不阻断。

@@ -42,7 +42,7 @@ ezpi/
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
 │   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
 │   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任
-│   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]）
+│   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]、SkillDirs）
 │   │   ├── skills.go             # ezpi skills [--json]
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
 │   │   ├── env.go                # ezpi env [--json]（配置位置、生效配置项、环境变量）
@@ -126,7 +126,10 @@ ezpi/
 │   │       └── ask-user-question.js  # 内置 ask_user_question：schema、信封、对话框组件全在 JS 里
 │   ├── prompt/
 │   │   ├── prompt.md             # 内置运行时描述（约 200 词，英文）
-│   │   ├── prompt.go             # 组装 system 消息（sections）
+│   │   ├── prompt.go             # 组装 system 消息（sections、环境块字段顺序）
+│   │   ├── locale.go             # OS 默认语言探测与 BCP-47 归一（LC_ALL/LC_MESSAGES/LANG）
+│   │   ├── locale_windows.go     # kernel32!GetUserDefaultLocaleName
+│   │   ├── locale_other.go       # 非 Windows：语言只从环境变量读
 │   │   ├── contextfiles.go       # AGENTS.md / CLAUDE.md / AGENTS.override.md 发现链
 │   │   └── skills.go             # 技能清单行
 │   ├── tui/                      # Bubble Tea 界面

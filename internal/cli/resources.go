@@ -95,6 +95,18 @@ func (r *resourceSet) ThemeDirs() []string {
 	return dirs
 }
 
+// SkillDirs reports the skill directories the environment block advertises.
+// The user-level directory is always reported (it is a configuration
+// location, like the agent dir); the project directory only when project
+// resources are loaded, matching the discovery list built by loadResources.
+func (r *resourceSet) SkillDirs() (user, project string) {
+	user = filepath.Join(r.AgentDir, "skills")
+	if r.Trusted {
+		project = filepath.Join(r.ProjectRoot, ".ezpi", "skills")
+	}
+	return user, project
+}
+
 // SkillLines maps discovered skills onto the prompt package's one-line form.
 // Skills with disable-model-invocation are left out: they remain available as
 // /skill:name commands but are not advertised to the model (pi semantics).

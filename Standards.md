@@ -386,7 +386,8 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - 必须包含：框架发送、执行工具、追加结果（无工作流、无任务列表）；记忆页目录（`{{MEMORY_DIR}}` 绝对路径）与 `INDEX.md` 检索入口；完成时不调用工具直接回复。
 - 不得出现：`context.json` 路径、可编辑上下文、编辑回执、`trim context.json` 之类的自管指令，以及任何"每轮报告用量/上下文占用"的承诺（用量只给界面，§7.2）；`prompt_test.go` 断言 preamble 不含 `context.json`。
 - 工具说明：无 MCP 时一句话（`You have one tool: bash.`）；有 MCP 时一行一个服务器：`- <server>: <prefix>_* (N tools)`。`SYSTEM.md` / `APPEND_SYSTEM.md` 用 `{{TOOLS_NOTE}}` 定位这段文本。
-- 总预算：无 MCP 时 system + 工具描述 <= 600 token（当前 `prompt.Build` 实测 system 249 + bash 描述 110 = 359，preamble 190）；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数（用 `meter.Estimate` 量）。
+- 环境块：固定顺序的 `Environment:` 列表——`cwd`、`os`（`<goos>/<goarch>`）、`shell`、`language`（OS 默认语言的 BCP-47 形式，Windows 走 `GetUserDefaultLocaleName`，其余 `LC_ALL` → `LC_MESSAGES` → `LANG`）、`date`、`git root`、`agent dir`、`skills dir`（`<agent-dir>/skills`，恒输出）、`project skills dir`（`<repo>/.ezpi/skills`，仅项目受信任时输出）、`executable`（`os.Executable()` 的绝对路径）。`shell` / `language` / `git root` / `agent dir` / `skills dir` / `project skills dir` / `executable` 取不到值时省略该行（不写占位符），`cwd` / `os` / `date` 恒在。`prompt.md` 不解释 `language` 的用途（纯事实，规则留给用户消息）。
+- 总预算：无 MCP 时 system + 工具描述 <= 600 token（当前 `prompt.Build` 实测 system 317 + bash 描述 110 = 427，preamble 232，环境块 86——含 `language` / `skills dir` / `project skills dir` / `executable`；只有必需字段时环境块 48）；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数（用 `meter.Estimate` 量）。
 - `SYSTEM.md` 整体替换；`APPEND_SYSTEM.md` 追加在内置提示词之后；两者都只从受信任目录加载。
 
 ### 8.2 指令链

@@ -55,6 +55,20 @@ type Options struct {
 	// snippet, in registration order (README.md §7.2).
 	Extensions []ToolLine
 	Shell      string
+	// Language is the OS default locale in BCP-47 form (for example "zh-CN").
+	// Empty omits the line, matching how an unknown shell or git root is
+	// handled; DetectLanguage supplies the real value at startup.
+	Language string
+	// SkillsDir is the user-level skills directory. Like AgentDir it reports a
+	// configuration location, so it is printed even when the directory does
+	// not exist yet. Empty omits the line.
+	SkillsDir string
+	// ProjectSkillsDir is the project skills directory, set only when project
+	// resources are loaded (trusted). Empty omits the line.
+	ProjectSkillsDir string
+	// ExecPath is the absolute path of the running ezpi binary. Empty omits
+	// the line.
+	ExecPath string
 	// Now and GOOS are injectable for deterministic tests.
 	Now  time.Time
 	GOOS string
@@ -91,13 +105,17 @@ func Build(opts Options) (*Sections, error) {
 	sections := &Sections{
 		Preamble: preamble,
 		Environment: environmentBlock(environment{
-			Cwd:      opts.Cwd,
-			GOOS:     goos,
-			GOARCH:   runtime.GOARCH,
-			Shell:    opts.Shell,
-			Date:     now.Format("2006-01-02"),
-			GitRoot:  gitRoot,
-			AgentDir: opts.AgentDir,
+			Cwd:              opts.Cwd,
+			GOOS:             goos,
+			GOARCH:           runtime.GOARCH,
+			Shell:            opts.Shell,
+			Language:         opts.Language,
+			Date:             now.Format("2006-01-02"),
+			GitRoot:          gitRoot,
+			AgentDir:         opts.AgentDir,
+			SkillsDir:        opts.SkillsDir,
+			ProjectSkillsDir: opts.ProjectSkillsDir,
+			ExecPath:         opts.ExecPath,
 		}),
 	}
 	files := InstructionFiles(opts.AgentDir, opts.Cwd, opts.Trusted)
@@ -202,15 +220,22 @@ func toolsNote(servers []MCPServerInfo, extensions []ToolLine) string {
 }
 
 type environment struct {
-	Cwd      string
-	GOOS     string
-	GOARCH   string
-	Shell    string
-	Date     string
-	GitRoot  string
-	AgentDir string
+	Cwd              string
+	GOOS             string
+	GOARCH           string
+	Shell            string
+	Language         string
+	Date             string
+	GitRoot          string
+	AgentDir         string
+	SkillsDir        string
+	ProjectSkillsDir string
+	ExecPath         string
 }
 
+// environmentBlock renders the fixed-order environment list: cwd, os, shell,
+// language, date, git root, agent dir, skills dir, project skills dir,
+// executable. A field with no value omits its line.
 func environmentBlock(env environment) string {
 	var b strings.Builder
 	b.WriteString("Environment:\n")
@@ -219,12 +244,24 @@ func environmentBlock(env environment) string {
 	if env.Shell != "" {
 		fmt.Fprintf(&b, "- shell: %s\n", env.Shell)
 	}
+	if env.Language != "" {
+		fmt.Fprintf(&b, "- language: %s\n", env.Language)
+	}
 	fmt.Fprintf(&b, "- date: %s\n", env.Date)
 	if env.GitRoot != "" {
 		fmt.Fprintf(&b, "- git root: %s\n", env.GitRoot)
 	}
 	if env.AgentDir != "" {
 		fmt.Fprintf(&b, "- agent dir: %s\n", env.AgentDir)
+	}
+	if env.SkillsDir != "" {
+		fmt.Fprintf(&b, "- skills dir: %s\n", env.SkillsDir)
+	}
+	if env.ProjectSkillsDir != "" {
+		fmt.Fprintf(&b, "- project skills dir: %s\n", env.ProjectSkillsDir)
+	}
+	if env.ExecPath != "" {
+		fmt.Fprintf(&b, "- executable: %s\n", env.ExecPath)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

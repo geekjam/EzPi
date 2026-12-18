@@ -175,6 +175,18 @@ func TestRunHeadlessWithLocalProvider(t *testing.T) {
 	if requestBody["model"] != "test-model" || requestBody["stream"] != true {
 		t.Errorf("request = %#v", requestBody)
 	}
+	// The environment block reaches the provider request: executablePath and
+	// DetectLanguage are wired in buildAgent (task 038).
+	system, _ := requestBody["system"].(string)
+	if !strings.Contains(system, "- executable: ") {
+		t.Errorf("system prompt is missing the executable line:\n%s", system)
+	}
+	if !strings.Contains(system, "- skills dir: ") {
+		t.Errorf("system prompt is missing the skills dir line:\n%s", system)
+	}
+	if !strings.Contains(system, "- cwd: ") {
+		t.Errorf("system prompt is missing the cwd line:\n%s", system)
+	}
 	// The session event path uses pi's directory naming under the agent dir.
 	if !strings.Contains(out.String(), "Hello") {
 		t.Errorf("unexpected output")

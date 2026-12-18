@@ -32,6 +32,29 @@ func TestSkillLinesSkipDisabledAndRelativize(t *testing.T) {
 	}
 }
 
+func TestSkillDirs(t *testing.T) {
+	agentDir := t.TempDir()
+	projectRoot := t.TempDir()
+
+	trusted := &resourceSet{AgentDir: agentDir, ProjectRoot: projectRoot, Trusted: true}
+	user, project := trusted.SkillDirs()
+	if user != filepath.Join(agentDir, "skills") {
+		t.Errorf("user skills dir = %q", user)
+	}
+	if project != filepath.Join(projectRoot, ".ezpi", "skills") {
+		t.Errorf("project skills dir = %q", project)
+	}
+
+	untrusted := &resourceSet{AgentDir: agentDir, ProjectRoot: projectRoot}
+	user, project = untrusted.SkillDirs()
+	if user != filepath.Join(agentDir, "skills") {
+		t.Errorf("untrusted user skills dir = %q", user)
+	}
+	if project != "" {
+		t.Errorf("untrusted project skills dir = %q, want empty", project)
+	}
+}
+
 func TestThemeNamesIncludeCustom(t *testing.T) {
 	resources := &resourceSet{Themes: []pi.ThemeInfo{{Name: "mine"}, {Name: "other"}}}
 	names := strings.Join(resources.ThemeNames(), ",")

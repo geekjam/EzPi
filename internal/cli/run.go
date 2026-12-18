@@ -402,15 +402,20 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		}
 	}
 
+	skillsDir, projectSkillsDir := resources.SkillDirs()
 	sections, err := prompt.Build(prompt.Options{
-		AgentDir:   agentDir,
-		Cwd:        cwd,
-		MemoryDir:  memoryDir,
-		Trusted:    resources.Trusted,
-		Skills:     resources.SkillLines(),
-		MCP:        promptMCPInfo(mcpManager.Servers()),
-		Extensions: promptExtensionLines(extHost),
-		Shell:      shellPath,
+		AgentDir:         agentDir,
+		Cwd:              cwd,
+		MemoryDir:        memoryDir,
+		Trusted:          resources.Trusted,
+		Skills:           resources.SkillLines(),
+		MCP:              promptMCPInfo(mcpManager.Servers()),
+		Extensions:       promptExtensionLines(extHost),
+		Shell:            shellPath,
+		Language:         prompt.DetectLanguage(),
+		SkillsDir:        skillsDir,
+		ProjectSkillsDir: projectSkillsDir,
+		ExecPath:         executablePath(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
@@ -525,6 +530,18 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	}
 	wired = true
 	return ag, warnings, nil
+}
+
+// executablePath is the absolute path of the running ezpi binary for the
+// environment block. Symlinks are deliberately left alone: the model may need
+// the path the user actually invoked. A failure yields "", which omits the
+// line.
+func executablePath() string {
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(path)
 }
 
 // promptMCPInfo maps connected MCP servers onto the prompt's tool note.

@@ -24,13 +24,17 @@ func TestBuildPreambleAndEnvironment(t *testing.T) {
 	memoryDir := filepath.Join(agentDir, "sessions", "--E--MyWork-foo--", "s1", "memory")
 
 	sections, err := Build(Options{
-		AgentDir:  agentDir,
-		Cwd:       cwd,
-		MemoryDir: memoryDir,
-		Shell:     "/bin/bash",
-		Now:       time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
-		GOOS:      "linux",
-		GitRoot:   cwd,
+		AgentDir:         agentDir,
+		Cwd:              cwd,
+		MemoryDir:        memoryDir,
+		Shell:            "/bin/bash",
+		Language:         "zh-CN",
+		SkillsDir:        filepath.Join(agentDir, "skills"),
+		ProjectSkillsDir: filepath.Join(cwd, ".ezpi", "skills"),
+		ExecPath:         "/usr/local/bin/ezpi",
+		Now:              time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+		GOOS:             "linux",
+		GitRoot:          cwd,
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -55,13 +59,73 @@ func TestBuildPreambleAndEnvironment(t *testing.T) {
 		t.Error("tools note placeholder was not replaced")
 	}
 	for _, want := range []string{"- cwd: " + cwd, "- os: linux/", "- date: 2026-12-11",
-		"- shell: /bin/bash", "- git root: " + cwd, "- agent dir: " + agentDir} {
+		"- shell: /bin/bash", "- language: zh-CN", "- git root: " + cwd,
+		"- agent dir: " + agentDir, "- skills dir: " + filepath.Join(agentDir, "skills"),
+		"- project skills dir: " + filepath.Join(cwd, ".ezpi", "skills"),
+		"- executable: /usr/local/bin/ezpi"} {
 		if !strings.Contains(sections.Environment, want) {
 			t.Errorf("environment missing %q:\n%s", want, sections.Environment)
 		}
 	}
 	if !strings.Contains(sections.System(), sections.Environment) {
 		t.Error("System() should include the environment block")
+	}
+}
+
+func TestEnvironmentBlockFieldOrder(t *testing.T) {
+	env := environment{
+		Cwd: "/work", GOOS: "linux", GOARCH: "amd64", Shell: "/bin/bash",
+		Language: "zh-CN", Date: "2026-12-18", GitRoot: "/work",
+		AgentDir: "/home/u/.ezpi", SkillsDir: "/home/u/.ezpi/skills",
+		ProjectSkillsDir: "/work/.ezpi/skills", ExecPath: "/usr/local/bin/ezpi",
+	}
+	want := strings.Join([]string{
+		"Environment:",
+		"- cwd: /work",
+		"- os: linux/amd64",
+		"- shell: /bin/bash",
+		"- language: zh-CN",
+		"- date: 2026-12-18",
+		"- git root: /work",
+		"- agent dir: /home/u/.ezpi",
+		"- skills dir: /home/u/.ezpi/skills",
+		"- project skills dir: /work/.ezpi/skills",
+		"- executable: /usr/local/bin/ezpi",
+	}, "\n")
+	if got := environmentBlock(env); got != want {
+		t.Errorf("environment block =\n%s\nwant\n%s", got, want)
+	}
+
+	// The project skills dir disappears when the project is untrusted; the
+	// user-level skills dir stays (it reports a configuration location).
+	env.ProjectSkillsDir = ""
+	want = strings.Join([]string{
+		"Environment:",
+		"- cwd: /work",
+		"- os: linux/amd64",
+		"- shell: /bin/bash",
+		"- language: zh-CN",
+		"- date: 2026-12-18",
+		"- git root: /work",
+		"- agent dir: /home/u/.ezpi",
+		"- skills dir: /home/u/.ezpi/skills",
+		"- executable: /usr/local/bin/ezpi",
+	}, "\n")
+	if got := environmentBlock(env); got != want {
+		t.Errorf("environment block without project skills dir =\n%s\nwant\n%s", got, want)
+	}
+
+	// Every optional field empty: the required lines remain and no optional
+	// line appears.
+	env = environment{Cwd: "/work", GOOS: "linux", GOARCH: "amd64", Date: "2026-12-18"}
+	want = strings.Join([]string{
+		"Environment:",
+		"- cwd: /work",
+		"- os: linux/amd64",
+		"- date: 2026-12-18",
+	}, "\n")
+	if got := environmentBlock(env); got != want {
+		t.Errorf("minimal environment block =\n%s\nwant\n%s", got, want)
 	}
 }
 
