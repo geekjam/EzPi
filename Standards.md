@@ -99,6 +99,10 @@ Go 侧实现一个字符级扫描器，并覆盖这些用例：
 | session 目录 | `--session-dir` → `EZPI_SESSION_DIR` → `PI_CODING_AGENT_SESSION_DIR` → `settings.sessionDir`（相对路径按 cwd 解析） → `<agent-dir>/sessions` |
 | shell | `settings.shellPath` → Windows: `%ProgramFiles%\Git\bin\bash.exe`、`%ProgramFiles(x86)%\Git\bin\bash.exe`、`PATH` 上的 `bash.exe` → 其他平台：`PATH` 上的 `bash` |
 
+`config.AgentDirWithSource` / `config.SessionDirWithSource` 返回命中的规则标签（`--agent-dir`、`EZPI_AGENT_DIR`、
+`PI_CODING_AGENT_DIR`、`default`；`--session-dir`、`EZPI_SESSION_DIR`、`PI_CODING_AGENT_SESSION_DIR`、
+`settings.sessionDir`、`default`），`ezpi env` 用它说明目录为什么被选中；`AgentDir` / `SessionDir` 是丢掉标签的薄包装。
+
 ### 3.3 写回规则
 
 写 `settings.json`、`auth.json`、`mcp.json`、`trust.json`，以及**仅由显式配置命令**（`ezpi setup`、`ezpi models add`）写入的 `models.json`。除此之外没有任何代码路径修改 `models.json`（运行时会话、TUI、扩展都只读）。

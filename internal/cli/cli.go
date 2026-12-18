@@ -42,6 +42,7 @@ Usage:
   ezpi sessions list|rm|export|import   manage sessions
   ezpi skills [--json]                   list discovered skills
   ezpi mcp list|tools|call|add|remove   inspect and manage MCP servers
+  ezpi env [--json]                      print config paths and effective settings
   ezpi doctor                            offline self-check
   ezpi version                           print the version
   ezpi help                              print this help
@@ -105,6 +106,8 @@ func Run(ctx context.Context, args []string, streams Streams) error {
 		return cmdSkills(g, commandArgs, streams)
 	case "mcp":
 		return cmdMCP(g, commandArgs, streams)
+	case "env":
+		return cmdEnv(g, commandArgs, streams)
 	case "doctor":
 		return cmdDoctor(g, commandArgs, streams)
 	case "version":

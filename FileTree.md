@@ -45,6 +45,7 @@ ezpi/
 │   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]）
 │   │   ├── skills.go             # ezpi skills [--json]
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
+│   │   ├── env.go                # ezpi env [--json]（配置位置、生效配置项、环境变量）
 │   │   ├── doctor.go             # ezpi doctor（离线自检）
 │   │   └── version.go            # ezpi version
 │   ├── config/                   # pi 配置的读取/写回（含 JSONC）

@@ -18,27 +18,52 @@ type AgentDirOptions struct {
 	Cwd      string              // working directory for relative paths
 }
 
+// Source labels returned by AgentDirWithSource and SessionDirWithSource. They
+// name the rule that won, so `ezpi env` can show why a directory was chosen.
+const (
+	SourceAgentDirFlag       = "--agent-dir"
+	SourceAgentDirEnv        = "EZPI_AGENT_DIR"
+	SourceAgentDirPiEnv      = "PI_CODING_AGENT_DIR"
+	SourceAgentDirDefault    = "default"
+	SourceSessionDirFlag     = "--session-dir"
+	SourceSessionDirEnv      = "EZPI_SESSION_DIR"
+	SourceSessionDirPiEnv    = "PI_CODING_AGENT_SESSION_DIR"
+	SourceSessionDirSettings = "settings.sessionDir"
+	SourceSessionDirDefault  = "default"
+)
+
 // AgentDir resolves the ezpi agent directory:
 // --agent-dir -> EZPI_AGENT_DIR -> PI_CODING_AGENT_DIR -> ~/.ezpi.
 //
 // ezpi keeps its own configuration root (RT-1): a pi agent directory is only
 // used when the user points at it explicitly.
 func AgentDir(o AgentDirOptions) (string, error) {
+	dir, _, err := AgentDirWithSource(o)
+	return dir, err
+}
+
+// AgentDirWithSource is AgentDir plus the source label of the rule that won.
+// The source is returned even when expandPath fails, so callers can report
+// which setting produced the bad path.
+func AgentDirWithSource(o AgentDirOptions) (dir, source string, err error) {
 	env := o.Env
 	if env == nil {
 		env = os.Getenv
 	}
 	switch {
 	case o.Explicit != "":
-		return expandPath(o.Explicit, o.Home, o.Cwd)
+		dir, err = expandPath(o.Explicit, o.Home, o.Cwd)
+		return dir, SourceAgentDirFlag, err
 	case env("EZPI_AGENT_DIR") != "":
-		return expandPath(env("EZPI_AGENT_DIR"), o.Home, o.Cwd)
+		dir, err = expandPath(env("EZPI_AGENT_DIR"), o.Home, o.Cwd)
+		return dir, SourceAgentDirEnv, err
 	case env("PI_CODING_AGENT_DIR") != "":
-		return expandPath(env("PI_CODING_AGENT_DIR"), o.Home, o.Cwd)
+		dir, err = expandPath(env("PI_CODING_AGENT_DIR"), o.Home, o.Cwd)
+		return dir, SourceAgentDirPiEnv, err
 	case o.Home != "":
-		return filepath.Join(o.Home, ".ezpi"), nil
+		return filepath.Join(o.Home, ".ezpi"), SourceAgentDirDefault, nil
 	default:
-		return "", errors.New("cannot determine the agent directory: home directory is unknown")
+		return "", "", errors.New("cannot determine the agent directory: home directory is unknown")
 	}
 }
 
@@ -57,23 +82,35 @@ type SessionDirOptions struct {
 // settings.sessionDir (relative paths resolve against cwd) ->
 // <agent-dir>/sessions.
 func SessionDir(o SessionDirOptions) (string, error) {
+	dir, _, err := SessionDirWithSource(o)
+	return dir, err
+}
+
+// SessionDirWithSource is SessionDir plus the source label of the rule that
+// won. The source is returned even when expandPath fails, so callers can
+// report which setting produced the bad path.
+func SessionDirWithSource(o SessionDirOptions) (dir, source string, err error) {
 	env := o.Env
 	if env == nil {
 		env = os.Getenv
 	}
 	switch {
 	case o.Explicit != "":
-		return expandPath(o.Explicit, o.Home, o.Cwd)
+		dir, err = expandPath(o.Explicit, o.Home, o.Cwd)
+		return dir, SourceSessionDirFlag, err
 	case env("EZPI_SESSION_DIR") != "":
-		return expandPath(env("EZPI_SESSION_DIR"), o.Home, o.Cwd)
+		dir, err = expandPath(env("EZPI_SESSION_DIR"), o.Home, o.Cwd)
+		return dir, SourceSessionDirEnv, err
 	case env("PI_CODING_AGENT_SESSION_DIR") != "":
-		return expandPath(env("PI_CODING_AGENT_SESSION_DIR"), o.Home, o.Cwd)
+		dir, err = expandPath(env("PI_CODING_AGENT_SESSION_DIR"), o.Home, o.Cwd)
+		return dir, SourceSessionDirPiEnv, err
 	case o.SettingsDir != "":
-		return expandPath(o.SettingsDir, o.Home, o.Cwd)
+		dir, err = expandPath(o.SettingsDir, o.Home, o.Cwd)
+		return dir, SourceSessionDirSettings, err
 	case o.AgentDir != "":
-		return filepath.Join(o.AgentDir, "sessions"), nil
+		return filepath.Join(o.AgentDir, "sessions"), SourceSessionDirDefault, nil
 	default:
-		return "", errors.New("cannot determine the session directory: agent directory is unknown")
+		return "", "", errors.New("cannot determine the session directory: agent directory is unknown")
 	}
 }
 

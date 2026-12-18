@@ -102,7 +102,8 @@ func TestRunHelp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
-		if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "ezpi doctor") {
+		if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "ezpi doctor") ||
+			!strings.Contains(out.String(), "ezpi env") {
 			t.Fatalf("%v: help output missing usage: %q", args, out.String())
 		}
 	}

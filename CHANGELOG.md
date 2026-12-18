@@ -7,6 +7,13 @@
 
 ### 新增
 
+- `ezpi env [--json]`：只读诊断命令，打印 ezpi 实际使用的配置位置与生效配置——agent 目录 / 会话目录
+  （绝对路径 + 命中的来源规则）、7 个配置文件的路径与状态（`present` / `missing` / `error`）、
+  `settings.json` 与 `ezpi.json` 全部已解析键的生效值（含默认值）、`auth.json` 的 provider 凭据
+  （类型、来源、掩码 key），以及相关环境变量（路径/编辑器显示值，密钥与代理只显示 `set`/`unset`）。
+  文件缺失或解析失败只在输出里报告，命令始终退出 0。新增 `internal/cli/env.go`、
+  `internal/cli/env_test.go`、`internal/cli/testdata/env.golden`；`config.AgentDirWithSource` /
+  `config.SessionDirWithSource` 返回命中的规则标签。
 - `context.EnsureIndex`：启动时自愈 `memory/INDEX.md`——`memory/` 存在而索引与磁盘页面集合不一致
   （追加被中断、手工改过、缺行或多出幽灵行）时按页面重建；集合一致时一个字节都不改（保留策展追加
   顺序与既有 gist）；目录不存在时不创建。`buildAgent` 在算出 `memoryDir` 后调用，失败只告警不阻断。

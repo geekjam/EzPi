@@ -140,6 +140,7 @@ git diff | ezpi -p -                     # 任务从 stdin 读
 ```
 
 会话目录优先级：`--session-dir` → `EZPI_SESSION_DIR` → `PI_CODING_AGENT_SESSION_DIR` → `settings.json` 的 `sessionDir` → `<agent-dir>/sessions`。
+`ezpi env [--json]` 打印解析后的目录（带命中的来源）、各配置文件路径与存在状态、生效配置项（含默认值）与相关环境变量，排查配置时先看它。
 
 ```text
 ~/.ezpi/
@@ -343,6 +344,7 @@ ezpi auth list|set|remove                    管理 auth.json 中的 API key
 ezpi sessions list|rm|export|import          会话管理（Markdown / HTML 导出）
 ezpi skills [--json]                         列出本会话会加载的技能
 ezpi mcp list|tools|call|add|remove          MCP 管理与检查
+ezpi env [--json]                            配置位置与生效配置项
 ezpi doctor                                  离线自检
 ezpi version
 ```
@@ -419,7 +421,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 
 | 变量 | 说明 |
 |---|---|
-| `EZPI_AGENT_DIR` / `--agent-dir` | 覆盖 agent 目录（默认 `~/.ezpi`） |
+| `EZPI_AGENT_DIR` / `--agent-dir` | 覆盖 agent 目录（默认 `~/.ezpi`）；`ezpi env` 会列出这些变量（路径/编辑器显示值，密钥与代理只显示 set/unset） |
 | `PI_CODING_AGENT_DIR` | 同上，pi 侧别名（优先级低于 `EZPI_AGENT_DIR`） |
 | `EZPI_SESSION_DIR` / `--session-dir` | 覆盖会话目录 |
 | `PI_CODING_AGENT_SESSION_DIR` | 同上，pi 侧别名 |

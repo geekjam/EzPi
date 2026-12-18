@@ -134,6 +134,13 @@ func parseCommand(fs *flag.FlagSet, args []string, help *bool, usage func(io.Wri
 
 // resolveAgentDir resolves the agent directory for the current invocation.
 func resolveAgentDir(g globalFlags) (string, error) {
+	dir, _, err := resolveAgentDirWithSource(g)
+	return dir, err
+}
+
+// resolveAgentDirWithSource resolves the agent directory and the rule that
+// selected it (--agent-dir, EZPI_AGENT_DIR, ...), for `ezpi env`.
+func resolveAgentDirWithSource(g globalFlags) (dir, source string, err error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = ""
@@ -142,7 +149,7 @@ func resolveAgentDir(g globalFlags) (string, error) {
 	if err != nil {
 		home = ""
 	}
-	return config.AgentDir(config.AgentDirOptions{
+	return config.AgentDirWithSource(config.AgentDirOptions{
 		Explicit: g.AgentDir,
 		Env:      os.Getenv,
 		Home:     home,
@@ -157,6 +164,13 @@ func loadSettings(agentDir string) (*config.Settings, error) {
 
 // resolveSessionDir resolves the session storage directory for the invocation.
 func resolveSessionDir(g globalFlags, agentDir string, settings *config.Settings) (string, error) {
+	dir, _, err := resolveSessionDirWithSource(g, agentDir, settings)
+	return dir, err
+}
+
+// resolveSessionDirWithSource resolves the session storage directory and the
+// rule that selected it (--session-dir, EZPI_SESSION_DIR, ...), for `ezpi env`.
+func resolveSessionDirWithSource(g globalFlags, agentDir string, settings *config.Settings) (dir, source string, err error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = ""
@@ -169,7 +183,7 @@ func resolveSessionDir(g globalFlags, agentDir string, settings *config.Settings
 	if settings != nil {
 		settingsDir = settings.SessionDir
 	}
-	return config.SessionDir(config.SessionDirOptions{
+	return config.SessionDirWithSource(config.SessionDirOptions{
 		Explicit:    g.SessionDir,
 		Env:         os.Getenv,
 		SettingsDir: settingsDir,

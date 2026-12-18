@@ -18,39 +18,46 @@ func TestAgentDir(t *testing.T) {
 	piEnvDir := filepath.Join(t.TempDir(), "pi-env-agent")
 
 	tests := []struct {
-		name     string
-		explicit string
-		env      map[string]string
-		want     string
+		name       string
+		explicit   string
+		env        map[string]string
+		want       string
+		wantSource string
 	}{
 		{
-			name:     "flag wins",
-			explicit: filepath.Join(t.TempDir(), "custom-agent"),
-			env:      map[string]string{"EZPI_AGENT_DIR": ezpiEnvDir, "PI_CODING_AGENT_DIR": piEnvDir},
+			name:       "flag wins",
+			explicit:   filepath.Join(t.TempDir(), "custom-agent"),
+			env:        map[string]string{"EZPI_AGENT_DIR": ezpiEnvDir, "PI_CODING_AGENT_DIR": piEnvDir},
+			wantSource: SourceAgentDirFlag,
 		},
 		{
-			name: "ezpi env",
-			env:  map[string]string{"EZPI_AGENT_DIR": ezpiEnvDir, "PI_CODING_AGENT_DIR": piEnvDir},
-			want: ezpiEnvDir,
+			name:       "ezpi env",
+			env:        map[string]string{"EZPI_AGENT_DIR": ezpiEnvDir, "PI_CODING_AGENT_DIR": piEnvDir},
+			want:       ezpiEnvDir,
+			wantSource: SourceAgentDirEnv,
 		},
 		{
-			name: "pi env",
-			env:  map[string]string{"PI_CODING_AGENT_DIR": piEnvDir},
-			want: piEnvDir,
+			name:       "pi env",
+			env:        map[string]string{"PI_CODING_AGENT_DIR": piEnvDir},
+			want:       piEnvDir,
+			wantSource: SourceAgentDirPiEnv,
 		},
 		{
-			name: "default",
-			want: filepath.Join(home, ".ezpi"),
+			name:       "default",
+			want:       filepath.Join(home, ".ezpi"),
+			wantSource: SourceAgentDirDefault,
 		},
 		{
-			name:     "tilde",
-			explicit: "~/agent-dir",
-			want:     filepath.Join(home, "agent-dir"),
+			name:       "tilde",
+			explicit:   "~/agent-dir",
+			want:       filepath.Join(home, "agent-dir"),
+			wantSource: SourceAgentDirFlag,
 		},
 		{
-			name:     "relative to cwd",
-			explicit: filepath.Join("nested", "agent"),
-			want:     filepath.Join(cwd, "nested", "agent"),
+			name:       "relative to cwd",
+			explicit:   filepath.Join("nested", "agent"),
+			want:       filepath.Join(cwd, "nested", "agent"),
+			wantSource: SourceAgentDirFlag,
 		},
 	}
 	for _, tt := range tests {
@@ -59,7 +66,7 @@ func TestAgentDir(t *testing.T) {
 			if tt.name == "flag wins" {
 				want = tt.explicit
 			}
-			got, err := AgentDir(AgentDirOptions{
+			got, source, err := AgentDirWithSource(AgentDirOptions{
 				Explicit: tt.explicit,
 				Env:      envFrom(tt.env),
 				Home:     home,
@@ -70,6 +77,9 @@ func TestAgentDir(t *testing.T) {
 			}
 			if got != want {
 				t.Fatalf("AgentDir = %q, want %q", got, want)
+			}
+			if source != tt.wantSource {
+				t.Fatalf("AgentDir source = %q, want %q", source, tt.wantSource)
 			}
 		})
 	}
@@ -90,49 +100,57 @@ func TestSessionDir(t *testing.T) {
 	settingsSessions := filepath.Join(t.TempDir(), "settings-sessions")
 
 	tests := []struct {
-		name     string
-		explicit string
-		env      map[string]string
-		settings string
-		want     string
+		name       string
+		explicit   string
+		env        map[string]string
+		settings   string
+		want       string
+		wantSource string
 	}{
 		{
-			name:     "flag wins",
-			explicit: filepath.Join(t.TempDir(), "sessions-flag"),
-			env:      map[string]string{"EZPI_SESSION_DIR": ezpiSessions, "PI_CODING_AGENT_SESSION_DIR": envSessions},
-			settings: settingsSessions,
+			name:       "flag wins",
+			explicit:   filepath.Join(t.TempDir(), "sessions-flag"),
+			env:        map[string]string{"EZPI_SESSION_DIR": ezpiSessions, "PI_CODING_AGENT_SESSION_DIR": envSessions},
+			settings:   settingsSessions,
+			wantSource: SourceSessionDirFlag,
 		},
 		{
-			name:     "ezpi env wins over pi env",
-			env:      map[string]string{"EZPI_SESSION_DIR": ezpiSessions, "PI_CODING_AGENT_SESSION_DIR": envSessions},
-			want:     ezpiSessions,
-			settings: settingsSessions,
+			name:       "ezpi env wins over pi env",
+			env:        map[string]string{"EZPI_SESSION_DIR": ezpiSessions, "PI_CODING_AGENT_SESSION_DIR": envSessions},
+			want:       ezpiSessions,
+			settings:   settingsSessions,
+			wantSource: SourceSessionDirEnv,
 		},
 		{
-			name:     "pi env alias",
-			env:      map[string]string{"PI_CODING_AGENT_SESSION_DIR": envSessions},
-			want:     envSessions,
-			settings: settingsSessions,
+			name:       "pi env alias",
+			env:        map[string]string{"PI_CODING_AGENT_SESSION_DIR": envSessions},
+			want:       envSessions,
+			settings:   settingsSessions,
+			wantSource: SourceSessionDirPiEnv,
 		},
 		{
-			name:     "env wins over settings",
-			env:      map[string]string{"EZPI_SESSION_DIR": ezpiSessions},
-			want:     ezpiSessions,
-			settings: settingsSessions,
+			name:       "env wins over settings",
+			env:        map[string]string{"EZPI_SESSION_DIR": ezpiSessions},
+			want:       ezpiSessions,
+			settings:   settingsSessions,
+			wantSource: SourceSessionDirEnv,
 		},
 		{
-			name:     "settings relative to cwd",
-			settings: filepath.Join("var", "sessions"),
-			want:     filepath.Join(cwd, "var", "sessions"),
+			name:       "settings relative to cwd",
+			settings:   filepath.Join("var", "sessions"),
+			want:       filepath.Join(cwd, "var", "sessions"),
+			wantSource: SourceSessionDirSettings,
 		},
 		{
-			name: "agent dir fallback",
-			want: filepath.Join(agentDir, "sessions"),
+			name:       "agent dir fallback",
+			want:       filepath.Join(agentDir, "sessions"),
+			wantSource: SourceSessionDirDefault,
 		},
 		{
-			name:     "settings tilde",
-			settings: "~/sessions",
-			want:     filepath.Join(home, "sessions"),
+			name:       "settings tilde",
+			settings:   "~/sessions",
+			want:       filepath.Join(home, "sessions"),
+			wantSource: SourceSessionDirSettings,
 		},
 	}
 	for _, tt := range tests {
@@ -141,7 +159,7 @@ func TestSessionDir(t *testing.T) {
 			if tt.name == "flag wins" {
 				want = tt.explicit
 			}
-			got, err := SessionDir(SessionDirOptions{
+			got, source, err := SessionDirWithSource(SessionDirOptions{
 				Explicit:    tt.explicit,
 				Env:         envFrom(tt.env),
 				SettingsDir: tt.settings,
@@ -154,6 +172,9 @@ func TestSessionDir(t *testing.T) {
 			}
 			if got != want {
 				t.Fatalf("SessionDir = %q, want %q", got, want)
+			}
+			if source != tt.wantSource {
+				t.Fatalf("SessionDir source = %q, want %q", source, tt.wantSource)
 			}
 		})
 	}
