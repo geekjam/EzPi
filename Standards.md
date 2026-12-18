@@ -300,7 +300,7 @@ type Stream interface {
 | 中断（Esc） | 同样杀进程组；最多再等 400ms 拿真实退出码，否则用已捕获输出收尾并标注 `[interrupted: context canceled]`；结果 `isError: true`、`exitCode: -1`，拿不到退出码时追加 `[killed]`；不返回 error，避免 agent 覆盖已捕获输出 |
 | detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<session-dir>/--<cwd>--/<session-id>/outputs/` |
 | 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
-| 流式 | 边跑边把输出块推给界面；界面只保留尾部若干行用于折叠显示 |
+| 流式 | 边跑边把输出块推给界面：`agent.runTool` 每次调用用 `tool.WithOutputSink` 注入 per-call sink，`bash.run` 取 `tool.OutputSinkFrom(ctx)`、没有则回退 `Config.OnChunk`；sink 在 `OutputBuffer` 锁内被调，只入缓冲不阻塞。`agent.toolStream` 单 goroutine 发射 `EventToolOutput`（100ms 或 4KiB 先到先发，单个 delta ≤ 4KiB，UTF-8 按 rune 边界切，待发缓冲只留尾部 64KiB），`Close` 等发射 goroutine 退出后才发 `tool_end`（顺序恒为 `tool_start → tool_output* → tool_end`，`Close` 后的迟到 chunk 丢弃）。TUI 把增量追加到当前工具块并只留尾部 64KiB（`toolPreviewLimit`），`tool_end` 的完整结果覆盖预览；`--json` 输出 `tool_output`（`name`、`delta`）；`-p` 不显示。`tool_output` 只作预览，不进模型上下文/会话文件/工具结果 |
 | hooks | v1 只解析 `ezpi.json` 的 `hooks` 字段，不执行；后续版本再接入 `pre_bash`/`post_bash`/`post_turn`/`on_session_start` |
 
 ### 6.1 扩展工具（`internal/ext`）
@@ -423,7 +423,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 | 约束 | 数值/做法 |
 |---|---|
 | 增量渲染 | 缓存已渲染的消息块，只在折叠/换行/主题/宽度变化时失效 |
-| 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染 |
+| 流式 | 每 33ms 最多重绘一次；文本 delta 合并后再渲染；工具输出同属此列（`tool_output` 已按 100ms/4KiB 在 agent 侧合并，TUI 每次追加只失效当前工具块） |
 | 大对话 | 10k 条消息下滚动保持流畅；viewport 只渲染可见区间 |
 | 滚动跟随 | 跟随由位置推导（`follow == (scrollTop == maxScrollTop)`）；滚回底部自动续跟；脱钩时分隔线右对齐 `↓ Jump to latest message · ctrl+end`，可点击跳底；运行中 spinner 与药丸同行、spinner 省略耗时，窄到放不下时放弃药丸 |
 | 选区 | 消息区鼠标拖选在渲染层叠加反显（`x/ansi` 解码，不改写缓存行）；双击选词、三击选行；拖出视口边缘 50ms/行自动滚动；坐标用 cell 列，宽字符/emoji 按 `ansi.WcWidth` 对齐（与渲染同口径，否则选区会偏格）；松手复制由 `fullscreenCopyOnSelect` 控制 |
@@ -458,6 +458,7 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - `--json`：stdout 每行一个事件对象；`schema` 固定为 `1`；首个事件 `session`，最后一个 `result`。
 - 事件字段只增不改；删除或改变含义必须升 `schema`。
 - `message` 事件表示队列注入的 follow-up：`role`、`text`、`queued`；初始 prompt 不产生该事件。
+- `tool_output` 事件表示运行中工具（目前是 bash）的输出预览：`name`、`delta`；agent 侧按 100ms/4KiB 合并，单个 delta ≤ 4KiB 且是完整 UTF-8；只作预览，不进会话/上下文，`tool_end.result` 仍是权威结果（`tool_output_max_chars` 截断不变）。
 - 事件结构定义在 `internal/agent/events.go`，TUI 用同一份结构，禁止复制粘贴一份。
 - `Event.Activity` 只是 TUI 工作行的文案，不属于 `--json` 的 schema 字段（无头输出不写它）。
 - 无头模式不 import `internal/tui`（CI 用 `go list -deps` 检查）。

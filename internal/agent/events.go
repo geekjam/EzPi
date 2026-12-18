@@ -14,11 +14,17 @@ type EventType string
 
 // Event types shared by the TUI and --json output.
 const (
-	EventSession           EventType = "session"
-	EventModelCall         EventType = "model_call"
-	EventText              EventType = "text"
-	EventReasoning         EventType = "reasoning"
-	EventToolStart         EventType = "tool_start"
+	EventSession   EventType = "session"
+	EventModelCall EventType = "model_call"
+	EventText      EventType = "text"
+	EventReasoning EventType = "reasoning"
+	EventToolStart EventType = "tool_start"
+	// EventToolOutput carries one coalesced chunk of a running tool's output
+	// (bash today): Tool.Name names the tool, Delta is the increment. It is a
+	// display preview only: it never reaches the model context, the session
+	// file, or the tool result; EventToolEnd still carries the authoritative
+	// (truncated) result (Standards.md §6 "流式").
+	EventToolOutput        EventType = "tool_output"
 	EventToolEnd           EventType = "tool_end"
 	EventUsage             EventType = "usage"
 	EventRetry             EventType = "retry"

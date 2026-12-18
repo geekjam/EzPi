@@ -790,3 +790,32 @@ func TestApplyToolEventUsesDisplay(t *testing.T) {
 		t.Fatalf("tool entry = %+v", entry.Tool)
 	}
 }
+
+func TestApplyEventToolOutputStreamsIntoLastTool(t *testing.T) {
+	app := newTestApp()
+	start := &agent.ToolEvent{Name: "bash", Args: map[string]any{"command": "seq 1 9"}}
+	app.applyEvent(agent.Event{Type: agent.EventToolStart, Tool: start})
+	app.applyEvent(agent.Event{Type: agent.EventToolOutput, Delta: "1\n",
+		Tool: &agent.ToolEvent{Name: "bash"}})
+	app.applyEvent(agent.Event{Type: agent.EventToolOutput, Delta: "2\n",
+		Tool: &agent.ToolEvent{Name: "bash"}})
+	entry := app.transcript.Entry(app.lastToolIndex())
+	if entry == nil || entry.Tool.Output != "1\n2\n" {
+		t.Fatalf("streamed output = %+v", entry)
+	}
+	end := &agent.ToolEvent{Name: "bash", Args: start.Args, Result: "1\n2\n3\n", ExitCode: 0}
+	app.applyEvent(agent.Event{Type: agent.EventToolEnd, Tool: end})
+	entry = app.transcript.Entry(app.lastToolIndex())
+	if entry == nil || entry.Tool.Output != "1\n2\n3\n" {
+		t.Fatalf("tool_end must replace the preview: %+v", entry)
+	}
+}
+
+func TestApplyEventToolOutputWithoutToolEntry(t *testing.T) {
+	app := newTestApp()
+	app.applyEvent(agent.Event{Type: agent.EventToolOutput, Delta: "orphan",
+		Tool: &agent.ToolEvent{Name: "bash"}})
+	if app.transcript.Len() != 0 {
+		t.Fatalf("transcript entries = %d; want 0", app.transcript.Len())
+	}
+}

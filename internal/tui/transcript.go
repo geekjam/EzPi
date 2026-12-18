@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/geekjam/ezpi/internal/text"
 	"github.com/geekjam/ezpi/internal/tui/render"
@@ -151,6 +152,31 @@ func (t *Transcript) UpdateTool(index int, call render.ToolCall) {
 	}
 	t.entries[index].Tool = call
 	t.entries[index].cacheKey = ""
+	t.invalidate()
+}
+
+// AppendToolOutput appends a streaming preview delta to the tool entry at
+// index. The preview keeps only its tail (limit bytes, cut on a rune boundary)
+// because it is a display extra: the authoritative result arrives with
+// EventToolEnd and replaces it (Standards.md §6 "流式").
+func (t *Transcript) AppendToolOutput(index int, delta string, limit int) {
+	if delta == "" || index < 0 || index >= len(t.entries) {
+		return
+	}
+	entry := t.entries[index]
+	if entry.Kind != EntryTool {
+		return
+	}
+	output := entry.Tool.Output + delta
+	if limit > 0 && len(output) > limit {
+		cut := len(output) - limit
+		for cut < len(output) && !utf8.RuneStart(output[cut]) {
+			cut++
+		}
+		output = output[cut:]
+	}
+	entry.Tool.Output = output
+	entry.cacheKey = ""
 	t.invalidate()
 }
 

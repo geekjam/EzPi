@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 func newTestBash(t *testing.T, mutate func(*Config)) *Bash {
@@ -249,6 +251,55 @@ func TestEnvPolicyAndInjection(t *testing.T) {
 	}
 	if result.Text != "hunter2" {
 		t.Errorf("secret should be inherited when defaults are ignored: %q", result.Text)
+	}
+}
+
+func TestOutputSinkFromContext(t *testing.T) {
+	b := newTestBash(t, nil)
+	var chunks []string
+	sink := func(chunk []byte) { chunks = append(chunks, string(chunk)) }
+	ctx := tool.WithOutputSink(context.Background(), sink)
+	result, err := b.Call(ctx, map[string]any{"command": "printf 'one' && printf 'two'"})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.Text != "onetwo" {
+		t.Errorf("text = %q", result.Text)
+	}
+	if got := strings.Join(chunks, ""); got != result.Text {
+		t.Errorf("sink received %q; want %q", got, result.Text)
+	}
+}
+
+func TestConfigOnChunkFallback(t *testing.T) {
+	var chunks []string
+	b := newTestBash(t, func(c *Config) {
+		c.OnChunk = func(chunk []byte) { chunks = append(chunks, string(chunk)) }
+	})
+	if _, err := b.Call(context.Background(), map[string]any{"command": "printf 'fallback'"}); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if got := strings.Join(chunks, ""); got != "fallback" {
+		t.Errorf("OnChunk received %q; want %q", got, "fallback")
+	}
+}
+
+func TestContextSinkWinsOverConfig(t *testing.T) {
+	var configChunks, ctxChunks []string
+	b := newTestBash(t, func(c *Config) {
+		c.OnChunk = func(chunk []byte) { configChunks = append(configChunks, string(chunk)) }
+	})
+	ctx := tool.WithOutputSink(context.Background(), func(chunk []byte) {
+		ctxChunks = append(ctxChunks, string(chunk))
+	})
+	if _, err := b.Call(ctx, map[string]any{"command": "printf 'ctx'"}); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if got := strings.Join(ctxChunks, ""); got != "ctx" {
+		t.Errorf("context sink received %q; want %q", got, "ctx")
+	}
+	if len(configChunks) != 0 {
+		t.Errorf("Config.OnChunk must not run when a context sink is set: %q", configChunks)
 	}
 }
 

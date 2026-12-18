@@ -263,6 +263,8 @@ func TestEventPayloadOmitsTimestamp(t *testing.T) {
 			Tool: &agent.ToolEvent{Name: "bash", Args: map[string]any{"command": "ls"}}}),
 		eventPayload(agent.Event{Type: agent.EventToolEnd, At: at,
 			Tool: &agent.ToolEvent{Name: "bash", Result: "ok", Duration: time.Second}}),
+		eventPayload(agent.Event{Type: agent.EventToolOutput, At: at, Delta: "chunk",
+			Tool: &agent.ToolEvent{Name: "bash"}}),
 	}
 	for _, payload := range payloads {
 		if payload == nil {
@@ -273,5 +275,29 @@ func TestEventPayloadOmitsTimestamp(t *testing.T) {
 				t.Errorf("payload %v grew key %q", payload["type"], key)
 			}
 		}
+	}
+}
+
+// TestEventPayloadToolOutput locks the tool_output shape: a streaming preview
+// event carries the tool name and one coalesced delta, and nothing else
+// (Standards.md §10; the authoritative output is still tool_end).
+func TestEventPayloadToolOutput(t *testing.T) {
+	payload := eventPayload(agent.Event{Type: agent.EventToolOutput, Turn: 3, Delta: "out\n",
+		Tool: &agent.ToolEvent{Name: "bash"}})
+	if payload == nil {
+		t.Fatal("tool_output payload = nil")
+	}
+	if payload["type"] != "tool_output" || payload["name"] != "bash" || payload["delta"] != "out\n" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if len(payload) != 3 {
+		t.Errorf("payload keys = %#v; want only type, name, delta", payload)
+	}
+	if got := eventPayload(agent.Event{Type: agent.EventToolOutput, Delta: "x"}); got != nil {
+		t.Errorf("tool_output without a tool name = %#v; want nil", got)
+	}
+	if got := eventPayload(agent.Event{Type: agent.EventToolOutput,
+		Tool: &agent.ToolEvent{Name: "bash"}}); got != nil {
+		t.Errorf("tool_output without a delta = %#v; want nil", got)
 	}
 }

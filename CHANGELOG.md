@@ -7,6 +7,16 @@
 
 ### 新增
 
+- bash 命令输出改为流式显示（`Standards.md` §6「流式」早先写成但未接线）：`agent.runTool` 每次工具调用用
+  `tool.WithOutputSink` 往 ctx 注入 per-call sink，`bash.run` 取 `tool.OutputSinkFrom(ctx)`、没有则回退
+  `Config.OnChunk`。新增 `internal/agent/stream.go` 的 `toolStream`：单 goroutine 发射 `EventToolOutput`
+  （`tool_output`，`name` + `delta`），100ms 或 4KiB 先到先发、单个 delta ≤ 4KiB、按 rune 边界切、
+  待发缓冲只留尾部 64KiB；`Close` 等发射 goroutine 退出后才发 `tool_end`，`Close` 后的迟到 chunk（`WaitDelay`
+  放弃的管道）丢弃，顺序恒为 `tool_start → tool_output* → tool_end`。TUI 把增量追加到当前工具块并只保留
+  尾部 64KiB（`toolPreviewLimit`），命令结束时由完整结果覆盖；`--json` 新增 `tool_output` 事件（schema 仍为 1，
+  `-p` 不显示）。`tool_output` 只是预览，不进模型上下文、会话 JSONL 与工具结果。新增 `internal/tool/output.go`、
+  `internal/tool/output_test.go`、`internal/agent/stream.go` 与 `stream_test.go`、`internal/tui/stream_bench_test.go`。
+
 - `ezpi env [--json]`：只读诊断命令，打印 ezpi 实际使用的配置位置与生效配置——agent 目录 / 会话目录
   （绝对路径 + 命中的来源规则）、7 个配置文件的路径与状态（`present` / `missing` / `error`）、
   `settings.json` 与 `ezpi.json` 全部已解析键的生效值（含默认值）、`auth.json` 的 provider 凭据

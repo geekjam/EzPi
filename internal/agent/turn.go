@@ -187,8 +187,17 @@ func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
 		}
 	}
 	a.emit(Event{Type: EventToolStart, Turn: a.turn, Tool: &started, Activity: ActivityForTool(started)})
+	// Stream the tool's output while it runs (bash reports every chunk through
+	// the context sink). The stream is closed before tool_end is emitted, so
+	// the event order is always tool_start → tool_output* → tool_end.
+	turn := a.turn
+	stream := newToolStream(call.Name, func(delta string) {
+		a.emit(Event{Type: EventToolOutput, Turn: turn, Tool: &ToolEvent{Name: call.Name}, Delta: delta})
+	})
+	ctx = tool.WithOutputSink(ctx, stream.Push)
 	start := a.now()
 	result, err := a.callTool(ctx, call)
+	stream.Close()
 	if err != nil {
 		result = tool.Result{Text: "error: " + err.Error(), IsError: true, ExitCode: -1}
 		if ctx.Err() != nil {

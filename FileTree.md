@@ -89,7 +89,8 @@ ezpi/
 │   │   ├── turn.go               # 单轮：组装请求 → 流式 → 工具 → 落盘
 │   │   ├── retry.go              # 退避、Retry-After、中断流重试
 │   │   ├── limits.go             # max_turns、max_cost_usd、上下文兜底
-│   │   ├── events.go             # 对外事件（TUI 与 --json 共用）
+│   │   ├── events.go             # 对外事件（TUI 与 --json 共用，含 tool_output 预览）
+│   │   ├── stream.go             # 工具输出合并器（100ms/4KiB、UTF-8 安全、尾部 64KiB）
 │   │   ├── activity.go           # 工作行文案（活动短语、bash 命令单行化）
 │   │   ├── navigate.go           # 会话树导航：Tree/NavigateTree/SetLabel、分支策展
 │   │   └── queue.go              # steering / follow-up 消息队列
@@ -107,8 +108,9 @@ ezpi/
 │   ├── tool/                     # 工具层
 │   │   ├── tool.go               # 注册表、规范、调用与结果类型
 │   │   ├── truncate.go           # 非流式结果的头尾截断（与 bash 输出同一标记）
+│   │   ├── output.go             # 运行中输出的 context sink（WithOutputSink / OutputSinkFrom）
 │   │   └── bash/
-│   │       ├── bash.go           # 工具实现（timeout_s / detached / 取消与超时兜底：CommandContext + WaitDelay）
+│   │       ├── bash.go           # 工具实现（timeout_s / detached / 取消与超时兜底 / ctx sink 流式）
 │   │       ├── shell.go          # shell 解析：settings.shellPath → Windows Git Bash 顺序 → bash
 │   │       ├── env.go            # shell_environment_policy + PI_* 会话变量注入
 │   │       ├── proc_unix.go      # Setpgid/Setsid、进程组杀（!windows）

@@ -80,6 +80,15 @@ func eventPayload(event agent.Event) map[string]any {
 			args = map[string]any{}
 		}
 		return map[string]any{"type": "tool_start", "name": event.Tool.Name, "args": args}
+	case agent.EventToolOutput:
+		name := ""
+		if event.Tool != nil {
+			name = event.Tool.Name
+		}
+		if name == "" || event.Delta == "" {
+			return nil
+		}
+		return map[string]any{"type": "tool_output", "name": name, "delta": event.Delta}
 	case agent.EventToolEnd:
 		if event.Tool == nil {
 			return nil

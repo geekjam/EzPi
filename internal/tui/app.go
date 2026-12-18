@@ -299,6 +299,12 @@ const (
 	doubleClickWindow       = 500 * time.Millisecond
 	selectionScrollInterval = 50 * time.Millisecond
 	copyNoticeDuration      = 1500 * time.Millisecond
+
+	// toolPreviewLimit is how much streaming output the TUI keeps for a running
+	// tool: only the tail, because the folded block shows the last lines and
+	// the authoritative (truncated) result replaces it at tool_end
+	// (Standards.md §6 "流式").
+	toolPreviewLimit = 64 << 10
 )
 
 // New builds the interactive model.
@@ -1672,6 +1678,15 @@ func (a *App) applyEvent(event agent.Event) {
 		} else {
 			a.toolCalls++
 		}
+	case agent.EventToolOutput:
+		if event.Delta == "" {
+			break
+		}
+		index := a.lastToolIndex()
+		if index < 0 {
+			break
+		}
+		a.transcript.AppendToolOutput(index, event.Delta, toolPreviewLimit)
 	case agent.EventToolEnd:
 		if event.Tool == nil {
 			break

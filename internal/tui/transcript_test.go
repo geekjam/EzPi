@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/geekjam/ezpi/internal/tui/render"
 )
@@ -415,4 +416,52 @@ func TestAnchorEntry(t *testing.T) {
 	if tr.Follow() {
 		t.Error("a clamped anchor must keep the view scrolled away")
 	}
+}
+
+func TestTranscriptAppendToolOutputKeepsTail(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	index := tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "yes"}})
+	tr.AppendToolOutput(index, "head", 0)
+	tr.AppendToolOutput(index, "-tail", 0)
+	if got := tr.Entry(index).Tool.Output; got != "head-tail" {
+		t.Fatalf("output = %q; want %q", got, "head-tail")
+	}
+	tr.AppendToolOutput(index, "0123456789", 6)
+	if got := tr.Entry(index).Tool.Output; got != "456789" {
+		t.Fatalf("limited output = %q; want tail %q", got, "456789")
+	}
+}
+
+func TestTranscriptAppendToolOutputCutsOnRuneBoundary(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	index := tr.Add(&Entry{Kind: EntryTool, Tool: render.ToolCall{Command: "printf"}})
+	const text = "中文中文中文"
+	tr.AppendToolOutput(index, text, 10)
+	got := tr.Entry(index).Tool.Output
+	if len(got) > 10 {
+		t.Fatalf("tail = %d bytes; exceeds limit 10", len(got))
+	}
+	// Cutting at a rune boundary can leave up to UTFMax-1 bytes less than the
+	// limit (a 3-byte rune split at the cut).
+	if len(got) < 10-utf8.UTFMax {
+		t.Fatalf("tail = %q; too much of the preview was dropped", got)
+	}
+	if !strings.HasSuffix(text, got) {
+		t.Fatalf("tail = %q; want a suffix of %q", got, text)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("tail = %q; a rune was cut in half", got)
+	}
+}
+
+func TestTranscriptAppendToolOutputIgnoresNonToolEntries(t *testing.T) {
+	tr := NewTranscript(testTheme(t))
+	assistant := tr.Add(&Entry{Kind: EntryAssistant, Text: "hi"})
+	tr.AppendToolOutput(assistant, "chunk", 16)
+	if got := tr.Entry(assistant).Tool.Output; got != "" {
+		t.Fatalf("assistant output = %q; want untouched", got)
+	}
+	tr.AppendToolOutput(-1, "chunk", 16)
+	tr.AppendToolOutput(99, "chunk", 16)
+	tr.AppendToolOutput(assistant, "", 16)
 }

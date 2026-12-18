@@ -443,6 +443,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `text` / `reasoning` | `delta` | 流式输出 |
 | `message` | `role`、`text`、`queued` | 队列注入的 follow-up（初始 prompt 不发） |
 | `tool_start` | `name`、`args` | 命令开始 |
+| `tool_output` | `name`、`delta` | 命令运行中（100ms/4KiB 合并的输出预览） |
 | `tool_end` | `name`、`result`、`exit_code` | 命令结束 |
 | `memory_curate_start` / `memory_curated` / `memory_curate_failed` | 估算 token、页面路径、归档路径、错误；失败带 `usage` 与 `paused` | 上下文跨过策展阈值时 |
 | `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |

@@ -265,7 +265,15 @@ func (b *Bash) run(ctx context.Context, command string, timeout time.Duration) (
 	cmd.SysProcAttr = sysProcAttr(false)
 	cmd.Cancel = func() error { return killProcessTree(cmd.Process.Pid) }
 	cmd.WaitDelay = bashWaitDelay
-	out := NewOutputBuffer(b.maxOutputChars, b.onChunk)
+	// The agent installs a per-call sink in the context (internal/agent's
+	// runTool); Config.OnChunk is the fallback for callers that build the tool
+	// directly. OutputBuffer calls the sink while holding its own lock, so the
+	// sink must only buffer and return (Standards.md §6 "流式").
+	sink := b.onChunk
+	if fromCtx := tool.OutputSinkFrom(ctx); fromCtx != nil {
+		sink = fromCtx
+	}
+	out := NewOutputBuffer(b.maxOutputChars, sink)
 	cmd.Stdout = out
 	cmd.Stderr = out
 
