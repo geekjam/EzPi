@@ -395,8 +395,12 @@ func TestDIBImageRejectsGarbage(t *testing.T) {
 	if _, err := dibImage(bad); err == nil {
 		t.Error("bad header size accepted")
 	}
-	huge := dibBuilder{headerSize: 40, width: 100000, height: 100000, bpp: 32, compression: biRGB,
+	// Rewrite the dimensions in a small DIB instead of asking dibBuilder to
+	// allocate 100000 rows (40 GB): dibImage must reject the header first.
+	huge := dibBuilder{headerSize: 40, width: 2, height: 2, bpp: 32, compression: biRGB,
 		pixels: make([]byte, 8)}.build()
+	binary.LittleEndian.PutUint32(huge[4:8], 100000)
+	binary.LittleEndian.PutUint32(huge[8:12], 100000)
 	if _, err := dibImage(huge); err == nil {
 		t.Error("oversized DIB accepted")
 	}
