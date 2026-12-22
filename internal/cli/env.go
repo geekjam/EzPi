@@ -228,6 +228,8 @@ func settingsRows(s *config.Settings) []envRow {
 		{"fullscreenCopyOnSelect", s.FullscreenCopyOnSelect},
 		{"theme", s.Theme},
 		{"treeFilterMode", s.TreeFilterMode},
+		{"images.autoResize", s.Images.AutoResize},
+		{"images.blockImages", s.Images.BlockImages},
 		{"compaction.enabled", s.Compaction.Enabled},
 		{"compaction.reserveTokens", s.Compaction.ReserveTokens},
 		{"compaction.keepRecentTokens", s.Compaction.KeepRecentTokens},

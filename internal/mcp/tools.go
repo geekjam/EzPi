@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
+
+	"github.com/geekjam/ezpi/internal/tool"
 )
 
 // Tool is one MCP tool description.
@@ -50,6 +53,45 @@ func (r *CallResult) Text() string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// Parts splits the result for the agent: the text parts (text, resource and
+// unknown blocks, image blocks skipped) and the images (image blocks with a
+// non-empty, valid base64 payload). An image block whose data is empty or not
+// base64 is dropped and noted in the text. Text() keeps the terminal-facing
+// flattening (including "[image mime]") for ezpi mcp.
+func (r *CallResult) Parts() (string, []tool.Image) {
+	if r == nil {
+		return "", nil
+	}
+	var parts []string
+	var images []tool.Image
+	for _, content := range r.Content {
+		switch content.Type {
+		case "text":
+			parts = append(parts, content.Text)
+		case "image":
+			data := strings.TrimSpace(content.Data)
+			if data == "" {
+				parts = append(parts, "[image omitted: no data]")
+				continue
+			}
+			if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+				parts = append(parts, "[image omitted: invalid base64 data]")
+				continue
+			}
+			images = append(images, tool.Image{Data: data, MimeType: content.MimeType})
+		case "resource":
+			parts = append(parts, "[resource]")
+		default:
+			if content.Text != "" {
+				parts = append(parts, content.Text)
+			} else {
+				parts = append(parts, "["+content.Type+"]")
+			}
+		}
+	}
+	return strings.Join(parts, "\n"), images
 }
 
 // Error reports a tool-level failure (isError) with the returned text.

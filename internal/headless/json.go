@@ -15,6 +15,14 @@ const JSONSchema = 1
 // JSON runs the agent and writes one JSON object per event to out. The first
 // event is "session" and the last is "result" (Standards.md §10).
 func JSON(ctx context.Context, ag *agent.Agent, prompt string, out io.Writer) error {
+	return JSONWithImages(ctx, ag, prompt, nil, out)
+}
+
+// JSONWithImages is JSON with images attached to the leading user message
+// (task 041). The images are not part of the event stream: the schema stays
+// version 1 and an image never reaches stdout, it only enters the session and
+// the model context.
+func JSONWithImages(ctx context.Context, ag *agent.Agent, prompt string, images []agent.Image, out io.Writer) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 	var writeErr error
@@ -32,7 +40,7 @@ func JSON(ctx context.Context, ag *agent.Agent, prompt string, out io.Writer) er
 		}
 	})
 
-	_, runErr := ag.Run(ctx, prompt)
+	_, runErr := ag.RunWithImages(ctx, prompt, images)
 	if writeErr != nil {
 		return fmt.Errorf("headless: write event: %w", writeErr)
 	}

@@ -7,6 +7,43 @@
 
 ### 新增
 
+- **看图子进程 `-i`**：模型需要看图时不再把图片塞进主上下文，而是用 bash 调一次
+  `ezpi --no-session --no-mcp -i <path> -p "<question>"`，主会话只拿到子进程打印的文字答案。无头 CLI 新增
+  `-i, --image PATH`（可重复，仅 `-p`/`--json`；与 `@path` 同一 `attach.Images` → `image.Process` 管线，`<file>`
+  块排在 prompt 最前、图片排在 `@path` 图片之前，文本可为空；缺失/目录/0 字节/非图片报错退出码 1，解码或缩放失败
+  留 omission 文本块）、`--no-session`（session 根换成 `os.MkdirTemp("", "ezpi-ephemeral-*")`，会话文件、`context.json`、
+  memory、outputs、journal 全在临时目录，`Agent.Close` 后整目录删除；与 `-c`/`--resume`/`--fork` 互斥）与 `--no-mcp`
+  （跳过 `mcp.json` 读取与 `mcp.Connect`，无握手警告、无 MCP 工具）；三者在 TUI 模式报 usage 错。提示词的工具说明在
+  顶层运行多一句 `imageHintText`（用 `ezpi --no-session --no-mcp -i <path> -p "<question>"` 看图；preamble 232→242
+  token，system 317→328，含 bash 工具定义共 438 ≤ 600），嵌套运行（bash 子进程继承 `EZPI_NESTED=1`）省略该句防递归。
+  bash 环境新增 `EZPI_AGENT_DIR`（当前配置根）与 `EZPI_NESTED=1`。`internal/attach` 新增 `Images(paths, opts)`，
+  `Parse` 与 `-i` 共用 `processImage`。`--json` 事件形状不变（图片仍不进事件流）。
+
+- **图片输入**（M6）：用户消息可以带图片，模型在三家协议的请求里看到 base64 image 块，工具结果里的图片也变成
+  image 块。来源三处：prompt 的 `@路径`（`internal/attach`：文本文件内联进 `<file>` 块，图片成为附件并在原位留
+  `<file>` 块，`@"..."`/`@'...'` 包住带空格的路径，只识别串首或空白后的 `@`，缺失报 `file not found: <abs>` 并以
+  退出码 1 结束，二进制非图片报错）、TUI 剪贴板粘贴（`app.clipboard.pasteImage`，`ctrl+v`，Windows 另绑 `alt+v`：
+  Windows 读 `CF_DIBV5`/`CF_DIB` → `dibImage` 自解码 DIB（不经 `x/image/bmp`，真实剪贴板的 BI_BITFIELDS alpha mask=0 与重复掩码头会让它拒收）→ PNG，macOS `pngpaste`，Linux `wl-paste`/`xclip`；写成临时
+  `ezpi-clipboard-<rand>.png` 并在输入框插入 `@路径`，失败或无图时静默回退终端自己的文本粘贴）、MCP 工具结果
+  （`mcp.CallResult.Parts` 拆出 image 块，非法 base64/空 data 丢弃并注明）。`internal/image` 是唯一口径：魔数判型
+  （JPEG/PNG/GIF/WebP/BMP，拒 APNG），BMP 等转 PNG，超过 2000×2000 或 base64 4.5MiB 等比缩小（PNG + JPEG 质量阶梯
+  80/85/70/55/40）并附缩放提示，失败给 omission 文案而不是报错。图片块在 `context.json` 里对所有模型保留，请求边界
+  才用 `pi.SanitizeImages` 调整：`settings.json` 的 `images.blockImages` 全部换成 `Image reading is disabled.`；
+  模型条目 `input` 不含 `image` 时用户图/工具图换成占位文本（换回视觉模型即恢复）；一轮请求 base64 总量超过 25MiB
+  时从最旧的图开始换成 `ImageRemovedText` 直到 ≤15MiB。三个适配器的形状：Anthropic `image` 块与
+  `tool_result.content` 数组、Responses `input_image`（`detail:"auto"`）与 `function_call_output.output` 数组、
+  Completions `image_url` 数组与工具图片追加的 user 消息（`compat.requiresAssistantAfterToolResult` 照常兼容）。
+  `settings.json` 新增 `images.autoResize`（默认 `true`；`false` 只做格式归一）与 `images.blockImages`；
+  `ezpi models add` /`ezpi setup` 新建条目带 `"input": ["text", "image"]`（`--no-vision` 关闭，已有显式 `input`
+  不覆盖、缺失补上并提示）；`ezpi models` 新增 `VISION` 列；`ezpi env` 显示 `images.*`。`--json`/`-p` 不变（图片不进
+  事件流，schema 仍为 1），新增 `headless.JSONWithImages`/`PrintWithImages`。TUI 的 `@path` 展开与剪贴板读图都在
+  `tea.Cmd` 里异步执行，失败时原文留在编辑器不发送。依赖新增 `golang.org/x/image`（webp/bmp 解码与 draw 缩放）。
+  新增 `internal/image/`、`internal/attach/`、`internal/pi/images.go`、`internal/agent/images.go`、
+  `internal/cli/clipboard_image*.go`、`internal/cli/clipboard_dib.go`（剪贴板 DIB 解码）、`internal/cli/tui.go` 的
+  `Attach`/`ReadClipboardImage` 与对应测试、基准
+  `BenchmarkProcessResize`。已知限制：不解析 EXIF 方向；GIF 超限缩放只留首帧；扩展工具返回的图片未纳入；剪贴板不读
+  复制的文件路径（`CF_HDROP`）；终端不内联渲染图片。
+
 - bash 命令输出改为流式显示（`Standards.md` §6「流式」早先写成但未接线）：`agent.runTool` 每次工具调用用
   `tool.WithOutputSink` 往 ctx 注入 per-call sink，`bash.run` 取 `tool.OutputSinkFrom(ctx)`、没有则回退
   `Config.OnChunk`。新增 `internal/agent/stream.go` 的 `toolStream`：单 goroutine 发射 `EventToolOutput`

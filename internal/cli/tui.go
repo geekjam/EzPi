@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/attach"
 	"github.com/geekjam/ezpi/internal/config"
 	"github.com/geekjam/ezpi/internal/keymap"
 	"github.com/geekjam/ezpi/internal/log"
@@ -527,6 +528,24 @@ func (h *tuiHost) editFile(path string) error {
 // CopyText implements tui.Host with the platform clipboard.
 func (h *tuiHost) CopyText(text string) error {
 	return writeClipboard(text)
+}
+
+// Attach implements tui.Host: it expands the @path tokens of a prompt into
+// <file> blocks and image attachments (task 041). The images.autoResize
+// setting applies to the images it prepares.
+func (h *tuiHost) Attach(text string) (tui.Attached, error) {
+	parsed, err := attach.Parse(text, attach.Options{Cwd: h.cwd, Image: imageOptions(h.settings)})
+	if err != nil {
+		return tui.Attached{}, err
+	}
+	return tui.Attached{Text: parsed.Text, Images: parsed.Images}, nil
+}
+
+// ReadClipboardImage implements tui.Host: a clipboard image is written to a
+// temporary PNG and its path returned; ("", nil) means the clipboard holds no
+// image and the terminal's text paste handles the key instead.
+func (h *tuiHost) ReadClipboardImage() (string, error) {
+	return readClipboardImage()
 }
 
 // RunShell implements tui.Host for the !/!! editor modes.

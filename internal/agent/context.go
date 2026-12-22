@@ -61,10 +61,9 @@ func (a *Agent) initContext() error {
 		return nil
 	}
 	normalize := ctxstore.NormalizeOptions{
-		API:        a.options.Provider.API(),
-		Provider:   a.options.Provider.ID(),
-		Model:      a.options.Model.ID,
-		ModelInput: a.options.ContextInput,
+		API:      a.options.Provider.API(),
+		Provider: a.options.Provider.ID(),
+		Model:    a.options.Model.ID,
 	}
 	if _, err := os.Stat(a.options.ContextPath); errors.Is(err, os.ErrNotExist) {
 		seeded := ctxstore.New()
@@ -140,10 +139,20 @@ func (a *Agent) requestMessages() []pi.Message {
 		API:      a.options.Provider.API(),
 		Model:    a.options.Model.ID,
 	}
+	var messages []pi.Message
 	if a.ctx != nil {
-		return pi.SanitizeForModel(a.ctx.Current.Messages, target)
+		messages = pi.SanitizeForModel(a.ctx.Current.Messages, target)
+	} else {
+		messages = pi.SanitizeForModel(a.history, target)
 	}
-	return pi.SanitizeForModel(a.history, target)
+	// Images stay in context.json for every model; the request boundary is
+	// where a non-vision model gets placeholders and where the total inline
+	// payload is bounded (task 041). The stored history is untouched, so a
+	// switch back to a vision model restores the images.
+	return pi.SanitizeImages(messages, pi.ImageSanitizeOptions{
+		AcceptsImages: a.options.Model.SupportsImages(),
+		BlockImages:   a.options.Images.BlockImages,
+	})
 }
 
 // addMessage appends to the request context (or the in-memory history when

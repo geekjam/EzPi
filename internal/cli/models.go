@@ -28,6 +28,7 @@ Flags for add:
       --replace          replace the provider's models instead of appending
       --no-default       do not set the provider/model as the default
       --no-reasoning     do not mark new model entries reasoning: true
+      --no-vision        do not mark new model entries input: ["text","image"]
       --dry-run          print the change without writing anything
   -h, --help             show this help
 `)
@@ -78,7 +79,7 @@ func cmdModels(g globalFlags, args []string, s Streams) error {
 	}
 
 	tw := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "PROVIDER\tMODEL\tCONTEXT\tMAX\tREASONING")
+	fmt.Fprintln(tw, "PROVIDER\tMODEL\tCONTEXT\tMAX\tREASONING\tVISION")
 	rows := 0
 	for _, p := range providers {
 		for _, m := range p.Models {
@@ -88,7 +89,14 @@ func cmdModels(g globalFlags, args []string, s Streams) error {
 			if effective.Reasoning {
 				reasoning = "yes"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", p.ID, effective.ID, effective.ContextWindow, effective.MaxTokens, reasoning)
+			vision := "no"
+			for _, modality := range effective.Input {
+				if modality == "image" {
+					vision = "yes"
+					break
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\n", p.ID, effective.ID, effective.ContextWindow, effective.MaxTokens, reasoning, vision)
 			rows++
 		}
 	}

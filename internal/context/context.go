@@ -97,18 +97,18 @@ func (c *Context) Clone() *Context {
 	return clone
 }
 
-// NormalizeOptions fills the assistant metadata and prunes images the model
-// cannot accept (Standards.md §7.1).
+// NormalizeOptions fills the assistant metadata (Standards.md §7.1).
 type NormalizeOptions struct {
-	API        string
-	Provider   string
-	Model      string
-	ModelInput []string
-	Now        time.Time
+	API      string
+	Provider string
+	Model    string
+	Now      time.Time
 }
 
-// Normalize completes assistant messages, drops assistant turns that carry no
-// content block, and prunes images the model cannot accept (Standards.md §7.1).
+// Normalize completes assistant messages and drops assistant turns that carry
+// no content block (Standards.md §7.1). Image blocks are kept for every model:
+// a model without image input gets request-time placeholders instead
+// (pi.SanitizeImages), so switching to a vision model restores the images.
 // An empty assistant turn is display-only: the session JSONL keeps it, but the
 // request context must satisfy the non-empty invariant.
 func (c *Context) Normalize(opts NormalizeOptions) {
@@ -154,39 +154,6 @@ func NormalizeMessage(message *pi.Message, opts NormalizeOptions) {
 			message.StopReason = pi.StopReasonStop
 		}
 	}
-	PruneImages(message, opts.ModelInput)
-}
-
-// PruneImages removes image blocks when the model does not accept image input.
-func PruneImages(message *pi.Message, input []string) {
-	if acceptsImages(input) || len(message.Content) == 0 {
-		return
-	}
-	kept := make([]pi.ContentBlock, 0, len(message.Content))
-	removed := false
-	for _, block := range message.Content {
-		if block.Type == pi.BlockImage {
-			removed = true
-			continue
-		}
-		kept = append(kept, block)
-	}
-	if removed && len(kept) == 0 {
-		kept = append(kept, pi.NewTextBlock("[image omitted: the model does not accept image input]"))
-	}
-	message.Content = kept
-}
-
-func acceptsImages(input []string) bool {
-	if len(input) == 0 {
-		return true
-	}
-	for _, modality := range input {
-		if modality == "image" {
-			return true
-		}
-	}
-	return false
 }
 
 // WriteFileAtomic writes data to a temp file in the target directory and

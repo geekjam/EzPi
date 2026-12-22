@@ -57,11 +57,15 @@ const (
 	ActionToolsExpand    Action = "app.tools.expand"
 	ActionMessageCopy    Action = "app.message.copy"
 	ActionMessageFollow  Action = "app.message.followUp"
-	ActionSessionNew     Action = "app.session.new"
-	ActionSessionResume  Action = "app.session.resume"
-	ActionSessionRename  Action = "app.session.rename"
-	ActionSessionTree    Action = "app.session.tree"
-	ActionSessionFork    Action = "app.session.fork"
+	// ActionClipboardPasteImage reads an image from the clipboard and inserts
+	// its temporary file path as an @path token (task 041). When the clipboard
+	// holds no image the terminal's own text paste handles the key.
+	ActionClipboardPasteImage Action = "app.clipboard.pasteImage"
+	ActionSessionNew          Action = "app.session.new"
+	ActionSessionResume       Action = "app.session.resume"
+	ActionSessionRename       Action = "app.session.rename"
+	ActionSessionTree         Action = "app.session.tree"
+	ActionSessionFork         Action = "app.session.fork"
 
 	// Tree overlay actions. They never reach the global dispatcher: only the
 	// /tree overlay consumes them (Standards.md §9.3).
@@ -116,10 +120,14 @@ func Defaults(goos string) []Binding {
 	undo := []string{"ctrl+-", "alt+z"}
 	backward := []string{"ctrl+shift+p"}
 	follow := []string{"alt+enter"}
+	pasteImage := []string{"ctrl+v"}
 	if windows {
 		undo = []string{"ctrl+z", "alt+z"}
 		backward = []string{"alt+p", "ctrl+shift+p"}
 		follow = []string{"alt+enter", "ctrl+q"}
+		// Windows terminals often send ctrl+v as the terminal's own paste;
+		// alt+v is the reliable image-paste key there (pi binds both).
+		pasteImage = []string{"ctrl+v", "alt+v"}
 	}
 	bindings := []Binding{
 		{ActionEditorCursorUp, []string{"up"}},
@@ -170,6 +178,7 @@ func Defaults(goos string) []Binding {
 		{ActionToolsExpand, []string{"ctrl+o"}},
 		{ActionMessageCopy, []string{"ctrl+x"}},
 		{ActionMessageFollow, follow},
+		{ActionClipboardPasteImage, pasteImage},
 
 		{ActionTreeFoldOrUp, []string{"ctrl+left", "alt+left"}},
 		{ActionTreeUnfoldOrDown, []string{"ctrl+right", "alt+right"}},
@@ -206,7 +215,7 @@ var knownActions = func() map[Action]struct{} {
 		ActionInterrupt, ActionClear, ActionExit, ActionSuspend, ActionExternalEditor,
 		ActionModelSelect, ActionModelForward, ActionModelBackward,
 		ActionThinkingCycle, ActionThinkingToggle, ActionToolsExpand,
-		ActionMessageCopy, ActionMessageFollow, ActionSessionNew, ActionSessionResume,
+		ActionMessageCopy, ActionMessageFollow, ActionClipboardPasteImage, ActionSessionNew, ActionSessionResume,
 		ActionSessionRename, ActionSessionTree, ActionSessionFork,
 		ActionTreeFoldOrUp, ActionTreeUnfoldOrDown, ActionTreeEditLabel,
 		ActionTreeFilterDefault, ActionTreeFilterNoTools, ActionTreeFilterUserOnly,

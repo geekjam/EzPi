@@ -216,7 +216,7 @@ func TestResponsesInputEmptyToolResult(t *testing.T) {
 	if output.Type != "function_call_output" || output.CallID != "call_a" {
 		t.Fatalf("output item = %+v", output)
 	}
-	if output.Output == nil || *output.Output != provider.EmptyToolResultText {
+	if output.Output != any(provider.EmptyToolResultText) {
 		t.Errorf("output = %v, want %q", output.Output, provider.EmptyToolResultText)
 	}
 	data, err := json.Marshal(output)
@@ -266,5 +266,100 @@ func TestResponsesThinkingOff(t *testing.T) {
 	}
 	if body.Reasoning != nil {
 		t.Errorf("reasoning = %+v, want nil", body.Reasoning)
+	}
+}
+
+func TestResponsesToolResultImages(t *testing.T) {
+	request := testResponsesRequest()
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("look at this"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			pi.NewToolCallBlock("call_a", "shot", map[string]any{}),
+		}},
+		{Role: pi.RoleToolResult, ToolCallID: "call_a", ToolName: "shot", Content: []pi.ContentBlock{
+			pi.NewTextBlock("screenshot"),
+			pi.NewImageBlock("aGk=", "image/png"),
+		}},
+	}
+	body, err := buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	output := body.Input[len(body.Input)-1]
+	if output.Type != "function_call_output" || output.CallID != "call_a" {
+		t.Fatalf("output item = %+v", output)
+	}
+	parts, ok := output.Output.([]responsesPart)
+	if !ok {
+		t.Fatalf("output = %#v, want an array of parts", output.Output)
+	}
+	if len(parts) != 2 {
+		t.Fatalf("parts = %d, want 2", len(parts))
+	}
+	if parts[0].Type != "input_text" || parts[0].Text != "screenshot" {
+		t.Errorf("text part = %+v", parts[0])
+	}
+	if parts[1].Type != "input_image" || parts[1].ImageURL != "data:image/png;base64,aGk=" || parts[1].Detail != "auto" {
+		t.Errorf("image part = %+v", parts[1])
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"output":[{"type":"input_text","text":"screenshot"},{"type":"input_image","image_url":"data:image/png;base64,aGk=","detail":"auto"}]`) {
+		t.Errorf("encoded item = %s", data)
+	}
+
+	// An images-only tool result gets the see-attached note.
+	request.Messages[2] = pi.Message{Role: pi.RoleToolResult, ToolCallID: "call_a", Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}
+	body, err = buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	parts = body.Input[len(body.Input)-1].Output.([]responsesPart)
+	if parts[0].Type != "input_text" || parts[0].Text != provider.SeeAttachedImageText {
+		t.Errorf("image-only text part = %+v", parts[0])
+	}
+}
+
+func TestResponsesUserImageDetailAuto(t *testing.T) {
+	request := testResponsesRequest()
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err := buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	parts := body.Input[0].Content
+	if len(parts) != 2 {
+		t.Fatalf("parts = %+v", parts)
+	}
+	if parts[0].Type != "input_text" || parts[0].Text != provider.SeeAttachedImageText {
+		t.Errorf("first part = %+v", parts[0])
+	}
+	if parts[1].Type != "input_image" || parts[1].ImageURL != "data:image/png;base64,aGk=" || parts[1].Detail != "auto" {
+		t.Errorf("image part = %+v", parts[1])
+	}
+	data, err := json.Marshal(body.Input[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"detail":"auto"`) {
+		t.Errorf("encoded item = %s", data)
+	}
+
+	// A text block next to the image needs no note.
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewTextBlock("look"), pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err = buildResponsesRequest(request)
+	if err != nil {
+		t.Fatalf("buildResponsesRequest: %v", err)
+	}
+	if parts = body.Input[0].Content; len(parts) != 2 || parts[0].Text != "look" || parts[1].Type != "input_image" {
+		t.Errorf("parts = %+v", parts)
 	}
 }

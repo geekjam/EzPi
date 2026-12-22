@@ -21,11 +21,30 @@ func visibleWidth(s string) int { return lipgloss.Width(s) }
 type stubHost struct {
 	copied  string
 	copyErr error
+
+	attach       Attached
+	attachErr    error
+	attachCalls  int
+	attachInput  string
+	clipboard    string
+	clipboardErr error
 }
 
 func (h *stubHost) CopyText(text string) error {
 	h.copied = text
 	return h.copyErr
+}
+
+// Attach implements Host with canned results for the @path expansion tests.
+func (h *stubHost) Attach(text string) (Attached, error) {
+	h.attachCalls++
+	h.attachInput = text
+	return h.attach, h.attachErr
+}
+
+// ReadClipboardImage implements Host with a canned temporary path.
+func (h *stubHost) ReadClipboardImage() (string, error) {
+	return h.clipboard, h.clipboardErr
 }
 
 func (h *stubHost) Meta() Meta                          { return Meta{} }

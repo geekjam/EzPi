@@ -25,6 +25,11 @@ func LoadModelsForWrite(path string) (*Models, error) {
 	return models, nil
 }
 
+// visionInput is the "input" array written for a vision-capable model entry.
+func visionInput() []any {
+	return []any{"text", "image"}
+}
+
 // Save backs up and atomically writes models.json with the same rules as the
 // other write-back files (Standards.md §3.3): unknown keys and other providers
 // stay untouched, output is two-space indented JSON with a trailing newline,
@@ -62,7 +67,13 @@ func (m *Models) Save() error {
 // overwritten); zero leaves every entry untouched and falls back to the
 // built-in default at read time (README.md §4.2). The typed view is rebuilt
 // from the written value so follow-up code sees the same data a reload would.
-func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, replace bool, reasoning bool, contextWindow int, maxTokens int) ([]string, error) {
+//
+// vision writes the model's input modalities (task 041): with vision true new
+// entries get "input": ["text","image"] and requested entries without an
+// "input" key gain it; an existing "input" (including an explicit
+// ["text"]) is never overwritten. With vision false the key is left out and
+// models.json reads the entry as text-only.
+func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, replace bool, reasoning bool, vision bool, contextWindow int, maxTokens int) ([]string, error) {
 	if id == "" {
 		return nil, errors.New("models.json: provider id must not be empty")
 	}
@@ -114,6 +125,13 @@ func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, repl
 				raw["reasoning"] = true
 				notes = append(notes, fmt.Sprintf("model %q: added %s: true (the entry had no reasoning setting)", existingID, "\"reasoning\""))
 			}
+			if _, ok := raw["input"]; !ok && vision {
+				// Same for the input modalities: the entry predates the vision
+				// default (or was hand-written without the key), so add it
+				// instead of leaving the model text-only.
+				raw["input"] = visionInput()
+				notes = append(notes, fmt.Sprintf("model %q: added %s: [\"text\",\"image\"] (the entry had no input setting)", existingID, "\"input\""))
+			}
 			if _, ok := raw["contextWindow"]; !ok && contextWindow > 0 {
 				// Same for the window: fill in the chosen value without
 				// overwriting an explicit setting.
@@ -136,6 +154,9 @@ func (m *Models) UpsertProvider(id, api, baseURL string, modelIDs []string, repl
 		entry := map[string]any{"id": modelID}
 		if reasoning {
 			entry["reasoning"] = true
+		}
+		if vision {
+			entry["input"] = visionInput()
 		}
 		if contextWindow > 0 {
 			entry["contextWindow"] = contextWindow

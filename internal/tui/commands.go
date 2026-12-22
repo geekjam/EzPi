@@ -226,7 +226,7 @@ func (a *App) executeCommand(name, args string) tea.Cmd {
 		a.note("unknown MCP server: " + name)
 		return nil
 	case "init":
-		return a.startRun(initPrompt, true)
+		return a.startRun(initPrompt, nil, true)
 	case "reload":
 		return a.loadResourcesCmd()
 	}
@@ -236,7 +236,7 @@ func (a *App) executeCommand(name, args string) tea.Cmd {
 	for _, template := range a.meta.Templates {
 		if strings.EqualFold(template.Name, name) {
 			text := pi.SubstituteArgs(template.Content, pi.ParseCommandArgs(args))
-			return a.startRun(strings.TrimSpace(text), true)
+			return a.startRun(strings.TrimSpace(text), nil, true)
 		}
 	}
 	a.note("unknown command: /" + name)

@@ -336,12 +336,15 @@ func sanitizeID(value string) string {
 
 // providerSpec is one provider configuration the setup flow writes.
 type providerSpec struct {
-	Protocol      protocolPreset
-	ProviderID    string
-	BaseURL       string
-	APIKey        string
-	ModelIDs      []string
-	Reasoning     bool
+	Protocol   protocolPreset
+	ProviderID string
+	BaseURL    string
+	APIKey     string
+	ModelIDs   []string
+	Reasoning  bool
+	// Vision marks new model entries with "input": ["text","image"] (task
+	// 041); --no-vision turns it off so the model stays text-only.
+	Vision        bool
 	ContextWindow int
 	// SkipCompaction keeps settings.json's compaction tokens as they are even
 	// when the window is one of the presets (ezpi models add --no-compaction).
@@ -371,7 +374,7 @@ func applyProviderSpec(agentDir string, spec providerSpec) ([]string, error) {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	notes, err := models.UpsertProvider(spec.ProviderID, spec.Protocol.API, spec.BaseURL, spec.ModelIDs,
-		spec.ReplaceModels, spec.Reasoning, spec.ContextWindow, presetMaxTokens(spec.ContextWindow))
+		spec.ReplaceModels, spec.Reasoning, spec.Vision, spec.ContextWindow, presetMaxTokens(spec.ContextWindow))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
@@ -484,6 +487,8 @@ Flags:
       --replace          replace the provider's models instead of appending
       --no-default       do not set the provider/model as the default
       --no-reasoning     do not mark new model entries reasoning: true
+      --no-vision        do not mark new model entries input: ["text","image"]
+                         (the default; existing entries without input gain it)
       --dry-run          print the change without writing anything
   -h, --help             show this help
 `)
@@ -506,6 +511,7 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 		noDefault  bool
 		dryRun     bool
 		noReason   bool
+		noVision   bool
 		help       bool
 		modelFlags stringListFlag
 	)
@@ -520,6 +526,7 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 	fs.BoolVar(&replace, "replace", false, "replace the provider's models")
 	fs.BoolVar(&noDefault, "no-default", false, "do not set the default model")
 	fs.BoolVar(&noReason, "no-reasoning", false, "do not mark new model entries reasoning: true")
+	fs.BoolVar(&noVision, "no-vision", false, "do not mark new model entries input: [\"text\",\"image\"]")
 	fs.BoolVar(&dryRun, "dry-run", false, "print the change without writing")
 	addHelpFlags(fs, &help)
 	g.register(fs)
@@ -581,6 +588,7 @@ func cmdModelsAdd(g globalFlags, args []string, s Streams) error {
 		APIKey:         apiKey,
 		ModelIDs:       modelFlags,
 		Reasoning:      !noReason,
+		Vision:         !noVision,
 		ContextWindow:  contextWindow,
 		SkipCompaction: noCompact,
 		ReplaceModels:  replace,
@@ -848,7 +856,7 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 	fmt.Fprintf(out, "  provider  %s\n", providerID)
 	fmt.Fprintf(out, "  protocol  %s\n", preset.API)
 	fmt.Fprintf(out, "  base URL  %s\n", baseURL)
-	fmt.Fprintf(out, "  models    %s (reasoning: true)\n", strings.Join(modelIDs, ", "))
+	fmt.Fprintf(out, "  models    %s (reasoning: true, input: text, image)\n", strings.Join(modelIDs, ", "))
 	fmt.Fprintf(out, "  context   %s\n", contextWindowSummary(contextWindow))
 	fmt.Fprintf(out, "  maxTokens %s\n", maxTokensSummary(contextWindow))
 	fmt.Fprintf(out, "  compact   %s\n", compactionSummary(contextWindow))
@@ -866,6 +874,7 @@ func runSetupWizard(in io.Reader, out io.Writer, agentDir string) (providerSpec,
 		APIKey:        apiKey,
 		ModelIDs:      modelIDs,
 		Reasoning:     true,
+		Vision:        true,
 		ContextWindow: contextWindow,
 		ReplaceModels: replace,
 		SetDefault:    setDefault,

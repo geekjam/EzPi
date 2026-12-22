@@ -43,12 +43,17 @@ type Options struct {
 	// writer; the model no longer edits this file.
 	ContextPath       string
 	ContextBackupPath string
-	ContextInput      []string
-	ContextWindow     int
-	MeterPricing      meter.Pricing
-	Compaction        ctxstore.CompactionConfig
-	ArchiveDir        string
-	MemoryDir         string
+	// ContextInput is the model's input modalities from models.json. It is
+	// kept for diagnostics; context.json no longer prunes images by it (task
+	// 041): a model without image input gets request-time placeholders.
+	ContextInput  []string
+	ContextWindow int
+	// Images is the images.* settings (auto-resize, block images).
+	Images       ImageSettings
+	MeterPricing meter.Pricing
+	Compaction   ctxstore.CompactionConfig
+	ArchiveDir   string
+	MemoryDir    string
 
 	MaxTurns   int
 	MaxCostUSD *float64
@@ -209,6 +214,13 @@ func (a *Agent) SetOnEvent(handler func(Event)) { a.options.OnEvent = handler }
 // reached, or the context is canceled. The final result event is emitted
 // before Run returns, also on failure.
 func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
+	return a.RunWithImages(ctx, prompt, nil)
+}
+
+// RunWithImages is Run with images attached to the leading user message
+// (task 041). The images become image blocks of the first user message next
+// to the prompt text; an empty prompt with images still sends the images.
+func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []Image) (*ResultEvent, error) {
 	a.emit(Event{Type: EventSession, Session: &a.options.Session})
 	if err := a.startSession(); err != nil {
 		return a.finish("error", "", err)
@@ -222,14 +234,16 @@ func (a *Agent) Run(ctx context.Context, prompt string) (*ResultEvent, error) {
 		}
 		return a.options.ExtensionHooks.SessionStart(ctx)
 	})
-	if prompt != "" {
-		message := pi.NewUserMessage(prompt)
-		message.Timestamp = a.now().UnixMilli()
-		if err := a.addMessage(message); err != nil {
-			return a.finish("error", "", err)
-		}
-		if err := a.appendMessage(message); err != nil {
-			return a.finish("error", "", err)
+	if prompt != "" || len(images) > 0 {
+		message := userMessage(prompt, images)
+		if len(message.Content) > 0 {
+			message.Timestamp = a.now().UnixMilli()
+			if err := a.addMessage(message); err != nil {
+				return a.finish("error", "", err)
+			}
+			if err := a.appendMessage(message); err != nil {
+				return a.finish("error", "", err)
+			}
 		}
 	}
 	summary := ""

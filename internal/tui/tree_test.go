@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -16,6 +17,11 @@ import (
 // stubRunner implements Runner with canned tree data so /tree behaviour is
 // testable without an agent, a provider, or disk IO.
 type stubRunner struct {
+	mu        sync.Mutex
+	runPrompt string
+	runImages []agent.Image
+	ran       chan struct{}
+
 	data      agent.TreeData
 	navigated []string
 	curated   []bool
@@ -28,6 +34,26 @@ type stubRunner struct {
 
 func (r *stubRunner) Run(ctx context.Context, prompt string) (*agent.ResultEvent, error) {
 	return &agent.ResultEvent{}, nil
+}
+func (r *stubRunner) RunWithImages(ctx context.Context, prompt string, images []agent.Image) (*agent.ResultEvent, error) {
+	r.mu.Lock()
+	r.runPrompt = prompt
+	r.runImages = images
+	r.mu.Unlock()
+	if r.ran != nil {
+		select {
+		case r.ran <- struct{}{}:
+		default:
+		}
+	}
+	return &agent.ResultEvent{}, nil
+}
+
+// lastRun returns the prompt and images of the most recent RunWithImages.
+func (r *stubRunner) lastRun() (string, []agent.Image) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.runPrompt, r.runImages
 }
 func (r *stubRunner) SetOnEvent(func(agent.Event))          {}
 func (r *stubRunner) Usage() pi.Usage                       { return pi.Usage{} }

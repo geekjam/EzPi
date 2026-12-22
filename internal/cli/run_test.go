@@ -448,3 +448,114 @@ func TestRunHeadlessHealsStaleMemoryIndexAndForkCopiesPages(t *testing.T) {
 		t.Errorf("source page changed: %v\n%s", err, sourcePage)
 	}
 }
+
+func TestRunWithImageToken(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := new(bytes.Buffer)
+		_, _ = raw.ReadFrom(r.Body)
+		_ = json.Unmarshal(raw.Bytes(), &requestBody)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(testAnthropicSSE))
+	}))
+	defer server.Close()
+
+	agentDir := writeAgentDirModel(t, server.URL, `{"id": "test-model", "maxTokens": 1024, "reasoning": true, "input": ["text", "image"]}`, "")
+	dir := t.TempDir()
+	imagePath := filepath.Join(dir, "shot.png")
+	writeTestPNG(t, imagePath)
+
+	var out, errOut bytes.Buffer
+	err := Run(context.Background(), []string{"-p", "look at @" + imagePath + " now", "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	messages, _ := requestBody["messages"].([]any)
+	if len(messages) == 0 {
+		t.Fatalf("request has no messages: %#v", requestBody)
+	}
+	user, _ := messages[0].(map[string]any)
+	blocks, _ := user["content"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("user blocks = %#v, want text + image", blocks)
+	}
+	text, _ := blocks[0].(map[string]any)
+	if !strings.Contains(text["text"].(string), "<file name=\""+imagePath+"\"></file>") {
+		t.Errorf("text block = %#v", text)
+	}
+	if strings.Contains(text["text"].(string), "@"+imagePath) {
+		t.Errorf("token left in prompt: %#v", text)
+	}
+	imageBlock, _ := blocks[1].(map[string]any)
+	if imageBlock["type"] != "image" {
+		t.Errorf("image block = %#v", imageBlock)
+	}
+	source, _ := imageBlock["source"].(map[string]any)
+	if source["media_type"] != "image/png" || source["data"] == "" {
+		t.Errorf("image source = %#v", source)
+	}
+	if strings.Contains(out.String()+errOut.String(), source["data"].(string)) {
+		t.Errorf("image data leaked into the -p output")
+	}
+}
+
+func TestRunWithMissingAttachPathFails(t *testing.T) {
+	agentDir := writeAgentDir(t, "http://127.0.0.1:1")
+	var out, errOut bytes.Buffer
+	err := Run(context.Background(), []string{"-p", "look @definitely-missing.png", "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	})
+	if err == nil {
+		t.Fatal("expected an error for a missing @path")
+	}
+	if !strings.Contains(err.Error(), "file not found: ") {
+		t.Errorf("err = %q", err.Error())
+	}
+	if ExitCode(err) != 1 {
+		t.Errorf("exit code = %d, want 1", ExitCode(err))
+	}
+	if out.Len() != 0 {
+		t.Errorf("prompt was sent: %q", out.String())
+	}
+}
+
+func TestRunNonVisionModelGetsPlaceholderForImage(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := new(bytes.Buffer)
+		_, _ = raw.ReadFrom(r.Body)
+		_ = json.Unmarshal(raw.Bytes(), &requestBody)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(testAnthropicSSE))
+	}))
+	defer server.Close()
+
+	// writeAgentDir omits "input", which models.json reads as text only.
+	agentDir := writeAgentDir(t, server.URL)
+	dir := t.TempDir()
+	imagePath := filepath.Join(dir, "shot.png")
+	writeTestPNG(t, imagePath)
+	var out, errOut bytes.Buffer
+	if err := Run(context.Background(), []string{"-p", "look @" + imagePath, "--agent-dir", agentDir}, Streams{
+		In: strings.NewReader(""), Out: &out, Err: &errOut,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	messages, _ := requestBody["messages"].([]any)
+	user, _ := messages[0].(map[string]any)
+	blocks, _ := user["content"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %#v, want the prompt text and the placeholder", blocks)
+	}
+	placeholder, _ := blocks[1].(map[string]any)
+	if placeholder["type"] != "text" || placeholder["text"] != "(image omitted: model does not support images)" {
+		t.Errorf("placeholder = %#v", placeholder)
+	}
+	for _, raw := range blocks {
+		if block, _ := raw.(map[string]any); block["type"] == "image" {
+			t.Errorf("non-vision model got an image block: %#v", block)
+		}
+	}
+}

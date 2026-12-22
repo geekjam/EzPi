@@ -310,3 +310,148 @@ func TestCompletionsReasoningEffortDefault(t *testing.T) {
 		t.Errorf("explicit false still sent reasoning: effort=%#v reasoning=%+v", body.ReasoningEffort, body.Reasoning)
 	}
 }
+
+func TestCompletionsUserImages(t *testing.T) {
+	request := testCompletionsRequest()
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewTextBlock("look"),
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	user := body.Messages[len(body.Messages)-1]
+	parts, ok := user.Content.([]completionsPart)
+	if !ok {
+		t.Fatalf("content = %#v, want parts", user.Content)
+	}
+	if len(parts) != 2 || parts[0].Type != "text" || parts[0].Text != "look" {
+		t.Fatalf("parts = %+v", parts)
+	}
+	if parts[1].Type != "image_url" || parts[1].ImageURL == nil || parts[1].ImageURL.URL != "data:image/png;base64,aGk=" {
+		t.Errorf("image part = %+v", parts[1])
+	}
+	data, err := json.Marshal(user)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]`) {
+		t.Errorf("encoded message = %s", data)
+	}
+
+	// A text-only message keeps the plain string content.
+	request.Messages = []pi.Message{pi.NewUserMessage("plain")}
+	body, err = buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	if content := body.Messages[len(body.Messages)-1].Content; content != "plain" {
+		t.Errorf("text-only content = %#v", content)
+	}
+
+	// An images-only message has no empty text part.
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err = buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	parts = body.Messages[len(body.Messages)-1].Content.([]completionsPart)
+	if len(parts) != 1 || parts[0].Type != "image_url" {
+		t.Errorf("image-only parts = %+v", parts)
+	}
+}
+
+func TestCompletionsToolResultImages(t *testing.T) {
+	request := testCompletionsRequest()
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("take a shot"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			pi.NewToolCallBlock("call_a", "shot", map[string]any{}),
+		}},
+		{Role: pi.RoleToolResult, ToolCallID: "call_a", ToolName: "shot", Content: []pi.ContentBlock{
+			pi.NewTextBlock("screenshot"),
+			pi.NewImageBlock("aGk=", "image/png"),
+		}},
+	}
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	var roles []string
+	for _, message := range body.Messages {
+		roles = append(roles, message.Role)
+	}
+	// system, user, assistant(tool call), tool, user(images)
+	want := "system,user,assistant,tool,user"
+	if strings.Join(roles, ",") != want {
+		t.Fatalf("roles = %v, want %s", roles, want)
+	}
+	toolMsg := body.Messages[3]
+	if toolMsg.Content != "screenshot" || toolMsg.ToolCallID != "call_a" {
+		t.Errorf("tool message = %+v", toolMsg)
+	}
+	userMsg := body.Messages[4]
+	parts, ok := userMsg.Content.([]completionsPart)
+	if !ok {
+		t.Fatalf("image user content = %#v", userMsg.Content)
+	}
+	if len(parts) != 2 || parts[0].Type != "text" || parts[0].Text != "Attached image(s) from tool result:" {
+		t.Fatalf("parts = %+v", parts)
+	}
+	if parts[1].Type != "image_url" || parts[1].ImageURL == nil || parts[1].ImageURL.URL != "data:image/png;base64,aGk=" {
+		t.Errorf("image part = %+v", parts[1])
+	}
+
+	// An images-only tool result sends the see-attached placeholder as the tool
+	// text, and the image follows in the user message.
+	request.Messages[2] = pi.Message{Role: pi.RoleToolResult, ToolCallID: "call_a", ToolName: "shot", Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}
+	body, err = buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	if body.Messages[3].Content != provider.SeeAttachedImageText {
+		t.Errorf("tool content = %#v, want %q", body.Messages[3].Content, provider.SeeAttachedImageText)
+	}
+	if parts := body.Messages[4].Content.([]completionsPart); parts[0].Text != "Attached image(s) from tool result:" {
+		t.Errorf("parts = %+v", parts)
+	}
+}
+
+func TestCompletionsToolResultImagesAssistantAfterTool(t *testing.T) {
+	request := testCompletionsRequest()
+	request.Model.Compat = provider.Compat{RequiresAssistantAfterToolResult: boolPtr(true)}
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("take a shot"),
+		{Role: pi.RoleAssistant, Content: []pi.ContentBlock{
+			pi.NewToolCallBlock("call_a", "shot", map[string]any{}),
+		}},
+		{Role: pi.RoleToolResult, ToolCallID: "call_a", ToolName: "shot", Content: []pi.ContentBlock{
+			pi.NewTextBlock("screenshot"),
+			pi.NewImageBlock("aGk=", "image/png"),
+		}},
+	}
+	body, err := buildCompletionsRequest(request)
+	if err != nil {
+		t.Fatalf("buildCompletionsRequest: %v", err)
+	}
+	var roles []string
+	for _, message := range body.Messages {
+		roles = append(roles, message.Role)
+	}
+	// system, user, assistant(call), tool, assistant(ack), user(images)
+	want := "system,user,assistant,tool,assistant,user"
+	if strings.Join(roles, ",") != want {
+		t.Fatalf("roles = %v, want %s", roles, want)
+	}
+	if got := body.Messages[4].Content; got != "I have processed the tool results." {
+		t.Errorf("assistant before images = %#v", got)
+	}
+	if parts, ok := body.Messages[5].Content.([]completionsPart); !ok || len(parts) != 2 {
+		t.Errorf("image user message = %#v", body.Messages[5].Content)
+	}
+}

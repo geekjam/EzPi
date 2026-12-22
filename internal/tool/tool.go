@@ -10,6 +10,13 @@ import (
 	"github.com/geekjam/ezpi/internal/provider"
 )
 
+// Image is one base64 image returned by a tool (an MCP image content block).
+type Image struct {
+	// Data is the base64 encoding of the image bytes.
+	Data     string
+	MimeType string
+}
+
 // Result is the outcome of one tool call.
 type Result struct {
 	Text     string
@@ -18,6 +25,11 @@ type Result struct {
 	Detached bool
 	PID      int
 	LogPath  string
+	// Images are the images the tool returned next to its text (MCP image
+	// content blocks). The agent normalizes them through internal/image and
+	// attaches them to the tool result message as image blocks; Text carries
+	// the text parts only.
+	Images []Image
 	// Display is the interface receipt an extension tool reports for its block
 	// in the transcript. The model never sees it: it is not part of the tool
 	// result text, the --json schema, or the session file (Standards.md §9.1).

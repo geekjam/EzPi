@@ -153,3 +153,62 @@ func TestAgentToolTruncatesResult(t *testing.T) {
 		t.Errorf("result was not truncated: %q", result.Text)
 	}
 }
+
+func TestAgentToolImageContent(t *testing.T) {
+	manager, _ := Connect(context.Background(), map[string]*config.MCPServer{
+		"fake": stdioServer(t),
+	}, t.TempDir(), 65536)
+	defer manager.Close()
+	echo := manager.Tools()[0]
+
+	result, err := echo.Call(context.Background(), map[string]any{"text": "image"})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if result.Text != "see attached" {
+		t.Errorf("text = %q, want the text part without the image", result.Text)
+	}
+	if strings.Contains(result.Text, "[image") {
+		t.Errorf("text still carries an image placeholder: %q", result.Text)
+	}
+	if len(result.Images) != 1 || result.Images[0].Data != "aGk=" || result.Images[0].MimeType != "image/png" {
+		t.Errorf("images = %+v", result.Images)
+	}
+
+	only, err := echo.Call(context.Background(), map[string]any{"text": "image-only"})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if only.Text != "" || len(only.Images) != 1 {
+		t.Errorf("image-only result = %+v", only)
+	}
+
+	bad, err := echo.Call(context.Background(), map[string]any{"text": "bad-image"})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if len(bad.Images) != 0 {
+		t.Errorf("invalid images were kept: %+v", bad.Images)
+	}
+	if !strings.Contains(bad.Text, "invalid base64") || !strings.Contains(bad.Text, "no data") {
+		t.Errorf("text = %q, want notes for both bad blocks", bad.Text)
+	}
+}
+
+func TestCallResultPartsAndText(t *testing.T) {
+	result := &CallResult{Content: []Content{
+		{Type: "text", Text: "hello"},
+		{Type: "image", Data: "aGk=", MimeType: "image/png"},
+		{Type: "resource"},
+	}}
+	if text := result.Text(); !strings.Contains(text, "[image image/png]") {
+		t.Errorf("Text() = %q, want the terminal placeholder", text)
+	}
+	text, images := result.Parts()
+	if text != "hello\n[resource]" || len(images) != 1 {
+		t.Errorf("Parts() = %q, %+v", text, images)
+	}
+	if _, images := (*CallResult)(nil).Parts(); len(images) != 0 {
+		t.Errorf("nil result images = %+v", images)
+	}
+}

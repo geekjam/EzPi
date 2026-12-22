@@ -301,3 +301,45 @@ func TestEventPayloadToolOutput(t *testing.T) {
 		t.Errorf("tool_output without a delta = %#v; want nil", got)
 	}
 }
+
+func TestJSONWithImagesKeepsEventShape(t *testing.T) {
+	p := fake.New(fake.Step{Text: "done"})
+	ag, err := agent.New(agent.Options{
+		Provider: p,
+		Model:    provider.Model{ID: "fake-model", API: "fake", MaxTokens: 4096, Input: []string{"text", "image"}},
+		Session:  agent.SessionInfo{Schema: 1, ID: "s1", Path: "/tmp/s1.jsonl", Version: 3},
+		Retry:    agent.RetryPolicy{Enabled: false},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	var out bytes.Buffer
+	images := []agent.Image{{Data: "aGk=", MimeType: "image/png"}}
+	if err := JSONWithImages(context.Background(), ag, "look", images, &out); err != nil {
+		t.Fatalf("JSONWithImages: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) == 0 {
+		t.Fatal("no events")
+	}
+	var first map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatalf("first line: %v", err)
+	}
+	if first["type"] != "session" || first["schema"] != float64(JSONSchema) {
+		t.Errorf("first event = %v", first)
+	}
+	if strings.Contains(out.String(), "aGk=") {
+		t.Errorf("image data leaked into the event stream: %s", out.String())
+	}
+	if len(p.Requests()) != 1 {
+		t.Fatalf("requests = %d", len(p.Requests()))
+	}
+	first_message := p.Requests()[0].Messages[0]
+	if first_message.Role != pi.RoleUser || first_message.TextContent() != "look" {
+		t.Errorf("first message = %+v", first_message)
+	}
+	if len(first_message.Content) != 2 || first_message.Content[1].Type != pi.BlockImage {
+		t.Errorf("image block missing: %+v", first_message.Content)
+	}
+}

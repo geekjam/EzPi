@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/geekjam/ezpi/internal/config"
 )
 
 func TestResolveProtocol(t *testing.T) {
@@ -888,5 +890,77 @@ func TestModelsAddCompaction(t *testing.T) {
 	}
 	if models := readFileString(t, filepath.Join(dir3, "models.json")); strings.Contains(models, "maxTokens") {
 		t.Errorf("custom window wrote maxTokens:\n%s", models)
+	}
+}
+
+func TestModelsAddWritesVisionInput(t *testing.T) {
+	dir := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir, "--protocol", "openai-chat", "--provider", "p",
+		"--model", "m1", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	models := readFileString(t, filepath.Join(dir, "models.json"))
+	if !strings.Contains(models, `"input"`) || !strings.Contains(models, `"image"`) {
+		t.Fatalf("new model entry should carry input [text,image]:\n%s", models)
+	}
+
+	// --no-vision leaves the key off entirely.
+	dir2 := t.TempDir()
+	if err, _, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir2, "--protocol", "openai-chat", "--provider", "p",
+		"--model", "m1", "--no-vision", "--no-default",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if models := readFileString(t, filepath.Join(dir2, "models.json")); strings.Contains(models, `"input"`) {
+		t.Errorf("--no-vision still wrote input:\n%s", models)
+	}
+}
+
+func TestModelsAddAddsMissingVisionInput(t *testing.T) {
+	dir := t.TempDir()
+	// A hand-written entry without an "input" key gains it, with a note; an
+	// explicit input is never overwritten.
+	if err := os.WriteFile(filepath.Join(dir, "models.json"),
+		[]byte(`{"providers":{"p":{"api":"anthropic-messages","baseUrl":"https://p.invalid","models":[{"id":"m"},{"id":"textonly","input":["text"]}]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err, out, _ := runCommand(t, []string{
+		"models", "add", "--agent-dir", dir, "--protocol", "anthropic", "--provider", "p", "--model", "m", "--model", "textonly",
+	}, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `model "m": added "input"`) {
+		t.Errorf("output = %q", out.String())
+	}
+	if strings.Contains(out.String(), `model "textonly": added "input"`) {
+		t.Errorf("explicit input was rewritten: %q", out.String())
+	}
+	models := readFileString(t, filepath.Join(dir, "models.json"))
+	if !strings.Contains(models, `"image"`) {
+		t.Errorf("models.json = %s", models)
+	}
+	if strings.Count(models, `"text"`) < 2 {
+		t.Errorf("models.json = %s", models)
+	}
+	// The explicit text-only entry keeps ["text"] only.
+	parsed, err := config.LoadModels(filepath.Join(dir, "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range parsed.Providers["p"].Models {
+		switch m.ID {
+		case "m":
+			if len(m.Input) != 2 {
+				t.Errorf("m input = %v", m.Input)
+			}
+		case "textonly":
+			if len(m.Input) != 1 || m.Input[0] != "text" {
+				t.Errorf("textonly input = %v", m.Input)
+			}
+		}
 	}
 }

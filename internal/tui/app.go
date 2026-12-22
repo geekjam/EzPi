@@ -25,6 +25,7 @@ import (
 // Runner is the agent loop as the TUI sees it. *agent.Agent implements it.
 type Runner interface {
 	Run(ctx context.Context, prompt string) (*agent.ResultEvent, error)
+	RunWithImages(ctx context.Context, prompt string, images []agent.Image) (*agent.ResultEvent, error)
 	SetOnEvent(handler func(agent.Event))
 	Usage() pi.Usage
 	Cost() (float64, bool)
@@ -82,10 +83,23 @@ type ReloadOptions struct {
 	Name       string
 }
 
+// Attached is a prompt the host expanded: @path tokens replaced by <file>
+// blocks and the images collected in token order (task 041).
+type Attached struct {
+	Text   string
+	Images []agent.Image
+}
+
 // Host is the cli-owned bridge between the TUI and the agent runtime.
 type Host interface {
 	Meta() Meta
 	Runner() Runner
+	// Attach expands the @path tokens of a prompt: images become attachments,
+	// text files are inlined. A missing path is an error.
+	Attach(text string) (Attached, error)
+	// ReadClipboardImage writes a clipboard image to a temporary PNG and
+	// returns its path, or "" when the clipboard holds no image.
+	ReadClipboardImage() (string, error)
 	Models() []picker.ModelEntry
 	Reload(opts ReloadOptions) (Runner, []pi.Message, Meta, error)
 	SaveSetting(key, value string) error
@@ -256,6 +270,27 @@ type mcpToolsMsg struct {
 	name  string
 	tools []string
 	err   error
+}
+
+// attachReadyMsg is the result of an asynchronous @path expansion.
+type attachReadyMsg struct {
+	text   string
+	images []agent.Image
+	raw    string
+	shared bool
+}
+
+// attachDoneMsg reports a failed @path expansion: the editor keeps the raw
+// text and nothing is sent.
+type attachDoneMsg struct {
+	err error
+	raw string
+}
+
+// clipboardImageMsg is the result of reading an image from the clipboard.
+type clipboardImageMsg struct {
+	path string
+	err  error
 }
 
 type pathDoneMsg struct{ err error }
@@ -508,7 +543,25 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if strings.TrimSpace(msg.args) != "" {
 			text += "\n\n" + msg.args
 		}
-		return a, a.startRun(text, true)
+		return a, a.startRun(text, nil, true)
+	case attachReadyMsg:
+		return a, a.applyAttached(msg)
+	case attachDoneMsg:
+		a.note("error: " + msg.err.Error())
+		a.editor.SetText(msg.raw)
+		a.refreshCompletion()
+		return a, nil
+	case clipboardImageMsg:
+		if msg.err != nil || msg.path == "" {
+			return a, nil
+		}
+		token := "@" + msg.path
+		if strings.ContainsAny(msg.path, " 	") {
+			token = "@\"" + msg.path + "\""
+		}
+		a.editor.Insert(token + " ")
+		a.refreshCompletion()
+		return a, nil
 	case mcpToolsMsg:
 		if msg.err != nil {
 			a.note("mcp " + msg.name + ": " + msg.err.Error())
@@ -1080,6 +1133,8 @@ func (a *App) dispatch(action keymap.Action, msg tea.KeyPressMsg) (tea.Cmd, bool
 			return nil, true
 		}
 		return a.submit(), true
+	case keymap.ActionClipboardPasteImage:
+		return a.pasteImage(), true
 	case keymap.ActionExternalEditor:
 		return a.externalEditor(), true
 	case keymap.ActionSessionNew:
@@ -1525,19 +1580,35 @@ func (a *App) submit() tea.Cmd {
 	}
 	mode := a.editor.Mode()
 	command := strings.TrimSpace(a.editor.ShellCommand())
-	a.editor.AddHistory(text)
-	a.editor.Clear()
-	a.completion = nil
 	if mode != ModePrompt {
+		a.clearInput(text)
 		return a.runShell(mode, command)
 	}
 	if name, args, ok := ParseCommand(text); ok {
+		a.clearInput(text)
 		return a.executeCommand(name, args)
 	}
 	prompt := text
 	shared := a.pendingShare != ""
 	if shared {
 		prompt = a.pendingShare + text
+	}
+	if strings.Contains(text, "@") && a.host != nil {
+		// @path expansion reads files and may decode images: run it off the
+		// UI goroutine. The editor is cleared only when the expansion
+		// succeeds; a failure keeps the raw text in place (task 041).
+		host := a.host
+		raw := text
+		return func() tea.Msg {
+			attached, err := host.Attach(prompt)
+			if err != nil {
+				return attachDoneMsg{err: err, raw: raw}
+			}
+			return attachReadyMsg{text: attached.Text, images: attached.Images, raw: raw, shared: shared}
+		}
+	}
+	a.clearInput(text)
+	if shared {
 		a.pendingShare = ""
 	}
 	if a.running {
@@ -1550,10 +1621,34 @@ func (a *App) submit() tea.Cmd {
 	if shared {
 		a.transcript.Add(&Entry{Kind: EntryUser, Text: text})
 	}
-	return a.startRun(prompt, !shared)
+	return a.startRun(prompt, nil, !shared)
 }
 
-func (a *App) startRun(prompt string, addUser bool) tea.Cmd {
+// clearInput records the submitted text in the editor history and empties it.
+func (a *App) clearInput(text string) {
+	a.editor.AddHistory(text)
+	a.editor.Clear()
+	a.completion = nil
+}
+
+// applyAttached starts (or queues) a run with the expanded prompt.
+func (a *App) applyAttached(msg attachReadyMsg) tea.Cmd {
+	a.clearInput(msg.raw)
+	a.pendingShare = ""
+	if a.running {
+		if a.runner != nil {
+			a.runner.Queue().PushWithImages(msg.text, msg.images)
+			a.transcript.Add(&Entry{Kind: EntryNote, Text: "queued follow-up"})
+		}
+		return nil
+	}
+	if msg.shared {
+		a.transcript.Add(&Entry{Kind: EntryUser, Text: msg.raw})
+	}
+	return a.startRun(msg.text, msg.images, !msg.shared)
+}
+
+func (a *App) startRun(prompt string, images []agent.Image, addUser bool) tea.Cmd {
 	if a.runner == nil {
 		a.note("no agent configured")
 		return nil
@@ -1580,7 +1675,7 @@ func (a *App) startRun(prompt string, addUser bool) tea.Cmd {
 			case <-ctx.Done():
 			}
 		})
-		_, err := runner.Run(ctx, prompt)
+		_, err := runner.RunWithImages(ctx, prompt, images)
 		events <- runMsg{done: true, err: err}
 	}()
 	return tea.Batch(waitForRunMsg(events), tickSpinner())
@@ -1601,6 +1696,20 @@ func waitForRunMsg(events chan runMsg) tea.Cmd {
 
 func tickSpinner() tea.Cmd {
 	return tea.Tick(render.FrameInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
+}
+
+// pasteImage reads an image from the clipboard off the UI goroutine and inserts
+// its path as an @path token. No image means no-op: the terminal's own
+// bracketed paste still handles plain text.
+func (a *App) pasteImage() tea.Cmd {
+	host := a.host
+	if host == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		path, err := host.ReadClipboardImage()
+		return clipboardImageMsg{path: path, err: err}
+	}
 }
 
 func (a *App) finishRun(err error) {

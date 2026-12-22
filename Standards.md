@@ -24,6 +24,7 @@
 | `charm.land/glamour/v2` `v2.1.0` | Markdown 渲染（自带 goldmark/chroma/bluemonday） | MIT |
 | `github.com/charmbracelet/x/ansi` `v0.12.0` | 显示宽度（`StringWidthWc`/`WcWidth`）、SGR 剥离与序列解码，`internal/text` 的唯一宽度口径 | MIT |
 | `golang.org/x/term` `v0.44.0` | `ezpi auth set` 的终端隐藏输入（间接依赖 `golang.org/x/sys`） | BSD-3-Clause |
+| `golang.org/x/image` `v0.45.0` | 图片解码（`webp`、`bmp`）与缩放（`draw`）；PNG/JPEG/GIF 用标准库。`@path` 图片附件、剪贴板粘贴图片与 MCP 图片结果都经 `internal/image` 规范化（§6「图片输入」） | BSD-3-Clause |
 | `modernc.org/quickjs` `v0.28.0` | 内嵌 QuickJS：执行纯 JS 扩展（无 cgo，附 `libquickjs`/`libc`/`mathutil`/`memory` 等纯 Go 间接依赖） | BSD-3-Clause |
 
 `charm.land/*` 是 Charmbracelet v2 的正式模块路径（`github.com/charmbracelet/*/v2` 已归档）；
@@ -272,6 +273,7 @@ type Stream interface {
 | 不支持的 api | 启动即报错并列出支持的三种 api 与出错的 provider 名 |
 | 参数截断 | `tool_use` 的 `input_json_delta` 解析失败时不判死本轮，参数改为 `{"_raw": "<原文>"}` 照常发出 `toolCall`，由 agent 侧识别并给模型错误结果 |
 | 空工具结果 | 工具结果文本为空白（`bash true` 这类静默命令、只有图片的结果）时，三个适配器统一发 `provider.EmptyToolResultText`（`(no tool output)`）：Anthropic 的 `tool_result.content` 与 Responses 的 `function_call_output.output` 都是可选字段，留空会被 `omitempty` 整块丢掉（Responses 直接 400，`invalid_request` 不重试，本轮 run 终止）。`Content`/`Output` 因此是 `*string`：其他块类型不出现该字段，工具结果则总是带上。文本与 pi 逐字一致，两个客户端的模型看到相同上下文 |
+| 图片输入 | 图片以 base64 image 块留在 `context.json`（所有模型共用，不因 `input` 删块；`meter` 仍按 800 token/图估算），只在请求边界用 `pi.SanitizeImages` 调整：`images.blockImages` 全部换成 `Image reading is disabled.`；模型 `input` 不含 `image` 时用户图换成 `(image omitted: model does not support images)`、工具图换成 `(tool image omitted: model does not support images)`；一轮请求的 base64 总量超过 25MiB 时从最旧的图开始换成 `ImageRemovedText`，直到 ≤15MiB（触发/目标双阈值保持前缀稳定）。`SanitizeImages` 幂等、不改输入。三个适配器的形状：Anthropic 用户 `content` 的 `image` 块（`source.type=base64`；只有图片没有文本时发 `(see attached image)`）与 `tool_result.content` 的块数组；Responses `input_image`（`detail:"auto"`；只有图片时占位文本）与 `function_call_output.output` 的块数组；Completions 用户消息的 `image_url` 数组，工具图片另追加一条 `Attached image(s) from tool result:` 的 user 消息（`compat.requiresAssistantAfterToolResult` 照常兼容） |
 
 ### 5.3 协议覆盖
 
@@ -299,9 +301,10 @@ type Stream interface {
 | 超时 | 杀进程组（Unix `Setpgid`；Windows `taskkill /T`），结果标注 `[timeout after Ns]`；`Cmd.WaitDelay`=2s 兜住被孤儿子进程占用的 stdout/stderr 管道 |
 | 中断（Esc） | 同样杀进程组；最多再等 400ms 拿真实退出码，否则用已捕获输出收尾并标注 `[interrupted: context canceled]`；结果 `isError: true`、`exitCode: -1`，拿不到退出码时追加 `[killed]`；不返回 error，避免 agent 覆盖已捕获输出 |
 | detached | 立刻返回 pid 与日志路径；Unix `setsid`，Windows `DETACHED_PROCESS`；日志写到 `<session-dir>/--<cwd>--/<session-id>/outputs/` |
-| 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` |
+| 环境 | 继承父进程，按 `ezpi.json` 的 `shell_environment_policy` 过滤，再注入 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_CONTEXT_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true`、`EZPI_AGENT_DIR`（当前配置根）与 `EZPI_NESTED=1`（运行时是从 bash 里启动的子进程；嵌套运行的提示词省略图片提示，防递归）。inject 在策略过滤之后写入，策略删不掉这些变量（`internal/cli` 的 `bashEnv`） |
 | 流式 | 边跑边把输出块推给界面：`agent.runTool` 每次调用用 `tool.WithOutputSink` 注入 per-call sink，`bash.run` 取 `tool.OutputSinkFrom(ctx)`、没有则回退 `Config.OnChunk`；sink 在 `OutputBuffer` 锁内被调，只入缓冲不阻塞。`agent.toolStream` 单 goroutine 发射 `EventToolOutput`（100ms 或 4KiB 先到先发，单个 delta ≤ 4KiB，UTF-8 按 rune 边界切，待发缓冲只留尾部 64KiB），`Close` 等发射 goroutine 退出后才发 `tool_end`（顺序恒为 `tool_start → tool_output* → tool_end`，`Close` 后的迟到 chunk 丢弃）。TUI 把增量追加到当前工具块并只留尾部 64KiB（`toolPreviewLimit`），`tool_end` 的完整结果覆盖预览；`--json` 输出 `tool_output`（`name`、`delta`）；`-p` 不显示。`tool_output` 只作预览，不进模型上下文/会话文件/工具结果 |
 | hooks | v1 只解析 `ezpi.json` 的 `hooks` 字段，不执行；后续版本再接入 `pre_bash`/`post_bash`/`post_turn`/`on_session_start` |
+| 图片输入 | MCP 工具结果里的 image 内容块由 `mcp.CallResult.Parts` 拆出（非法 base64 / 空 data 丢弃并记 `[image omitted: ...]`），经 `tool.Result.Images` 交给 `agent.normalizeToolImages`：每张图过 `internal/image.Process`（识别 → 转码 → 限额缩放），成功则成为 `toolResult.content` 的 image 块，失败只追加 omission 文本（`[Image omitted: ...]`），绝不让工具调用失败；`tool.Result.Text` 始终非空（纯图片结果走 `(no tool output)` 兜底），`tool_output_max_chars` 只截文本。详见 §6.2 |
 
 ### 6.1 扩展工具（`internal/ext`）
 
@@ -324,6 +327,22 @@ type Stream interface {
 
 MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。agent 启动时并行连接所有 `enabled != false` 的服务器，整个握手用服务器条目的 `timeout`（默认 60s）包住；连接失败的服务器只产生启动警告，其余工具照常注册。工具名统一为 `<server>_<tool>`：非 `[A-Za-z0-9_-]` 字符替换为 `_`，总长截断到 64，重名追加 `-2`、`-3`；`bash` 保留。结果走 `tool_output_max_chars` 头尾截断规则，服务器的 `isError` 映射为工具错误；agent 关闭时关闭所有连接。stdio 使用换行分隔的 JSON-RPC；HTTP 使用 streamable HTTP（JSON 或 SSE 响应，保留 `Mcp-Session-Id`）；`env`/`headers` 中的 `${VAR}` 从环境展开；单次请求超时默认 60s（服务器条目的 `timeout` 覆盖）。项目 `.ezpi/mcp.json` 不读取（README §5.8）。
 
+### 6.2 图片输入（`internal/image`、`internal/attach`）
+
+图片只以 base64 image 块进入上下文（`pi.BlockImage`，与 pi 的 `image` 块同形），来源四处：prompt 里的 `@path` 与 CLI `-i/--image`（`internal/attach` 的 `Parse`/`Images`，CLI `-p`/`--json` 与 TUI 共用一处 `image.Process` 口径）、TUI 剪贴板粘贴（`app.clipboard.pasteImage`：`ctrl+v`，Windows 另绑 `alt+v`；无图时不做任何事，回退终端自己的文本粘贴）、MCP 工具结果（`tool.Result.Images` → `agent.normalizeToolImages`）。`internal/image` 是唯一决定「提供方能内联什么、多大能内联」的地方，镜像 pi 的 `utils/mime.ts` 与 `utils/image-resize-core.ts`：
+
+| 规则 | 规定 |
+|---|---|
+| 识别 | `Sniff` 按魔数判型（JPEG / PNG / GIF / WebP / BMP）；PNG 要求 `IHDR` 是首块且没有 APNG 的 `acTL` 块；BMP 要求文件头自洽（文件大小、像素偏移、DIB 头大小 12 或 40–124、单平面、合法 bpp）。调用方给的 `mimeType` 只是猜测，字节说了算 |
+| 内联格式 | 提供方直接接受 `image/png`、`image/jpeg`、`image/gif`、`image/webp`；BMP 等其他格式转成 PNG，文本附 `[Image converted from image/bmp to image/png.]` |
+| 限额 | 默认 `2000x2000` 与 base64 4.5 MiB（`DefaultMaxWidth`/`DefaultMaxHeight`/`DefaultMaxBytes`）。超限按 0.75 等比缩小（Catmull-Rom），每轮试 PNG 与（不透明的图才试）JPEG 质量阶梯 `80` → `85/70/55/40`，取最小且合规的编码；缩小后附 `[Image: original WxH, displayed at wxh. Multiply coordinates by X.XX to map to original image.]`。缩到 1x1 仍超限 → `ErrResize` → `[Image omitted: could not be resized below the inline image size limit.]`；解码失败 → `ErrConvert` → `[Image omitted: could not be converted to a supported inline image format.]` |
+| 设置 | `settings.json` 的 `images.autoResize`（默认 `true`）关掉后只做格式归一（非 png/jpeg/gif/webp 转 PNG），不动尺寸与质量；`images.blockImages`（默认 `false`）在请求边界把所有图换成 `Image reading is disabled.` |
+| `@path` | 只识别串首或空白之后的 `@`（`a@b.com` 与行中 `@x` 是纯文本）；`@"..."`/`@'...'` 包住带空格的路径，未闭合的引号算纯文本。图片成为附件并在原位留下 `<file>` 块（有缩放/转码提示时带这些行），文本文件内联进 `<file>` 块，token 本身从文本里消失；路径相对会话 cwd 解析、不做 `~` 展开；缺失报 `file not found: <abs>`（CLI 退出码 1），二进制非图片报错，0 字节文件保持原样（pi 语义） |
+| 剪贴板 | Windows 读 `CF_DIBV5`（优先，保留 alpha）或 `CF_DIB`，由 `dibImage` 自己解码 DIB（`clipboard_dib.go`：头 12/40/52/56/108/124、BI_BITFIELDS/BI_ALPHABITFIELDS 掩码、调色板、1/4/8/16/24/32bpp、自下而上与负高度自上而下、像素偏移自动跳过 Windows 在头后重复写的掩码头、`sizeImage` 不实或数据偏短的尾部按不透明黑补齐；`x/image/bmp` 会拒绝真实剪贴板的 alpha mask=0 的 BI_BITFIELDS）再编码成 PNG；macOS 用 `pngpaste -`，Linux 依次试 `wl-paste --type image/png` 与 `xclip`（先查 `TARGETS` 是否含 `image/png`）。PNG 写进系统临时目录 `ezpi-clipboard-<随机>.png`（0600，不主动回收），编辑器里插入 `@路径`（含空格时自动加引号）。命令缺失、失败或剪贴板没有图片一律返回 `("", nil)`，不报错不崩溃 |
+| `-i` | `-i, --image PATH`（可重复，仅 `-p`/`--json`）：`attach.Images` 逐路径 `os.Stat` → `os.ReadFile` → `image.Sniff`，与 `@path` 同一 `processImage` 管线。缺失报 `file not found: <abs>`（`ErrNotFound`，退出码 1），目录 / 0 字节 / 非图片报 `not an image file: <abs>`（退出码 1），都发生在发请求之前；`Process` 失败与 `@path` 一样写 omission 块不报错。每个路径产出 `<file name="abs">hints</file>` 块与 image 附件：块按参数顺序用 `
+` 连接后放在 prompt 文本最前，图片排在 `@path` 图片之前；文本可为空（`ezpi -p -i shot.png`）。相对路径按会话 cwd 解析、不做 `~` 展开 |
+| 存储与请求 | 图片块留在 `context.json`，对任何模型都保留；非视觉模型的占位与总量预算是请求期行为（§5.2「图片输入」） |
+
 ## 7. 上下文（`internal/context`）
 
 ### 7.1 `context.json`
@@ -342,7 +361,8 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - **框架是唯一写入者**：`internal/context.Store` 只暴露 `Append`/`Replace`/`Save`，没有变更检测，也没有回执。模型不再编辑这个文件（2026-12 起）。
 - assistant 消息在 `context.json` 里只要求 `role`、`content`、`timestamp`；`api`、`provider`、`model`、`usage`、`stopReason` 由框架在写入会话 JSONL 时补齐。
 - 首次创建：从会话树按 pi 语义（含 compaction 的 `firstKeptEntryId`）投影；之后不再自动重建。
-- 校验：角色合法、assistant 内容非空、`toolResult.toolCallId` 必须指向前文出现过的某个 toolCall id（集合判定，重复与空 id 都算出现过）、图片块按模型 `input` 能力裁剪。**`toolCall.id` 的存在性与唯一性不校验**：provider 给的 id 不可信（中转代理会按「工具名 + 参数」的哈希生成，同一调用出现两次就是同一个 id），provider 也接受重复 id 的回放——把唯一性当加载门槛只会让能跑的会话永远不能 resume（task 031）。provider 可能以 `stop` 结束一个没有任何内容块的回合（例如代理只回传了 stop），这类空 assistant 消息只留在会话 JSONL 供界面显示：`Store.Append` 不写入 `context.json`，`Normalize` 在加载/替换时丢弃并回写修复后的文件，使已存在的坏文件仍可 resume。
+- 图片：image 块在 `context.json` 里对**所有模型**保留（`Normalize` 与 `Validate` 都不裁剪）；模型没有 `image` 输入能力或 `images.blockImages` 时，只在请求边界用占位文本替换（`pi.SanitizeImages`，§5.2「图片输入」），换回视觉模型即恢复；总量预算的替换也不写回文件。
+- 校验：角色合法、assistant 内容非空、`toolResult.toolCallId` 必须指向前文出现过的某个 toolCall id（集合判定，重复与空 id 都算出现过）；图片块不在这里裁剪（见下条）。**`toolCall.id` 的存在性与唯一性不校验**：provider 给的 id 不可信（中转代理会按「工具名 + 参数」的哈希生成，同一调用出现两次就是同一个 id），provider 也接受重复 id 的回放——把唯一性当加载门槛只会让能跑的会话永远不能 resume（task 031）。provider 可能以 `stop` 结束一个没有任何内容块的回合（例如代理只回传了 stop），这类空 assistant 消息只留在会话 JSONL 供界面显示：`Store.Append` 不写入 `context.json`，`Normalize` 在加载/替换时丢弃并回写修复后的文件，使已存在的坏文件仍可 resume。
 - 请求边界兜底：`pi.SanitizeForRequest` 在每次请求和 `context.json` 播种时**归一化并去重 tool call id**（`[A-Za-z0-9_-]` 以外换 `_`、截到 64 字符；同一请求内重复的追加 `_2`/`_3`，空的生成 `call_<n>`；toolCall 与配对的 toolResult 同步改名；确定性且幂等，**不写回 `context.json`**），补齐缺失的 toolResult（`No result provided`），丢弃孤儿 toolResult、`aborted`/`error` 的 assistant 消息与内容为空的 assistant 消息；`context.Validate` 不硬拒不配对的 toolCall。跨模型规则只在请求边界生效（`pi.SanitizeForModel`，与 pi 的 `isSameModel` 同义）：assistant 消息记的 `provider`/`api`/`model` 与本次目标三元组不等（含任一为空）时丢掉该消息的全部 thinking 块，`text`/`toolCall` 与配对不变；持久化路径（播种、`/tree` 导航、策展）仍只走结构修复，历史一个块都不删。
 - 备份：`Store.Replace` 前把当前版本原子写到 `context.bak.json`。
 - 事件：策展相关事件见 §7.3；`context_edit` 已移除。
@@ -385,9 +405,9 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 - `prompt.md` 约 200 词、**纯描述、无规则**；不写"先读文件再改"这类流程。
 - 必须包含：框架发送、执行工具、追加结果（无工作流、无任务列表）；记忆页目录（`{{MEMORY_DIR}}` 绝对路径）与 `INDEX.md` 检索入口；完成时不调用工具直接回复。
 - 不得出现：`context.json` 路径、可编辑上下文、编辑回执、`trim context.json` 之类的自管指令，以及任何"每轮报告用量/上下文占用"的承诺（用量只给界面，§7.2）；`prompt_test.go` 断言 preamble 不含 `context.json`。
-- 工具说明：无 MCP 时一句话（`You have one tool: bash.`）；有 MCP 时一行一个服务器：`- <server>: <prefix>_* (N tools)`。`SYSTEM.md` / `APPEND_SYSTEM.md` 用 `{{TOOLS_NOTE}}` 定位这段文本。
+- 工具说明：无 MCP 时一句话（`You have one tool: bash.`）；有 MCP 时一行一个服务器：`- <server>: <prefix>_* (N tools)`。`SYSTEM.md` / `APPEND_SYSTEM.md` 用 `{{TOOLS_NOTE}}` 定位这段文本。顶层运行（`Options.Nested == false`，即 `EZPI_NESTED` 未设置）在「You may choose your own timeouts…」之前多一句常量 `imageHintText`：`To look at an image file (screenshot, photo, diagram), run \`ezpi --no-session --no-mcp -i <path> -p "<question>"\` through bash; it answers from the image in a fresh run, so the image never enters this context.` 嵌套运行（bash 子进程继承 `EZPI_NESTED=1`）省略这句、其余文本逐字节不变，防递归|
 - 环境块：固定顺序的 `Environment:` 列表——`cwd`、`os`（`<goos>/<goarch>`）、`shell`、`language`（OS 默认语言的 BCP-47 形式，Windows 走 `GetUserDefaultLocaleName`，其余 `LC_ALL` → `LC_MESSAGES` → `LANG`）、`date`、`git root`、`agent dir`、`skills dir`（`<agent-dir>/skills`，恒输出）、`project skills dir`（`<repo>/.ezpi/skills`，仅项目受信任时输出）、`executable`（`os.Executable()` 的绝对路径）。`shell` / `language` / `git root` / `agent dir` / `skills dir` / `project skills dir` / `executable` 取不到值时省略该行（不写占位符），`cwd` / `os` / `date` 恒在。`prompt.md` 不解释 `language` 的用途（纯事实，规则留给用户消息）。
-- 总预算：无 MCP 时 system + 工具描述 <= 600 token（当前 `prompt.Build` 实测 system 317 + bash 描述 110 = 427，preamble 232，环境块 86——含 `language` / `skills dir` / `project skills dir` / `executable`；只有必需字段时环境块 48）；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数（用 `meter.Estimate` 量）。
+- 总预算：无 MCP 时 system + 工具描述 <= 600 token（当前 `prompt.Build` 实测：带图片提示的顶层运行 system 328 + bash 工具定义 110 = 438，其中 preamble 242、环境块 86——含 `language` / `skills dir` / `project skills dir` / `executable`；嵌套运行 preamble 189、system 276，图片提示本身 53 token；只有必需字段时环境块 48；`meter.Estimate` 量）；MCP 服务器清单按实际连接结果附加，每台一行。改提示词必须在 PR 里贴出前后 token 数（用 `meter.Estimate` 量）。
 - `SYSTEM.md` 整体替换；`APPEND_SYSTEM.md` 追加在内置提示词之后；两者都只从受信任目录加载。
 
 ### 8.2 指令链
@@ -455,10 +475,14 @@ MCP 客户端（`internal/mcp`）服务于 `ezpi mcp`、TUI `/mcp` 与 agent。a
 ## 10. 无头与事件（`internal/headless`）
 
 - `-p`：stdout 只输出最终总结；过程（工具调用、重试、错误）走 stderr。
+- `-i/--image PATH`：给首条 user 消息附图片，与 `@path` 同一管线（§6.2「`-i`」）；仅在 `-p`/`--json` 下有效，TUI 模式用 `-i`/`--no-session`/`--no-mcp` 报 usage 错（退出码 2）。
+- `--no-session`：`buildAgent` 把 session 根换成 `os.MkdirTemp("", "ezpi-ephemeral-*")`，session 文件、`context.json`、memory、outputs、journal 全在临时目录里，`Agent.Close` 关掉 session 后 `os.RemoveAll`；与 `-c`/`--resume`/`--fork` 互斥；`--json` 的 `session.path` 指向临时目录里的路径（运行结束即不存在）。
+- `--no-mcp`：不读 `mcp.json`、不 `mcp.Connect`（`mcpManager` 为 nil，不产生 `mcp server ...` 警告、工具列表没有 MCP 工具、`promptMCPInfo` 为空）。
 - `--json`：stdout 每行一个事件对象；`schema` 固定为 `1`；首个事件 `session`，最后一个 `result`。
 - 事件字段只增不改；删除或改变含义必须升 `schema`。
 - `message` 事件表示队列注入的 follow-up：`role`、`text`、`queued`；初始 prompt 不产生该事件。
 - `tool_output` 事件表示运行中工具（目前是 bash）的输出预览：`name`、`delta`；agent 侧按 100ms/4KiB 合并，单个 delta ≤ 4KiB 且是完整 UTF-8；只作预览，不进会话/上下文，`tool_end.result` 仍是权威结果（`tool_output_max_chars` 截断不变）。
+- 图片不进事件流：`--json` 不新增图片事件或字段（`schema` 仍是 `1`），base64 不写进任何事件；`@path` 附件与图片只作为请求内容发给模型，事件流里没有对应的字段。
 - 事件结构定义在 `internal/agent/events.go`，TUI 用同一份结构，禁止复制粘贴一份。
 - `Event.Activity` 只是 TUI 工作行的文案，不属于 `--json` 的 schema 字段（无头输出不写它）。
 - 无头模式不 import `internal/tui`（CI 用 `go list -deps` 检查）。

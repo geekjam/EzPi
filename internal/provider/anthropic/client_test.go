@@ -450,7 +450,7 @@ func TestBuildRequestEmptyToolResult(t *testing.T) {
 	if len(results) != 1 || results[0].Type != "tool_result" {
 		t.Fatalf("tool results = %#v", results)
 	}
-	if results[0].Content == nil || *results[0].Content != provider.EmptyToolResultText {
+	if results[0].Content != any(provider.EmptyToolResultText) {
 		t.Errorf("content = %v, want %q", results[0].Content, provider.EmptyToolResultText)
 	}
 	// The field must survive encoding, not just the struct.
@@ -460,5 +460,96 @@ func TestBuildRequestEmptyToolResult(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"content":"`+provider.EmptyToolResultText+`"`) {
 		t.Errorf("encoded block = %s", data)
+	}
+}
+
+func TestToolResultWithImages(t *testing.T) {
+	request := testRequest()
+	request.Messages = []pi.Message{
+		pi.NewUserMessage("look at this"),
+		pi.NewAssistantMessage(pi.NewToolCallBlock("call_1", "shot", map[string]any{})),
+		{Role: pi.RoleToolResult, ToolCallID: "call_1", ToolName: "shot", Content: []pi.ContentBlock{
+			pi.NewTextBlock("screenshot"),
+			pi.NewImageBlock("aGk=", "image/png"),
+			pi.NewImageBlock("aGQ=", "image/jpeg"),
+		}},
+	}
+	body, err := buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	block := body.Messages[2].Content[0]
+	if block.Type != "tool_result" {
+		t.Fatalf("block = %+v", block)
+	}
+	content, ok := block.Content.([]wireBlock)
+	if !ok {
+		t.Fatalf("content = %#v, want an array of blocks", block.Content)
+	}
+	if len(content) != 3 {
+		t.Fatalf("content blocks = %d, want 3", len(content))
+	}
+	if content[0].Type != "text" || content[0].Text != "screenshot" {
+		t.Errorf("text block = %+v", content[0])
+	}
+	if content[1].Type != "image" || content[1].Source == nil || content[1].Source.Type != "base64" ||
+		content[1].Source.MediaType != "image/png" || content[1].Source.Data != "aGk=" {
+		t.Errorf("image block 0 = %+v", content[1])
+	}
+	if content[2].Source == nil || content[2].Source.MediaType != "image/jpeg" || content[2].Source.Data != "aGQ=" {
+		t.Errorf("image block 1 = %+v", content[2])
+	}
+	data, err := json.Marshal(block)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"content":[{"type":"text","text":"screenshot"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}`) {
+		t.Errorf("encoded block = %s", data)
+	}
+
+	// An images-only tool result gets the see-attached note.
+	request.Messages[2] = pi.Message{Role: pi.RoleToolResult, ToolCallID: "call_1", Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}
+	body, err = buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	content = body.Messages[2].Content[0].Content.([]wireBlock)
+	if content[0].Type != "text" || content[0].Text != provider.SeeAttachedImageText {
+		t.Errorf("image-only text block = %+v", content[0])
+	}
+}
+
+func TestUserImageOnlyAddsSeeAttached(t *testing.T) {
+	request := testRequest()
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err := buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	blocks := body.Messages[0].Content
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	if blocks[0].Type != "text" || blocks[0].Text != provider.SeeAttachedImageText {
+		t.Errorf("first block = %+v", blocks[0])
+	}
+	if blocks[1].Type != "image" || blocks[1].Source == nil || blocks[1].Source.Data != "aGk=" {
+		t.Errorf("image block = %+v", blocks[1])
+	}
+
+	// A text block next to the image needs no note.
+	request.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewTextBlock("look"), pi.NewImageBlock("aGk=", "image/png"),
+	}}}
+	body, err = buildRequest(request)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if blocks = body.Messages[0].Content; len(blocks) != 2 || blocks[0].Text != "look" {
+		t.Errorf("blocks = %#v", blocks)
 	}
 }

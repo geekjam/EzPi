@@ -144,6 +144,38 @@ func ToolResultText(text string) string {
 	return text
 }
 
+// SeeAttachedImageText is the text the adapters send next to images when the
+// message has none of its own: a tool result that carries only images, or a
+// user message made of images alone. pi sends the same wording, so the model
+// sees identical context from both clients.
+const SeeAttachedImageText = "(see attached image)"
+
+// ToolResultTextForImages returns the text of a tool result that carries
+// images: its own text when non-empty, SeeAttachedImageText otherwise. A tool
+// result without images uses ToolResultText (EmptyToolResultText when empty).
+func ToolResultTextForImages(text string, hasImages bool) string {
+	if hasImages {
+		if strings.TrimSpace(text) == "" {
+			return SeeAttachedImageText
+		}
+		return text
+	}
+	return ToolResultText(text)
+}
+
+// ImageBlocks returns the image blocks of a message, in order. A block with an
+// empty payload is skipped (the request boundary already replaced or kept it,
+// an empty image would only make the provider reject the request).
+func ImageBlocks(message pi.Message) []pi.ContentBlock {
+	var images []pi.ContentBlock
+	for _, block := range message.Content {
+		if block.Type == pi.BlockImage && block.Data != "" {
+			images = append(images, block)
+		}
+	}
+	return images
+}
+
 // ContextOverflowText reports whether an error body describes a context
 // window overflow rather than a generic bad request.
 func ContextOverflowText(text string) bool {

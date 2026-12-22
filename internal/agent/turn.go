@@ -203,7 +203,11 @@ func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
 		if ctx.Err() != nil {
 			result.Text = "interrupted: " + ctx.Err().Error()
 		}
+		result.Images = nil
 	}
+	// Tool images (MCP image blocks) are normalized and attached to the tool
+	// result message; the text gains the hints and omission notices.
+	imageBlocks := a.normalizeToolImages(&result)
 	duration := time.Duration(0)
 	if a.now != nil {
 		duration = a.now().Sub(start)
@@ -215,6 +219,7 @@ func (a *Agent) runTool(ctx context.Context, call pi.ContentBlock) pi.Message {
 		Display: result.Display,
 	}, Activity: ActivityWorking})
 	message := pi.NewToolResultMessage(call.ID, call.Name, result.Text, result.IsError)
+	message.Content = append(message.Content, imageBlocks...)
 	message.Timestamp = a.now().UnixMilli()
 	return message
 }

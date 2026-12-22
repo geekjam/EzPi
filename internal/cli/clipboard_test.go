@@ -1,6 +1,12 @@
 package cli
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
 
 func TestClipboardUTF16(t *testing.T) {
 	tests := []struct {
@@ -41,5 +47,27 @@ func TestClipboardUTF16(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWriteClipboardImageFile(t *testing.T) {
+	path, err := writeClipboardImageFile([]byte("png-bytes"))
+	if err != nil {
+		t.Fatalf("writeClipboardImageFile: %v", err)
+	}
+	defer os.Remove(path)
+	if !strings.HasPrefix(filepath.Base(path), "ezpi-clipboard-") || !strings.HasSuffix(path, ".png") {
+		t.Errorf("path = %q", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "png-bytes" {
+		t.Errorf("content = %q, %v", data, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
 	}
 }

@@ -69,6 +69,10 @@ type Options struct {
 	// ExecPath is the absolute path of the running ezpi binary. Empty omits
 	// the line.
 	ExecPath string
+	// Nested is true inside an ezpi started from another ezpi's bash tool
+	// (EZPI_NESTED). The image hint is dropped there so the model cannot
+	// recurse into another subprocess (task 042).
+	Nested bool
 	// Now and GOOS are injectable for deterministic tests.
 	Now  time.Time
 	GOOS string
@@ -86,7 +90,7 @@ type Sections struct {
 
 // Build assembles the prompt sections.
 func Build(opts Options) (*Sections, error) {
-	preamble, err := loadPreamble(opts.AgentDir, opts.MemoryDir, toolsNote(opts.MCP, opts.Extensions))
+	preamble, err := loadPreamble(opts.AgentDir, opts.MemoryDir, toolsNote(opts.MCP, opts.Extensions, !opts.Nested))
 	if err != nil {
 		return nil, err
 	}
@@ -178,12 +182,17 @@ type ToolLine struct {
 // toolsNote describes the tool set: bash, any enabled extension tools, and the
 // connected MCP servers. Tool schemas themselves travel in the provider
 // request; this paragraph only gives names and usage guidance.
-func toolsNote(servers []MCPServerInfo, extensions []ToolLine) string {
+func toolsNote(servers []MCPServerInfo, extensions []ToolLine, imageHint bool) string {
 	var b strings.Builder
+	if len(servers) == 0 && len(extensions) == 0 {
+		b.WriteString("You have one tool: bash. Use it to explore, edit files, run tests, and check your work.")
+		if imageHint {
+			b.WriteString(" " + imageHintText)
+		}
+		b.WriteString(" You may choose your own timeouts or run long commands in the background.")
+		return b.String()
+	}
 	switch {
-	case len(servers) == 0 && len(extensions) == 0:
-		return "You have one tool: bash. Use it to explore, edit files, run tests, and check your work. " +
-			"You may choose your own timeouts or run long commands in the background."
 	case len(servers) == 0:
 		b.WriteString("You have bash and these tools:\n")
 	case len(extensions) == 0:
@@ -211,13 +220,23 @@ func toolsNote(servers []MCPServerInfo, extensions []ToolLine) string {
 	}
 	b.WriteString("Use bash to explore, edit files, run tests, and check your work; ")
 	if len(servers) > 0 {
-		b.WriteString("use an MCP tool when it directly matches the task. ")
+		b.WriteString("use an MCP tool when it directly matches the task.")
 	} else {
-		b.WriteString("use one of these tools when it directly matches the task. ")
+		b.WriteString("use one of these tools when it directly matches the task.")
 	}
-	b.WriteString("You may choose your own timeouts or run long commands in the background.")
+	if imageHint {
+		b.WriteString(" " + imageHintText)
+	}
+	b.WriteString(" You may choose your own timeouts or run long commands in the background.")
 	return b.String()
 }
+
+// imageHintText tells the model how to look at an image without putting the
+// image into its own context: one headless ezpi subprocess reads the file and
+// answers in text (task 042).
+const imageHintText = "To look at an image file (screenshot, photo, diagram), run " +
+	"`ezpi --no-session --no-mcp -i <path> -p \"<question>\"` through bash; " +
+	"it answers from the image in a fresh run, so the image never enters this context."
 
 type environment struct {
 	Cwd              string

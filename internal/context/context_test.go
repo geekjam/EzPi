@@ -26,8 +26,7 @@ func openTestStore(t *testing.T, dir string) (*Store, string, string) {
 	backup := filepath.Join(dir, "context.bak.json")
 	store, err := OpenStore(path, backup, NormalizeOptions{
 		API: "anthropic-messages", Provider: "anthropic", Model: "claude-sonnet-5",
-		ModelInput: []string{"text", "image"},
-		Now:        time.UnixMilli(1_700_000_000_000),
+		Now: time.UnixMilli(1_700_000_000_000),
 	})
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
@@ -202,8 +201,7 @@ func TestNormalizeFillsAssistantFields(t *testing.T) {
 	ctx.Messages = []pi.Message{{Role: pi.RoleAssistant, Content: []pi.ContentBlock{pi.NewTextBlock("hi")}}}
 	ctx.Normalize(NormalizeOptions{
 		API: "openai-responses", Provider: "openai", Model: "gpt-5",
-		ModelInput: []string{"text", "image"},
-		Now:        time.UnixMilli(42),
+		Now: time.UnixMilli(42),
 	})
 	message := ctx.Messages[0]
 	if message.API != "openai-responses" || message.Provider != "openai" || message.Model != "gpt-5" {
@@ -214,22 +212,53 @@ func TestNormalizeFillsAssistantFields(t *testing.T) {
 	}
 }
 
-func TestNormalizePrunesImages(t *testing.T) {
+// TestNormalizeKeepsImages pins the storage rule (task 041): context.json
+// keeps image blocks for every model. A model without image input gets
+// placeholders at the request boundary instead (pi.SanitizeImages), so a
+// switch back to a vision model restores the images.
+func TestNormalizeKeepsImages(t *testing.T) {
 	ctx := New()
 	message := pi.Message{Role: pi.RoleUser, Content: []pi.ContentBlock{
-		pi.NewTextBlock("look:"), pi.NewImageBlock("data", "image/png"),
+		pi.NewTextBlock("look:"), pi.NewImageBlock("aGk=", "image/png"),
 	}}
 	ctx.Messages = []pi.Message{message}
-	ctx.Normalize(NormalizeOptions{ModelInput: []string{"text"}, Now: time.UnixMilli(1)})
-	if len(ctx.Messages[0].Content) != 1 || ctx.Messages[0].Content[0].Type != pi.BlockText {
-		t.Errorf("content = %+v", ctx.Messages[0].Content)
+	ctx.Normalize(NormalizeOptions{Now: time.UnixMilli(1)})
+	content := ctx.Messages[0].Content
+	if len(content) != 2 || content[1].Type != pi.BlockImage || content[1].Data != "aGk=" {
+		t.Errorf("content = %+v", content)
+	}
+	for _, block := range content {
+		if block.Type == pi.BlockText && strings.Contains(block.Text, "omitted") {
+			t.Errorf("storage placeholder appeared: %+v", content)
+		}
 	}
 
 	onlyImage := New()
-	onlyImage.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{pi.NewImageBlock("data", "image/png")}}}
-	onlyImage.Normalize(NormalizeOptions{ModelInput: []string{"text"}, Now: time.UnixMilli(1)})
-	if len(onlyImage.Messages[0].Content) != 1 || !strings.Contains(onlyImage.Messages[0].Content[0].Text, "omitted") {
-		t.Errorf("placeholder = %+v", onlyImage.Messages[0].Content)
+	onlyImage.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{pi.NewImageBlock("aGk=", "image/png")}}}
+	onlyImage.Normalize(NormalizeOptions{Now: time.UnixMilli(1)})
+	if len(onlyImage.Messages[0].Content) != 1 || onlyImage.Messages[0].Content[0].Type != pi.BlockImage {
+		t.Errorf("image-only message = %+v", onlyImage.Messages[0].Content)
+	}
+}
+
+// TestImageMessageRoundTrip checks that an image-only message survives the
+// context.json round trip: the block keeps its base64 payload and MIME type.
+func TestImageMessageRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "context.json")
+	ctx := New()
+	ctx.Messages = []pi.Message{{Role: pi.RoleUser, Content: []pi.ContentBlock{
+		pi.NewImageBlock("aGk=", "image/png"),
+	}, Timestamp: 1}}
+	if err := ctx.Save(path); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	block := loaded.Messages[0].Content[0]
+	if block.Type != pi.BlockImage || block.Data != "aGk=" || block.MimeType != "image/png" {
+		t.Errorf("block = %+v", block)
 	}
 }
 

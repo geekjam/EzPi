@@ -278,3 +278,43 @@ func TestTreeFilterMode(t *testing.T) {
 		t.Errorf("invalid treeFilterMode fell back to %q", loaded.TreeFilterMode)
 	}
 }
+
+func TestLoadSettingsImages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Images.AutoResize || s.Images.BlockImages {
+		t.Errorf("default images = %+v, want autoResize true, blockImages false", s.Images)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"images": {"autoResize": false, "blockImages": true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err = LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Images.AutoResize || !s.Images.BlockImages {
+		t.Errorf("explicit images = %+v, want both false/true", s.Images)
+	}
+
+	// A partial object keeps the other default.
+	if err := os.WriteFile(path, []byte(`{"images": {"blockImages": true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err = LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Images.AutoResize || !s.Images.BlockImages {
+		t.Errorf("partial images = %+v", s.Images)
+	}
+
+	// Set through the dotted key path.
+	s.Set("images.autoResize", false)
+	if s.Images.AutoResize {
+		t.Errorf("Set did not refresh images: %+v", s.Images)
+	}
+}

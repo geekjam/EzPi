@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/geekjam/ezpi/internal/agent"
+	"github.com/geekjam/ezpi/internal/attach"
 	"github.com/geekjam/ezpi/internal/config"
 	ctxstore "github.com/geekjam/ezpi/internal/context"
 	"github.com/geekjam/ezpi/internal/ext"
 	"github.com/geekjam/ezpi/internal/headless"
+	"github.com/geekjam/ezpi/internal/image"
 	"github.com/geekjam/ezpi/internal/log"
 	"github.com/geekjam/ezpi/internal/mcp"
 	"github.com/geekjam/ezpi/internal/meter"
@@ -31,15 +33,32 @@ import (
 	"github.com/geekjam/ezpi/internal/tool/bash"
 )
 
+// Environment variables ezpi injects into bash (task 042): EZPI_AGENT_DIR
+// points nested runs at the same configuration root, and EZPI_NESTED marks
+// the process as a child of another ezpi (the prompt drops the image hint
+// there so a model cannot recurse into another ezpi forever).
+const (
+	envAgentDir = "EZPI_AGENT_DIR"
+	envNested   = "EZPI_NESTED"
+)
+
 const runUsageText = `Usage: ezpi -p [flags] TEXT
        cat task.md | ezpi -p -
 
 Runs one headless agent turn. Process output goes to stderr; the final
 assistant summary goes to stdout.
 
+TEXT may reference files with @path: an image becomes an image attachment
+(plus a <file> block with its resize hints), a text file is inlined in a
+<file name="abs"> block. Quote paths with spaces as @"my file.png".
+-i PATH attaches an image without the @ syntax; it may be repeated.
+
 Flags:
   -p, --print             run without the TUI
       --json              emit schema-1 JSON events on stdout
+  -i, --image PATH        attach an image to the prompt (repeatable; -p only)
+      --no-session        run in a temporary session directory removed on exit
+      --no-mcp            do not connect to any MCP server
       --model MODEL       model id, or provider/model
       --provider NAME     provider from models.json
       --thinking LEVEL    off, minimal, low, medium, high, xhigh, max
@@ -62,6 +81,9 @@ type runFlags struct {
 	Resume    string
 	ResumeSet bool
 	Fork      bool
+	Images    []string
+	NoSession bool
+	NoMCP     bool
 	Help      bool
 }
 
@@ -88,6 +110,19 @@ func parseRunFlags(args []string) (runFlags, []string, error) {
 			flags.Continue = true
 		case "fork":
 			flags.Fork = true
+		case "no-session":
+			flags.NoSession = true
+		case "no-mcp":
+			flags.NoMCP = true
+		case "i", "image":
+			if !hasValue {
+				if i+1 >= len(args) {
+					return flags, nil, fmt.Errorf("%w: flag --%s needs a value", ErrUsage, name)
+				}
+				i++
+				value = args[i]
+			}
+			flags.Images = append(flags.Images, value)
 		case "r", "resume":
 			flags.ResumeSet = true
 			if !hasValue && i+1 < len(args) && looksLikeSessionRef(args[i+1]) {
@@ -125,6 +160,9 @@ func parseRunFlags(args []string) (runFlags, []string, error) {
 	if flags.Continue && flags.ResumeSet {
 		return flags, nil, fmt.Errorf("%w: --continue and --resume are mutually exclusive", ErrUsage)
 	}
+	if flags.NoSession && (flags.Continue || flags.ResumeSet || flags.Fork) {
+		return flags, nil, fmt.Errorf("%w: --no-session cannot be combined with -c/--resume/--fork", ErrUsage)
+	}
 	return flags, positional, nil
 }
 
@@ -160,6 +198,18 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 	if flags.JSON && !flags.Print {
 		return fmt.Errorf("%w: --json requires -p/--print", ErrUsage)
 	}
+	// -i, --no-session and --no-mcp exist for headless runs (typically a
+	// subprocess started by the model through bash); the TUI has @path and
+	// clipboard paste instead.
+	if !flags.Print && len(flags.Images) > 0 && !flags.Help {
+		return fmt.Errorf("%w: --image requires -p/--print", ErrUsage)
+	}
+	if !flags.Print && flags.NoSession && !flags.Help {
+		return fmt.Errorf("%w: --no-session requires -p/--print", ErrUsage)
+	}
+	if !flags.Print && flags.NoMCP && !flags.Help {
+		return fmt.Errorf("%w: --no-mcp requires -p/--print", ErrUsage)
+	}
 	if !flags.Print {
 		return runInteractive(ctx, g, flags, streams)
 	}
@@ -171,9 +221,43 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 		}
 		text = strings.TrimSpace(string(data))
 	}
-	if text == "" {
+	if text == "" && len(flags.Images) == 0 {
 		return fmt.Errorf("%w: no task given; use -p TEXT or -p -", ErrUsage)
 	}
+
+	// @path tokens expand into file content and image attachments before the
+	// prompt reaches the agent (task 041). A missing path is an error (exit 1)
+	// and the prompt is not sent.
+	attachOpts := attach.Options{Image: image.DefaultOptions()}
+	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+		attachOpts.Cwd = cwd
+	}
+	if agentDir, dirErr := resolveAgentDir(g); dirErr == nil {
+		if settings, settingsErr := loadSettings(agentDir); settingsErr == nil {
+			attachOpts.Image = imageOptions(settings)
+		}
+	}
+	attached, err := attach.Parse(text, attachOpts)
+	if err != nil {
+		return err
+	}
+	if len(flags.Images) > 0 {
+		// -i images are explicit attachments: their <file> blocks lead the
+		// prompt and their image blocks come before any @path image (task 042).
+		picked, pickErr := attach.Images(flags.Images, attachOpts)
+		if pickErr != nil {
+			return pickErr
+		}
+		if picked.Text != "" {
+			if attached.Text != "" {
+				attached.Text = picked.Text + "\n" + attached.Text
+			} else {
+				attached.Text = picked.Text
+			}
+		}
+		attached.Images = append(picked.Images, attached.Images...)
+	}
+	text = attached.Text
 
 	ag, warnings, err := buildAgent(ctx, g, flags, streams, nil)
 	if err != nil {
@@ -184,9 +268,18 @@ func cmdRun(ctx context.Context, g globalFlags, args []string, streams Streams) 
 	}
 	defer ag.Close()
 	if flags.JSON {
-		return headless.JSON(ctx, ag, text, streams.Out)
+		return headless.JSONWithImages(ctx, ag, text, attached.Images, streams.Out)
 	}
-	return headless.Print(ctx, ag, text, streams.Out, streams.Err)
+	return headless.PrintWithImages(ctx, ag, text, attached.Images, streams.Out, streams.Err)
+}
+
+// imageOptions maps settings.json's images.* onto the image processing options.
+func imageOptions(settings *config.Settings) image.Options {
+	opts := image.DefaultOptions()
+	if settings != nil {
+		opts.AutoResize = settings.Images.AutoResize
+	}
+	return opts
 }
 
 // buildAgent wires the configuration, provider adapter, prompt, and bash tool
@@ -255,12 +348,32 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 
-	sessionRoot, err := resolveSessionDir(g, agentDir, settings)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	// --no-session puts every session artifact (session file, context.json,
+	// memory, outputs, journal) under a throwaway root removed on Close, so a
+	// subprocess leaves the user's session directory and -c history alone
+	// (task 042).
+	var ephemeralRoot string
+	var sessionRoot string
+	if flags.NoSession {
+		ephemeralRoot, err = os.MkdirTemp("", "ezpi-ephemeral-*")
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: create temporary session directory: %v", ErrConfig, err)
+		}
+		sessionRoot = ephemeralRoot
+	} else {
+		sessionRoot, err = resolveSessionDir(g, agentDir, settings)
+		if err != nil {
+			if ephemeralRoot != "" {
+				os.RemoveAll(ephemeralRoot)
+			}
+			return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		}
 	}
 	targetPath, err := resolveSessionTarget(sessionRoot, cwd, flags)
 	if err != nil {
+		if ephemeralRoot != "" {
+			os.RemoveAll(ephemeralRoot)
+		}
 		return nil, nil, err
 	}
 	var session *pi.Session
@@ -336,6 +449,9 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 				_ = mcpManager.Close()
 			}
 			session.Close()
+			if ephemeralRoot != "" {
+				os.RemoveAll(ephemeralRoot)
+			}
 		}
 	}()
 
@@ -368,16 +484,21 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	if !resources.Trusted && config.HasProjectResources(resources.ProjectRoot) {
 		fmt.Fprintln(streams.Err, "note: project resources (instructions, skills, prompts, themes) are not loaded because the directory is not trusted")
 	}
-	var mcpServers map[string]*config.MCPServer
-	mcpConfig, err := config.LoadMCP(filepath.Join(agentDir, "mcp.json"))
-	if err != nil {
-		warnings = append(warnings, fmt.Sprintf("mcp config: %v", err))
-	} else {
-		mcpServers = mcpConfig.Servers
+	// --no-mcp skips mcp.json entirely: no connection attempt, no handshake
+	// warnings, and no server tools offered (task 042). A nil *mcp.Manager
+	// answers Servers/Tools/Close safely.
+	if !flags.NoMCP {
+		var mcpServers map[string]*config.MCPServer
+		mcpConfig, mcpErr := config.LoadMCP(filepath.Join(agentDir, "mcp.json"))
+		if mcpErr != nil {
+			warnings = append(warnings, fmt.Sprintf("mcp config: %v", mcpErr))
+		} else {
+			mcpServers = mcpConfig.Servers
+		}
+		var mcpWarnings []string
+		mcpManager, mcpWarnings = mcp.Connect(ctx, mcpServers, cwd, ezpiConfig.ToolOutputMaxChars)
+		warnings = append(warnings, mcpWarnings...)
 	}
-	var mcpWarnings []string
-	mcpManager, mcpWarnings = mcp.Connect(ctx, mcpServers, cwd, ezpiConfig.ToolOutputMaxChars)
-	warnings = append(warnings, mcpWarnings...)
 
 	// Extensions run only in the interactive interface: a headless run has no
 	// component presenter and no session to hook into (README.md §7.2).
@@ -416,6 +537,7 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		SkillsDir:        skillsDir,
 		ProjectSkillsDir: projectSkillsDir,
 		ExecPath:         executablePath(),
+		Nested:           os.Getenv(envNested) != "",
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
@@ -457,17 +579,8 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		DefaultTimeout: time.Duration(ezpiConfig.BashTimeoutS) * time.Second,
 		MaxOutputChars: ezpiConfig.ToolOutputMaxChars,
 		Env:            toEnvPolicy(ezpiConfig.ShellEnvironmentPolicy),
-		Inject: map[string]string{
-			"PI_SESSION_ID":      sessionID,
-			"PI_SESSION_FILE":    sessionPath,
-			"PI_CONTEXT_FILE":    contextPath,
-			"PI_PROVIDER":        providerID,
-			"PI_MODEL":           model.ID,
-			"PI_REASONING_LEVEL": string(thinking),
-			"AI_AGENT":           "ezpi",
-			"EZPI_CODING_AGENT":  "true",
-		},
-		OutputsDir: outputsDir,
+		Inject:         bashEnv(sessionID, sessionPath, contextPath, providerID, model.ID, thinking, agentDir),
+		OutputsDir:     outputsDir,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrConfig, err)
@@ -489,6 +602,14 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		fmt.Fprintf(streams.Err, "warning: %s\n", message)
 	}
 
+	// Cleanup runs in reverse order: extension hosts, then MCP connections,
+	// then the throwaway --no-session root (after the session file closed).
+	cleanups := append([]func() error{mcpManager.Close}, cleanup...)
+	if ephemeralRoot != "" {
+		root := ephemeralRoot
+		cleanups = append([]func() error{func() error { return os.RemoveAll(root) }}, cleanups...)
+	}
+
 	ag, err := agent.New(agent.Options{
 		Provider:       adapter,
 		Tools:          tool.NewRegistry(registryTools...),
@@ -508,13 +629,14 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 		ContextPath:       contextPath,
 		ContextBackupPath: contextBackupPath,
 		ContextInput:      model.Input,
+		Images:            agent.ImageSettings{AutoResize: settings.Images.AutoResize, BlockImages: settings.Images.BlockImages},
 		ContextWindow:     model.ContextWindow,
 		MeterPricing:      meterPricing(providerModel.Cost, ezpiConfig.PricingPerToken),
 		Compaction:        compactionConfig(settings, providerID, model.ID, model.ContextWindow),
 		ArchiveDir:        outputsDir,
 		MemoryDir:         memoryDir,
 		Cwd:               cwd,
-		Cleanup:           append([]func() error{mcpManager.Close}, cleanup...),
+		Cleanup:           cleanups,
 		MaxTurns:          intOrZero(ezpiConfig.MaxTurns),
 		MaxCostUSD:        ezpiConfig.MaxCostUSD,
 		Cost:              providerModel.Cost,
@@ -530,6 +652,26 @@ func buildAgent(ctx context.Context, g globalFlags, flags runFlags, streams Stre
 	}
 	wired = true
 	return ag, warnings, nil
+}
+
+// bashEnv is the variable set injected into every bash command, after
+// shell_environment_policy filtering (so the policy cannot drop it). The PI_*
+// variables describe the session; EZPI_AGENT_DIR and EZPI_NESTED let an ezpi
+// started from bash reuse the same configuration root and know it is a nested
+// run, which drops the image hint from its prompt (task 042).
+func bashEnv(sessionID, sessionPath, contextPath, providerID, modelID string, thinking provider.ThinkingLevel, agentDir string) map[string]string {
+	return map[string]string{
+		"PI_SESSION_ID":      sessionID,
+		"PI_SESSION_FILE":    sessionPath,
+		"PI_CONTEXT_FILE":    contextPath,
+		"PI_PROVIDER":        providerID,
+		"PI_MODEL":           modelID,
+		"PI_REASONING_LEVEL": string(thinking),
+		"AI_AGENT":           "ezpi",
+		"EZPI_CODING_AGENT":  "true",
+		envAgentDir:          agentDir,
+		envNested:            "1",
+	}
 }
 
 // executablePath is the absolute path of the running ezpi binary for the

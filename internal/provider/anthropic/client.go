@@ -136,10 +136,12 @@ type wireBlock struct {
 	Name      string         `json:"name,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
 	ToolUseID string         `json:"tool_use_id,omitempty"`
-	// Content is a pointer so the field is dropped for every other block type
-	// but still sent, empty or not, for a tool result: a tool_result without
-	// its content field loses the block's payload entirely.
-	Content *string     `json:"content,omitempty"`
+	// Content is a string for a text-only tool result and an array of blocks
+	// (text plus images) when the tool returned images. It is `any` so the
+	// field is dropped for every other block type but still sent, empty or
+	// not, for a tool result: a tool_result without its content field loses
+	// the block's payload entirely.
+	Content any         `json:"content,omitempty"`
 	IsError *bool       `json:"is_error,omitempty"`
 	Source  *wireSource `json:"source,omitempty"`
 }
@@ -250,20 +252,25 @@ func convertMessages(messages []pi.Message, compat provider.Compat) ([]wireMsg, 
 		switch msg.Role {
 		case pi.RoleUser:
 			blocks := make([]wireBlock, 0, len(msg.Content))
+			hasText := false
 			for _, block := range msg.Content {
 				switch block.Type {
 				case pi.BlockText:
 					if block.Text != "" {
+						hasText = true
 						blocks = append(blocks, wireBlock{Type: "text", Text: block.Text})
 					}
 				case pi.BlockImage:
-					blocks = append(blocks, wireBlock{Type: "image", Source: &wireSource{
-						Type: "base64", MediaType: block.MimeType, Data: block.Data,
-					}})
+					blocks = append(blocks, imageWireBlock(block))
 				}
 			}
-			if len(blocks) == 0 {
+			switch {
+			case len(blocks) == 0:
 				blocks = append(blocks, wireBlock{Type: "text", Text: "(empty message)"})
+			case !hasText:
+				// Images alone: pi prefixes the same note so the message is not
+				// an image-only block list.
+				blocks = append([]wireBlock{{Type: "text", Text: provider.SeeAttachedImageText}}, blocks...)
 			}
 			out = append(out, wireMsg{Role: "user", Content: blocks})
 		case pi.RoleAssistant:
@@ -273,12 +280,11 @@ func convertMessages(messages []pi.Message, compat provider.Compat) ([]wireMsg, 
 			}
 			out = append(out, wireMsg{Role: "assistant", Content: blocks})
 		case pi.RoleToolResult:
-			text := provider.ToolResultText(msg.TextContent())
 			isError := msg.IsError
 			block := wireBlock{
 				Type:      "tool_result",
 				ToolUseID: msg.ToolCallID,
-				Content:   &text,
+				Content:   toolResultContent(msg),
 				IsError:   &isError,
 			}
 			// Consecutive tool results share one user message.
@@ -295,6 +301,31 @@ func convertMessages(messages []pi.Message, compat provider.Compat) ([]wireMsg, 
 		return nil, errors.New("anthropic: request has no messages")
 	}
 	return out, nil
+}
+
+// imageWireBlock encodes one image content block as an Anthropic image block.
+func imageWireBlock(block pi.ContentBlock) wireBlock {
+	return wireBlock{Type: "image", Source: &wireSource{
+		Type: "base64", MediaType: block.MimeType, Data: block.Data,
+	}}
+}
+
+// toolResultContent is the content field of a tool_result block: a plain
+// string for a text-only result, or an array of a text block plus image blocks
+// when the tool returned images (task 041). The text is the result text, or
+// the "(see attached image)" note when the result is images only.
+func toolResultContent(msg pi.Message) any {
+	images := provider.ImageBlocks(msg)
+	text := provider.ToolResultTextForImages(msg.TextContent(), len(images) > 0)
+	if len(images) == 0 {
+		return text
+	}
+	blocks := make([]wireBlock, 0, len(images)+1)
+	blocks = append(blocks, wireBlock{Type: "text", Text: text})
+	for _, image := range images {
+		blocks = append(blocks, imageWireBlock(image))
+	}
+	return blocks
 }
 
 func isToolResults(blocks []wireBlock) bool {

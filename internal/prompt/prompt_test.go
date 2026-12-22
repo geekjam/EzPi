@@ -318,3 +318,54 @@ func TestBuildToolsNoteExtensionsOnly(t *testing.T) {
 		t.Errorf("preamble = %q", sections.Preamble)
 	}
 }
+
+func TestBuildToolsNoteImageHint(t *testing.T) {
+	base := Options{AgentDir: t.TempDir(), Cwd: t.TempDir(), MemoryDir: "/memory", GOOS: "linux", Now: time.Unix(0, 0)}
+
+	withHint, err := Build(base)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !strings.Contains(withHint.Preamble, imageHintText) {
+		t.Errorf("default preamble missing the image hint:\n%s", withHint.Preamble)
+	}
+	if !strings.Contains(withHint.Preamble, "You have one tool: bash.") {
+		t.Errorf("preamble lost the bash sentence:\n%s", withHint.Preamble)
+	}
+
+	nested := base
+	nested.Nested = true
+	withoutHint, err := Build(nested)
+	if err != nil {
+		t.Fatalf("Build nested: %v", err)
+	}
+	if strings.Contains(withoutHint.Preamble, imageHintText) || strings.Contains(withoutHint.Preamble, "ezpi --no-session") {
+		t.Errorf("nested preamble still has the image hint:\n%s", withoutHint.Preamble)
+	}
+	if !strings.Contains(withoutHint.Preamble, "You have one tool: bash.") {
+		t.Errorf("nested preamble lost the bash sentence:\n%s", withoutHint.Preamble)
+	}
+
+	withMCP := base
+	withMCP.MCP = []MCPServerInfo{{Name: "zword", Prefix: "zword", Tools: 2}}
+	sections, err := Build(withMCP)
+	if err != nil {
+		t.Fatalf("Build MCP: %v", err)
+	}
+	if !strings.Contains(sections.Preamble, imageHintText) {
+		t.Errorf("MCP preamble missing the image hint:\n%s", sections.Preamble)
+	}
+	if !strings.Contains(sections.Preamble, "use an MCP tool when it directly matches the task. "+imageHintText) {
+		t.Errorf("image hint is not after the MCP sentence:\n%s", sections.Preamble)
+	}
+
+	withExt := base
+	withExt.Extensions = []ToolLine{{Name: "ask_user_question", Snippet: "ask the user"}}
+	extSections, err := Build(withExt)
+	if err != nil {
+		t.Fatalf("Build extension: %v", err)
+	}
+	if !strings.Contains(extSections.Preamble, imageHintText) {
+		t.Errorf("extension preamble missing the image hint:\n%s", extSections.Preamble)
+	}
+}

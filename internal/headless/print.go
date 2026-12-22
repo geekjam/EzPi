@@ -16,6 +16,13 @@ import (
 // Print runs the agent and writes the process log to errOut and the final
 // assistant summary to out (Standards.md §10).
 func Print(ctx context.Context, ag *agent.Agent, prompt string, out, errOut io.Writer) error {
+	return PrintWithImages(ctx, ag, prompt, nil, out, errOut)
+}
+
+// PrintWithImages is Print with images attached to the leading user message
+// (task 041). The images share the -p output rules: stdout is still the final
+// summary only, the process log goes to errOut.
+func PrintWithImages(ctx context.Context, ag *agent.Agent, prompt string, images []agent.Image, out, errOut io.Writer) error {
 	var pending strings.Builder
 	pendingTurn := 0
 
@@ -68,7 +75,7 @@ func Print(ctx context.Context, ag *agent.Agent, prompt string, out, errOut io.W
 		}
 	})
 
-	result, err := ag.Run(ctx, prompt)
+	result, err := ag.RunWithImages(ctx, prompt, images)
 	if err != nil {
 		flush(errOut)
 		return err

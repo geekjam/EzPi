@@ -276,3 +276,24 @@ func contains(actions []Action, want Action) bool {
 	}
 	return false
 }
+
+func TestClipboardPasteImageBindings(t *testing.T) {
+	linux := New(Defaults("linux"), nil)
+	if got := linux.ActionsFor(press('v', tea.ModCtrl)); !contains(got, ActionClipboardPasteImage) {
+		t.Errorf("ctrl+v on linux = %v; want %s", got, ActionClipboardPasteImage)
+	}
+	if got := linux.ActionsFor(press('v', tea.ModAlt)); contains(got, ActionClipboardPasteImage) {
+		t.Errorf("alt+v should be unbound on linux: %v", got)
+	}
+	windows := New(Defaults("windows"), nil)
+	if got := windows.ActionsFor(press('v', tea.ModCtrl)); !contains(got, ActionClipboardPasteImage) {
+		t.Errorf("ctrl+v on windows = %v; want %s", got, ActionClipboardPasteImage)
+	}
+	if got := windows.ActionsFor(press('v', tea.ModAlt)); !contains(got, ActionClipboardPasteImage) {
+		t.Errorf("alt+v on windows = %v; want %s", got, ActionClipboardPasteImage)
+	}
+	// The action is known: an override is honored instead of ignored.
+	if _, ok := knownActions[ActionClipboardPasteImage]; !ok {
+		t.Error("app.clipboard.pasteImage is missing from knownActions")
+	}
+}

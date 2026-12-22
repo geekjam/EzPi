@@ -18,12 +18,22 @@ func NewQueue() *Queue { return &Queue{} }
 
 // Push appends a user text message.
 func (q *Queue) Push(text string) {
-	if text == "" {
+	q.PushWithImages(text, nil)
+}
+
+// PushWithImages appends a user message with attached images (task 041). An
+// empty text with images still queues the message.
+func (q *Queue) PushWithImages(text string, images []Image) {
+	if text == "" && len(images) == 0 {
+		return
+	}
+	message := userMessage(text, images)
+	if len(message.Content) == 0 {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.messages = append(q.messages, pi.NewUserMessage(text))
+	q.messages = append(q.messages, message)
 }
 
 // Pop removes and returns the oldest message.

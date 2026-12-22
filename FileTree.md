@@ -28,20 +28,24 @@ ezpi/
 │   │   ├── cli.go                # 顶层路由与 --help
 │   │   ├── flags.go              # -c/--resume/--fork/-p/--json/--model/--thinking/--agent-dir ...
 │   │   ├── init.go               # ezpi init：建目录，或从 pi agent 目录复制配置
-│   │   ├── run.go                # 交互与无头的入口（选择 TUI 或 headless）
-│   │   ├── models.go             # ezpi models
-│   │   ├── setup.go              # ezpi setup / ezpi models add（协议表、baseUrl 规范化、上下文窗口选项、向导）
+│   │   ├── run.go                # 交互与无头的入口（选择 TUI 或 headless；@path/-i 展开、--no-session/--no-mcp、images.* 选项）
+│   │   ├── models.go             # ezpi models（含 VISION 列）
+│   │   ├── setup.go              # ezpi setup / ezpi models add（协议表、baseUrl 规范化、上下文窗口选项、--no-vision、向导）
 │   │   ├── auth.go               # ezpi auth list|set|remove
 │   │   ├── clipboard.go          # 剪贴板编码：NUL 结尾的 UTF-16（CF_UNICODETEXT）
 │   │   ├── clipboard_windows.go  # Win32 原生剪贴板（避开 clip.exe 的代码页乱码）
 │   │   ├── clipboard_other.go    # macOS pbcopy / Linux wl-copy、xclip
+│   │   ├── clipboard_image.go    # 剪贴板图片 → 临时 PNG（ezpi-clipboard-<rand>.png，0600）
+│   │   ├── clipboard_image_windows.go # CF_DIBV5/CF_DIB → dibImage（clipboard_dib.go）→ PNG
+│   │   ├── clipboard_dib.go           # 剪贴板 DIB 解码（掩码/调色板/位深/重复掩码头/截断容忍）
+│   │   ├── clipboard_image_other.go   # pngpaste / wl-paste / xclip（TARGETS 检查）
 │   │   ├── terminal.go           # 终端检测与隐藏输入（x/term 封装）
 │   │   ├── terminal_utf8.go      # 启动时切 UTF-8：代码页与 PYTHON* 环境（依赖注入）
 │   │   ├── terminal_utf8_windows.go # Win32 控制台代码页读写（GetConsoleOutputCP / SetConsole*CP）
 │   │   ├── terminal_utf8_other.go   # 非 Windows：空实现（不读 ezpi.json）
 │   │   ├── sessions.go           # ezpi sessions list|rm|export|import
 │   │   ├── sessionfiles.go       # 会话查找：最近会话、id/路径解析、回收站
-│   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任
+│   │   ├── tui.go                # TUI 的 host：agent 重建、会话切换、资源/信任、Attach、ReadClipboardImage
 │   │   ├── resources.go          # 资源发现（信任判定、技能/模板/主题目录、[Compat]、SkillDirs）
 │   │   ├── skills.go             # ezpi skills [--json]
 │   │   ├── mcp.go                # ezpi mcp list|tools|call|add|remove
@@ -71,16 +75,17 @@ ezpi/
 │   │   ├── skills.go             # SKILL.md 发现、名称/描述校验、正文按需读取
 │   │   ├── prompts.go            # 模板发现与 $1/$@/${1:-default}/${@:N:L} 替换、引号规则
 │   │   ├── theme.go              # 主题 JSON 严格校验（顶层字段、name、vars、颜色形式）
+│   │   ├── images.go             # 请求边界图片规则：SanitizeImages（blockImages / 非视觉占位 / 25MiB→15MiB 预算）
 │   │   └── compat.go             # extensions/ 与 settings.packages 探测
 │   ├── provider/                 # 模型协议适配
 │   │   ├── provider.go           # Provider 接口、Registry、统一的错误类型
 │   │   ├── types.go              # Request / Stream / Event / ToolSpec
 │   │   ├── anthropic/            # anthropic-messages
-│   │   │   ├── client.go         # SSE、thinking、cache_control、参数截断容错
+│   │   │   ├── client.go         # SSE、thinking、cache_control、参数截断容错、image 块与 tool_result 图片数组
 │   │   │   └── usage.go          # anthropic usage 字段映射
 │   │   ├── openai/
-│   │   │   ├── responses.go      # openai-responses（含 reasoning、store/stream 约束）
-│   │   │   ├── completions.go    # openai-completions（含 reasoning_effort 等兼容开关）
+│   │   │   ├── responses.go      # openai-responses（含 reasoning、store/stream 约束、input_image / function_call_output 数组）
+│   │   │   ├── completions.go    # openai-completions（含 reasoning_effort 等兼容开关、image_url、工具图片追加 user 消息）
 │   │   │   └── sse.go            # 两家共用的 SSE 读取
 │   │   └── fake/                 # 测试用假 provider（脚本化响应）
 │   ├── agent/                    # agent 循环（不认识界面）
@@ -93,20 +98,26 @@ ezpi/
 │   │   ├── stream.go             # 工具输出合并器（100ms/4KiB、UTF-8 安全、尾部 64KiB）
 │   │   ├── activity.go           # 工作行文案（活动短语、bash 命令单行化）
 │   │   ├── navigate.go           # 会话树导航：Tree/NavigateTree/SetLabel、分支策展
-│   │   └── queue.go              # steering / follow-up 消息队列
+│   │   ├── images.go             # Image 类型、userMessage 图片块、normalizeToolImages（工具图片 → image 块/hints/omission）
+│   │   └── queue.go              # steering / follow-up 消息队列（Push / PushWithImages）
 │   ├── context/                  # 框架维护的上下文与记忆页
 │   │   ├── context.go            # context.json 读写、规范化
-│   │   ├── validate.go           # 角色/工具配对/图片裁剪校验
+│   │   ├── validate.go           # 角色/工具配对校验（图片块对所有模型保留，不在此裁剪）
 │   │   ├── store.go              # Store：Append/Replace/备份（框架是唯一写入者）
 │   │   ├── memory.go             # 记忆页、INDEX.md 索引、指针生成；EnsureIndex / CopyPages / Earlier pages 兜底
 │   │   ├── compact.go            # 阈值策展、cutPoint、ErrNotShrinking 保护、CurationError 记账
 │   │   └── archive.go            # outputs/memory-archive-*.json 归档
+│   ├── image/                    # 图片规范化（唯一的「能内联什么、多大能内联」口径）
+│   │   ├── mime.go               # Sniff：魔数判型（JPEG/PNG/GIF/WebP/BMP，拒 APNG）
+│   │   └── process.go            # Process：限额 2000×2000 / base64 4.5MiB、转码、缩放阶梯、提示与 omission 文案
+│   ├── attach/                   # @path 展开（CLI -p/--json 与 TUI 共用）
+│   │   └── attach.go             # token 扫描（引号）、文本内联 <file>、图片附件、-i 的 Images(paths)、缺失报错、二进制拒绝
 │   ├── meter/                    # 用量与费用（只给界面）
 │   │   ├── meter.go              # 累计 token/费用；不生成给模型的文本
 │   │   ├── pricing.go            # models.json cost + 内置价格表
 │   │   └── tokens.go             # token 估算：字符回退 + provider usage 锚点（阈值判断）
 │   ├── tool/                     # 工具层
-│   │   ├── tool.go               # 注册表、规范、调用与结果类型
+│   │   ├── tool.go               # 注册表、规范、调用与结果类型（Result.Images）
 │   │   ├── truncate.go           # 非流式结果的头尾截断（与 bash 输出同一标记）
 │   │   ├── output.go             # 运行中输出的 context sink（WithOutputSink / OutputSinkFrom）
 │   │   └── bash/
@@ -135,7 +146,7 @@ ezpi/
 │   │   ├── contextfiles.go       # AGENTS.md / CLAUDE.md / AGENTS.override.md 发现链
 │   │   └── skills.go             # 技能清单行
 │   ├── tui/                      # Bubble Tea 界面
-│   │   ├── app.go                # 顶层 model：事件循环、输入路由、鼠标选区与折叠块点击、agent 事件接线
+│   │   ├── app.go                # 顶层 model：事件循环、输入路由、@path 异步展开与剪贴板图片粘贴、鼠标选区与折叠块点击、agent 事件接线
 │   │   ├── theme.go              # 主题解析、内置主题、缺失回退
 │   │   ├── color.go              # pi 色彩管线（OKHSL/OKLCH/hex/256 色）
 │   │   ├── themes/               # 内置 dark.json / light.json（pi 同源）
@@ -169,15 +180,15 @@ ezpi/
 │   │   ├── sanitize.go           # Sanitize/SanitizeLine（剥转义、C0/C1、坏 UTF-8）、SanitizeStyled（保留 SGR）
 │   │   └── width.go              # Width/Truncate/Cut/Wrap/PadRight：按终端格测量、切、折、补齐
 │   ├── keymap/                   # pi 键位兼容
-│   │   ├── default.go            # 内置默认表（按平台差异）
+│   │   ├── default.go            # 内置默认表（按平台差异；含 app.clipboard.pasteImage）
 │   │   └── keymap.go             # keybindings.json 解析、组合键匹配
 │   ├── mcp/                      # MCP 客户端（ezpi mcp、/mcp、agent 工具适配）
 │   │   ├── client.go             # stdio 与 HTTP 传输
 │   │   ├── agent.go              # 启动时并行连接，把工具适配成 tool.Tool
-│   │   └── tools.go              # tools/list、tools/call
+│   │   └── tools.go              # tools/list、tools/call、CallResult.Parts（文本/图片拆分）
 │   ├── headless/
-│   │   ├── print.go              # -p：过程到 stderr，总结到 stdout
-│   │   └── json.go               # --json：schema 1 事件流
+│   │   ├── print.go              # -p：过程到 stderr，总结到 stdout（PrintWithImages）
+│   │   └── json.go               # --json：schema 1 事件流（JSONWithImages；图片不进事件）
 │   ├── log/
 │   │   ├── journal.go            # journal.jsonl（模型调用、重试、策展）
 │   │   └── redact.go             # 密钥脱敏（日志与导出的唯一出口）
@@ -213,7 +224,8 @@ cmd/ezpi
    └── internal/cli
           ├── internal/config ──→ internal/pi（仅类型与格式）
           ├── internal/agent ──→ internal/provider, internal/tool, internal/context,
-          │                      internal/meter, internal/prompt, internal/pi
+          │                      internal/meter, internal/prompt, internal/pi, internal/image
+          ├── internal/attach ─→ internal/image, internal/agent（仅 Image 类型）
           ├── internal/tui ────→ internal/agent（只消费事件）, internal/keymap, internal/pi
           ├── internal/headless→ internal/agent（只消费事件）
           ├── internal/ext ───→ internal/tool（结构上满足 agent.ExtensionHooks，不 import agent/tui）

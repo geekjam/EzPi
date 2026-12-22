@@ -53,7 +53,7 @@ ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人
 | | 模型看到的一侧 | 你看到的一侧 |
 |---|---|---|
 | 工具 | `bash` + 启用的 MCP 工具 | pi 风格 TUI：消息、折叠的工具输出、thinking、输入框、状态行 |
-| 提示词 | 约 200 词运行时描述，没有规则、流程、todo | 启动头、资源清单、斜杠命令、`@` 补全、`!` 本地 shell |
+| 提示词 | 约 200 词运行时描述，没有规则、流程、todo | 启动头、资源清单、斜杠命令、`@` 补全（含图片附件）、`!` 本地 shell、`Ctrl+V` 粘贴剪贴板图片 |
 | 上下文 | 一个框架维护的 `context.json` + `memory/` 页 | 每轮折叠、可展开、可导出、可 resume |
 | 记忆 | 旧回合外置成记忆页，原位只留指针 | `/compact`、`/memory`、上下文占用条 |
 
@@ -63,9 +63,9 @@ ezpi 用 Go 重新实现了一个 FreeHand 式的极简 agent 内核，并把人
 - 不执行 pi 的 TypeScript 扩展和 packages；能识别、会列出、给警告，但不加载。
 - 不做 OAuth 登录、Web UI、RPC/ACP；v1 只支持 API key（含 `$ENV` 与 `!命令` 两种取值方式）。
 - 不实现 `google-generative-ai`、`bedrock-converse-stream`、`mistral-conversations` 等协议；`models.json` 里配了会给出清晰报错。
-- 不含图片输入、`/undo` 快照与 RPC——见[路线图](#8-路线里程碑)。
+- 不含 `/undo` 快照与 RPC——见[路线图](#8-路线里程碑)。
 
-> **当前状态**：v1 主体已完成（M0–M5、M7）；M6 里的 `/tree` 树导航已完成，剩余 `/undo` 快照、图片输入与 RPC。
+> **当前状态**：v1 主体已完成（M0–M5、M7）；M6 里的 `/tree` 树导航与图片输入已完成，剩余 `/undo` 快照与 RPC。
 
 ## 2. 安装
 
@@ -123,6 +123,8 @@ ezpi -c                                  # 继续当前目录最近的会话
 ezpi -p "fix the failing test"           # 过程走 stderr，最终总结走 stdout
 ezpi -p "..." --json                     # 输出 JSONL 事件（schema 1）
 git diff | ezpi -p -                     # 任务从 stdin 读
+ezpi -p -i shot.png "what does this show?"   # 附加一张图片（可重复 -i）
+ezpi --no-session --no-mcp -i shot.png -p "..."   # 临时会话目录、不连 MCP（模型看图时用的子进程形态）
 ```
 
 退出码：`0` 正常 · `1` 运行错误或触达用量上限 · `2` 未能启动 · `130` 被中断。
@@ -184,11 +186,15 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 `ezpi models add` 的常用 flag：`--protocol anthropic|openai-chat|openai-responses`（也接受原值
 `anthropic-messages`/`openai-completions`）、`--provider ID`（缺省由 baseUrl 主机名推导）、
 `--base-url URL`、`--model ID`（可重复/逗号分隔）、`--api-key KEY` 或 `--api-key-stdin`（写入 `auth.json`，
-0600）、`--context-window N`、`--replace`（替换而非追加模型）、`--no-default`、`--no-reasoning`、`--dry-run`。
+0600）、`--context-window N`、`--replace`（替换而非追加模型）、`--no-default`、`--no-reasoning`、`--no-vision`、`--dry-run`。
 它会同时把第一个模型写为 `settings.json` 的默认模型，并给模型条目加上 `"reasoning": true`：新建的条目直接带上，
 已存在、但没有 `reasoning` 字段的同名条目也会补上（其他字段保留，显式写的 `"reasoning": false` 不改），并在输出里说明。
 `--context-window` 接受短名 `285k`/`385k` 或纯 token 数（如 `285000`），不给则不写。
 两个短名会同时给模型条目写入配套的 `maxTokens`（`385k` → 65536，`285k` → 32768）。
+
+新建的模型条目带 `"input": ["text", "image"]`（视觉模型默认开启，`--no-vision` 关掉；已有条目里显式写的 `input` 不覆盖，
+缺失时补上并在输出里说明）。手编条目想用图片输入，自己写上 `"input": ["text", "image"]`；没写 `input` 按 `["text"]` 处理，
+模型就不接收图片（`ezpi models` 的 `VISION` 列显示 `yes/no`）。
 
 手编的最小示例：
 
@@ -257,6 +263,7 @@ API key → 是否设为默认 → 汇总确认。`3) not set` 不写 `contextWi
 | `httpProxy` / `httpIdleTimeoutMs` | 网络 |
 | `hideThinkingBlock` / `fullscreenCopyOnSelect` | 界面 |
 | `treeFilterMode` | `/tree` 初始过滤：`default` / `no-tools` / `user-only` / `labeled-only` / `all`（默认 `default`，非法值回退 `default`） |
+| `images` | `autoResize`（默认 `true`：把超过 2000×2000 或 base64 4.5MiB 的图片缩到限额内；`false` 只做格式归一，字节原样发送）、`blockImages`（默认 `false`：请求边界把所有图片换成 `Image reading is disabled.`，图仍留在 `context.json`） |
 | `defaultTools` | 只支持 `bash` + MCP 工具；其他条目 `ezpi doctor` 会警告 |
 
 `enabledModels` 与少数外观键（`quietStartup`、`editorPaddingX`、`outputPad`、`autocompleteMaxVisible`）已解析但 v1 未生效。
@@ -358,10 +365,20 @@ ezpi version
 | `--fork` | 把选中的会话复制成新会话，`parentSession` 指向原文件；源会话的 `memory/*.md` 一并复制并在新会话重建 `INDEX.md` |
 | `-p`, `--print` | 无头模式：过程走 stderr，最终总结走 stdout |
 | `--json` | 无头模式输出 schema 1 JSONL 事件 |
+| `-i`, `--image PATH` | 给 prompt 附一张图片（可重复）；只收图片文件、按字节判型，仅 `-p`/`--json` 有效 |
+| `--no-session` | 本次运行的会话文件、context.json、memory、outputs、journal 都放在临时目录，结束时删除；与 `-c`/`--resume`/`--fork` 互斥，仅 `-p` 有效 |
+| `--no-mcp` | 不读 `mcp.json`、不连任何 MCP 服务器；仅 `-p` 有效 |
 | `--model` / `--provider` / `--thinking` | 本次运行覆盖模型与思考等级（`--model` 只做精确匹配） |
 | `--use-theme` | 本次运行的主题 |
 | `--agent-dir` / `--session-dir` | 覆盖配置根 / 会话目录 |
 | `-h`, `--help` / `--version` | 帮助 / 版本 |
+
+消息里可以用 `@路径` 附上文件：文本文件内联进 `<file>` 块发给模型，图片（png/jpeg/gif/webp/bmp）成为图片附件并在原位留一个 `<file>` 块。
+带空格的路径写成 `@"..."` 或 `@'...'`；只有串首或空白后的 `@` 才算（`a@b.com` 是纯文本）。路径不存在时 CLI 报
+`file not found: <绝对路径>` 并退出码 1，TUI 在状态行提示并保留原文不发送。图片的限额与转码见 `Standards.md` §6.2。
+`-i PATH` 等价于没有 `@` token 的图片附件（路径不用 `@`、不用引号转义，可重复 `-i a.png -i b.png`），它的 `<file>` 块排在
+prompt 最前、图片块排在 `@path` 图片之前；文本可以为空（`ezpi -p -i shot.png` 合法）；缺失、目录、0 字节、非图片文件都报错（退出码 1），
+处理失败（解码/缩放失败）时像 `@path` 一样留下 omission 文本块而不报错。
 
 ### 5.2 按键
 
@@ -382,6 +399,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `Ctrl+P` / `Shift+Ctrl+P` | 下一个 / 上一个模型（Windows/WSL 上后退键为 `Alt+P`） |
 | `Ctrl+G` | 用 `$VISUAL` / `$EDITOR` 写消息 |
 | `Ctrl+X` | 复制最近一条 assistant 回复（`fullscreenCopyOnSelect=false` 且存在选区时复制选区） |
+| `Ctrl+V` | 把剪贴板里的图片写成临时 PNG 并在输入框插入 `@路径`（Windows 另绑 `Alt+V`：不少终端把 `Ctrl+V` 当自己的文本粘贴；剪贴板没有图片时什么都不做，终端照常粘贴文本） |
 | `Alt+Enter` | 把消息排队为 follow-up（Windows/WSL 上还有 `Ctrl+Q`） |
 | `PgUp` / `PgDn` | 滚动对话；滚到底自动恢复跟随 |
 | 鼠标 | 消息区拖拽划选并自动复制（双击选词、三击选行）；单击折叠块展开 / 收起（`hideThinkingBlock=true` 时 thinking 忽略点击） |
@@ -430,7 +448,7 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` … | 供应商密钥；解析顺序：`auth.json` → `models.json` 的 `apiKey` → 供应商默认环境变量 |
 | `PI_OFFLINE`、`PI_TUI_ESC_TIMEOUT` | v1 未读取（ezpi 没有更新检查；Esc 由 TUI 框架直接处理） |
 
-`bash` 子进程还会收到 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true` 等标识；Windows 上另有 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`（§4.4 `windows_utf8`）；`shell_environment_policy` 可以过滤掉不该传给子进程的变量。
+`bash` 子进程还会收到 `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_CONTEXT_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`AI_AGENT=ezpi`、`EZPI_CODING_AGENT=true`、`EZPI_AGENT_DIR`（当前配置根，嵌套的 ezpi 直接沿用）与 `EZPI_NESTED=1`（标明自己是 ezpi 的子进程；嵌套运行的提示词不再带看图提示，避免递归）等标识；Windows 上另有 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`（§4.4 `windows_utf8`）；`shell_environment_policy` 可以过滤掉不该传给子进程的变量。
 
 ### 5.5 JSON 事件（`--json`，schema 1）
 
@@ -448,6 +466,9 @@ TUI 的布局、键位、状态行对齐 pi agent。常用键如下（完整列�
 | `memory_curate_start` / `memory_curated` / `memory_curate_failed` | 估算 token、页面路径、归档路径、错误；失败带 `usage` 与 `paused` | 上下文跨过策展阈值时 |
 | `retry` | `reason`、`status`、`wait_s`、`attempt` | 重试 |
 | `result` | `status`、`summary`、`session`、`model`、`usage` | 最后 |
+
+图片输入不新增事件或字段（schema 仍为 1），base64 不写进事件流；`@path` 附件只在发给模型的消息里可见。
+
 
 ### 5.6 会话与状态
 
@@ -515,9 +536,14 @@ cmd/ezpi
 
 ### 6.3 模型看到什么
 
-第一轮请求的 system 提示词与工具描述合计约 0.5K token：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 语言 / 日期 / git root / agent 目录 / 技能目录 / 可执行文件路径；`language` 是 OS 默认语言，`skills dir` 是 `<agent-dir>/skills`，`project skills dir` 只在项目受信任时输出，`executable` 是 `os.Executable()` 的绝对路径，取不到时该行省略）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表：内置 `bash`、启用的 JavaScript 扩展工具（名称 + 扩展自己声明的 `promptSnippet`，例如 `ask_user_question`），以及 `mcp.json` 中启用的服务器（注册为 `<server>_<tool>`）。注册顺序固定为 bash → 扩展 → MCP。
+第一轮请求的 system 提示词与工具描述合计约 0.5K token（工具说明里还有一句看图用法：需要看图时用 bash 运行 `ezpi --no-session --no-mcp -i <path> -p "<question>"`，图片只进子进程那一次请求，主上下文只拿到文字答案；嵌套 ezpi 里这句省略）：一段约 200 词的运行时描述（`internal/prompt/prompt.md`；`SYSTEM.md` 可整体替换，`APPEND_SYSTEM.md` 可追加）、环境块（cwd / OS / shell / 语言 / 日期 / git root / agent 目录 / 技能目录 / 可执行文件路径；`language` 是 OS 默认语言，`skills dir` 是 `<agent-dir>/skills`，`project skills dir` 只在项目受信任时输出，`executable` 是 `os.Executable()` 的绝对路径，取不到时该行省略）、`AGENTS.md` 指令链、技能清单（名称、描述、路径，正文按需读取），以及工具列表：内置 `bash`、启用的 JavaScript 扩展工具（名称 + 扩展自己声明的 `promptSnippet`，例如 `ask_user_question`），以及 `mcp.json` 中启用的服务器（注册为 `<server>_<tool>`）。注册顺序固定为 bash → 扩展 → MCP。
 
 `bash` 的入参只有三个：`command`（必填）、`timeout_s`、`detached`。`timeout_s` 与 `detached` 由模型自己决定（默认超时取 `ezpi.json` 的 `bash_timeout_s`）；输出超限中间截断；非零退出标记错误并把退出码附在结果尾部。命令平时以 `bash -c` 执行，超过单参数上限（Windows 按 8000 字节——Git Bash 在约 8186 字节处静默截断带引号的参数；其他平台 120 KiB）时自动把脚本写进会话 `outputs/` 目录再以 `bash <文件>` 执行（同步命令跑完即删，`detached` 的留在原处备查）。长脚本不占用 stdin，命令里的 `read` 行为与 `bash -c` 一致。
+
+图片输入：`@path` 图片、TUI 剪贴板粘贴与 MCP 工具结果里的图片都经 `internal/image` 规范化后以 base64 image 块进入上下文，
+模型在用户消息或 `tool_result` 里看到它们（三个协议各自的形状见 `Standards.md` §5.2）；`images.autoResize` 超限的图会缩到
+2000×2000 与 base64 4.5MiB 以内，并附一行缩放提示让模型把看到的坐标换算回原图。模型条目的 `input` 不含 `image` 时，
+请求里把图片换成占位文本（`(image omitted: model does not support images)`），`context.json` 里的图不删，换回视觉模型即恢复。
 
 ### 6.4 上下文管理（记忆宫殿）
 
@@ -555,6 +581,10 @@ cmd/ezpi
 | 界面 | TUI + Web + 桌面 | TUI + RPC + print/JSON | **TUI + print/JSON** |
 | 策展默认 | 关闭 | 开启 | 未设置时**关闭** |
 | 扩展 | 无 | TypeScript 扩展/包 | **纯 JS 扩展**（内置 QuickJS 宿主，`ask_user_question` 就是其中之一）；TypeScript/npm 包不执行 |
+
+已知限制（图片输入）：不解析 EXIF 方向（带旋转标记的 JPEG 原样发送，是否旋转由提供方决定）；GIF 超限缩放只保留首帧；
+扩展工具（`internal/ext`）返回的图片未纳入工具图片路径（只有 MCP 工具结果里的图片会变成 image 块）；剪贴板只读图片本身，
+不粘贴复制的文件路径（`CF_HDROP`）；终端不内联渲染图片（sixel/kitty/iTerm 都不做），TUI 里只看到 `@路径` 与 `<file>` 占位。
 
 已知取舍：pi 从会话历史重建上下文，ezpi 的 `context.json` 可能比历史短；用 pi resume 一个被 ezpi 策展过的会话会看到完整历史（信息更全、token 更多）。反过来，ezpi resume pi 的会话时会先生成一份 `context.json`。记忆页存放在会话状态目录，`sessions rm` 一并清理；`--fork` 只复制 fork 当时的页面（日志、归档与 `context.json` 都不带过去），fork 后两个会话的记忆各自演进。
 
@@ -689,7 +719,7 @@ const result = await pi.ui.custom({
 | M4 上下文与用量 | `context.json` 校验/归档、记忆页策展、状态行用量、费用表、兜底策展 | ✅ |
 | M5 资源 | skills、prompts、themes、`mcp.json` + MCP 工具注册、trust | ✅ |
 | M7 自有配置根 | 默认 `~/.ezpi`、统一会话与状态目录、`ezpi init --from-pi` | ✅ |
-| M6 打磨（可选） | `/undo` 快照、图片输入、RPC（`/tree` 已完成） | ⏳ 部分完成 |
+| M6 打磨（可选） | `/undo` 快照、RPC（`/tree` 与图片输入已完成） | ⏳ 部分完成 |
 
 任务拆分与完成记录在 [.task/archive/](.task/archive/)（001–021）。
 

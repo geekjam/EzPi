@@ -160,10 +160,12 @@ type responsesItem struct {
 	CallID    string          `json:"call_id,omitempty"`
 	Name      string          `json:"name,omitempty"`
 	Arguments string          `json:"arguments,omitempty"`
-	// Output is a pointer so the field is dropped for every other item type but
-	// still sent, empty or not, for a tool result: the Responses API rejects a
+	// Output is a string for a text-only tool result and an array of parts
+	// (input_text plus input_image) when the tool returned images. It is `any`
+	// so the field is dropped for every other item type but still sent, empty
+	// or not, for a tool result: the Responses API rejects a
 	// function_call_output that omits it.
-	Output           *string            `json:"output,omitempty"`
+	Output           any                `json:"output,omitempty"`
 	ID               string             `json:"id,omitempty"`
 	Summary          []reasoningSummary `json:"summary,omitempty"`
 	EncryptedContent string             `json:"encrypted_content,omitempty"`
@@ -174,6 +176,9 @@ type responsesPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
+	// Detail is "auto" on every input_image, matching pi; the API then picks
+	// the resolution instead of the low default.
+	Detail string `json:"detail,omitempty"`
 }
 
 type reasoningSummary struct {
@@ -273,21 +278,27 @@ func responsesInput(messages []pi.Message) []responsesItem {
 		switch msg.Role {
 		case pi.RoleUser:
 			var parts []responsesPart
+			hasText := false
 			for _, block := range msg.Content {
 				switch block.Type {
 				case pi.BlockText:
 					if block.Text != "" {
+						hasText = true
 						parts = append(parts, responsesPart{Type: "input_text", Text: block.Text})
 					}
 				case pi.BlockImage:
-					parts = append(parts, responsesPart{
-						Type:     "input_image",
-						ImageURL: "data:" + block.MimeType + ";base64," + block.Data,
-					})
+					if block.Data != "" {
+						parts = append(parts, imagePart(block))
+					}
 				}
 			}
-			if len(parts) == 0 {
+			switch {
+			case len(parts) == 0:
 				parts = append(parts, responsesPart{Type: "input_text", Text: "(empty message)"})
+			case !hasText:
+				// Images alone: pi prefixes the same note so the message is not
+				// an image-only part list.
+				parts = append([]responsesPart{{Type: "input_text", Text: provider.SeeAttachedImageText}}, parts...)
 			}
 			items = append(items, responsesItem{Role: "user", Content: parts})
 		case pi.RoleAssistant:
@@ -334,15 +345,43 @@ func responsesInput(messages []pi.Message) []responsesItem {
 			}
 			flushText()
 		case pi.RoleToolResult:
-			text := provider.ToolResultText(msg.TextContent())
 			items = append(items, responsesItem{
 				Type:   "function_call_output",
 				CallID: msg.ToolCallID,
-				Output: &text,
+				Output: toolResultOutput(msg),
 			})
 		}
 	}
 	return items
+}
+
+// imagePart encodes one image content block as a Responses input_image part
+// with detail "auto" (matching pi).
+func imagePart(block pi.ContentBlock) responsesPart {
+	return responsesPart{
+		Type:     "input_image",
+		ImageURL: "data:" + block.MimeType + ";base64," + block.Data,
+		Detail:   "auto",
+	}
+}
+
+// toolResultOutput is the output field of a function_call_output item: a plain
+// string for a text-only result, or an array of an input_text part plus
+// input_image parts when the tool returned images (task 041). The text is the
+// result text, or the "(see attached image)" note when the result is images
+// only.
+func toolResultOutput(msg pi.Message) any {
+	images := provider.ImageBlocks(msg)
+	text := provider.ToolResultTextForImages(msg.TextContent(), len(images) > 0)
+	if len(images) == 0 {
+		return text
+	}
+	parts := make([]responsesPart, 0, len(images)+1)
+	parts = append(parts, responsesPart{Type: "input_text", Text: text})
+	for _, image := range images {
+		parts = append(parts, imagePart(image))
+	}
+	return parts
 }
 
 type responsesEvent struct {

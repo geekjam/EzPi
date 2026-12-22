@@ -30,6 +30,7 @@ type Settings struct {
 	TreeFilterMode         string
 	Compaction             Compaction
 	Retry                  Retry
+	Images                 Images
 	SessionDir             string
 	ShellPath              string
 	ShellCommandPrefix     string
@@ -66,6 +67,15 @@ type Retry struct {
 	MaxRetries      int
 	BaseDelayMs     int
 	MaxAgentDelayMs int
+}
+
+// Images mirrors pi's images.* settings (task 041): autoResize (default true)
+// shrinks oversized images before they are sent inline, blockImages (default
+// false) replaces every image with a "Image reading is disabled." notice at
+// the request boundary. Images themselves stay in context.json.
+type Images struct {
+	AutoResize  bool
+	BlockImages bool
 }
 
 // Defaults used when settings.json omits a key. The compaction values are
@@ -213,6 +223,16 @@ func (s *Settings) decode() {
 		}
 		if v := asInt(m["maxAgentDelayMs"]); v > 0 {
 			s.Retry.MaxAgentDelayMs = v
+		}
+	}
+
+	s.Images = Images{AutoResize: true}
+	if m := asMap(s.raw["images"]); m != nil {
+		if v, ok := m["autoResize"].(bool); ok {
+			s.Images.AutoResize = v
+		}
+		if v, ok := m["blockImages"].(bool); ok {
+			s.Images.BlockImages = v
 		}
 	}
 

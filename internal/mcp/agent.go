@@ -227,9 +227,13 @@ func (t *agentTool) Call(ctx context.Context, args map[string]any) (tool.Result,
 	if err != nil {
 		return tool.Result{}, fmt.Errorf("mcp %s: %w", t.name, err)
 	}
-	text := result.Text()
+	text, images := result.Parts()
 	if text == "" && result.IsError {
 		text = "mcp tool returned an error"
 	}
-	return tool.Result{Text: tool.Truncate(text, t.maxOutputChars), IsError: result.IsError}, nil
+	return tool.Result{
+		Text:    tool.Truncate(text, t.maxOutputChars),
+		Images:  images,
+		IsError: result.IsError,
+	}, nil
 }

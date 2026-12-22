@@ -62,7 +62,24 @@ func respond(encoder *json.Encoder, id int, method string, params any) {
 		switch call.Name {
 		case "echo":
 			text, _ := call.Arguments["text"].(string)
-			send(map[string]any{"content": []map[string]any{{"type": "text", "text": "echo: " + text}}})
+			switch text {
+			case "image":
+				send(map[string]any{"content": []map[string]any{
+					{"type": "text", "text": "see attached"},
+					{"type": "image", "data": "aGk=", "mimeType": "image/png"},
+				}})
+			case "image-only":
+				send(map[string]any{"content": []map[string]any{
+					{"type": "image", "data": "aGk=", "mimeType": "image/png"},
+				}})
+			case "bad-image":
+				send(map[string]any{"content": []map[string]any{
+					{"type": "image", "data": "!!!", "mimeType": "image/png"},
+					{"type": "image", "data": "", "mimeType": "image/png"},
+				}})
+			default:
+				send(map[string]any{"content": []map[string]any{{"type": "text", "text": "echo: " + text}}})
+			}
 		case "fail":
 			send(map[string]any{"content": []map[string]any{{"type": "text", "text": "boom"}}, "isError": true})
 		default:

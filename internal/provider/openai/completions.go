@@ -77,6 +77,18 @@ type completionsThinking struct {
 	Type string `json:"type"`
 }
 
+// completionsPart is one part of a multimodal user message (content array).
+type completionsPart struct {
+	Type     string            `json:"type"`
+	Text     string            `json:"text,omitempty"`
+	ImageURL *completionsImage `json:"image_url,omitempty"`
+}
+
+// completionsImage is the image_url object of an image part.
+type completionsImage struct {
+	URL string `json:"url"`
+}
+
 type completionsMsg struct {
 	Role             string                `json:"role"`
 	Content          any                   `json:"content"`
@@ -161,10 +173,41 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 		body.Messages = append(body.Messages, completionsMsg{Role: role, Content: req.System})
 	}
 
+	// pendingToolImages collects the images of consecutive tool results; they
+	// are sent as one appended user message right after the tool batch (pi's
+	// "Attached image(s) from tool result:" shape). The batch is flushed when a
+	// non-tool message starts or the loop ends.
+	var pendingToolImages []pi.ContentBlock
+	flushToolImages := func() {
+		if len(pendingToolImages) == 0 {
+			return
+		}
+		parts := make([]completionsPart, 0, len(pendingToolImages)+1)
+		parts = append(parts, completionsPart{Type: "text", Text: "Attached image(s) from tool result:"})
+		for _, image := range pendingToolImages {
+			parts = append(parts, completionsImagePart(image))
+		}
+		if assistantAfterTool {
+			// The compat flag already put an acknowledgement after the last
+			// tool message; reuse it for the pi wording instead of stacking a
+			// second assistant message in a row.
+			if n := len(body.Messages); n > 0 && isToolAck(body.Messages[n-1]) {
+				body.Messages[n-1].Content = toolAckText
+			} else {
+				body.Messages = append(body.Messages, completionsMsg{Role: "assistant", Content: toolAckText})
+			}
+		}
+		body.Messages = append(body.Messages, completionsMsg{Role: "user", Content: parts})
+		pendingToolImages = nil
+	}
+
 	for _, msg := range req.Messages {
+		if msg.Role != pi.RoleToolResult {
+			flushToolImages()
+		}
 		switch msg.Role {
 		case pi.RoleUser:
-			body.Messages = append(body.Messages, completionsMsg{Role: "user", Content: msg.TextContent()})
+			body.Messages = append(body.Messages, completionsMsg{Role: "user", Content: userContent(msg)})
 		case pi.RoleAssistant:
 			out := completionsMsg{Role: "assistant"}
 			var text strings.Builder
@@ -204,16 +247,22 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 			}
 			body.Messages = append(body.Messages, out)
 		case pi.RoleToolResult:
+			images := provider.ImageBlocks(msg)
 			item := completionsMsg{
 				Role:       "tool",
-				Content:    provider.ToolResultText(msg.TextContent()),
+				Content:    provider.ToolResultTextForImages(msg.TextContent(), len(images) > 0),
 				ToolCallID: msg.ToolCallID,
 			}
 			if toolResultName {
 				item.Name = msg.ToolName
 			}
 			body.Messages = append(body.Messages, item)
+			pendingToolImages = append(pendingToolImages, images...)
 			if assistantAfterTool {
+				// The compat flag inserts a plain assistant acknowledgement
+				// after every tool message; the images follow in the appended
+				// user message (with one more acknowledgement before it, see
+				// flushToolImages).
 				content := any("")
 				if nonNullAssistant {
 					content = " "
@@ -222,6 +271,7 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 			}
 		}
 	}
+	flushToolImages()
 
 	for _, spec := range req.Tools {
 		tool := completionsTool{Type: "function"}
@@ -238,6 +288,47 @@ func buildCompletionsRequest(req provider.Request) (*completionsBody, error) {
 		return nil, errors.New("openai-completions: request has no messages")
 	}
 	return body, nil
+}
+
+// toolAckText is pi's acknowledgement between a tool message and the user
+// message that carries its images.
+const toolAckText = "I have processed the tool results."
+
+// isToolAck reports whether message is the empty acknowledgement the compat
+// flag inserts after a tool message.
+func isToolAck(message completionsMsg) bool {
+	if message.Role != "assistant" {
+		return false
+	}
+	content, ok := message.Content.(string)
+	return ok && (content == "" || content == " " || content == toolAckText)
+}
+
+// userContent encodes a user message: a plain string when it has no images
+// (the long-standing shape), or an array of text and image_url parts when it
+// does (task 041). Empty text blocks are dropped; an images-only message has
+// no text part.
+func userContent(msg pi.Message) any {
+	images := provider.ImageBlocks(msg)
+	if len(images) == 0 {
+		return msg.TextContent()
+	}
+	parts := make([]completionsPart, 0, len(images)+1)
+	if text := msg.TextContent(); text != "" {
+		parts = append(parts, completionsPart{Type: "text", Text: text})
+	}
+	for _, image := range images {
+		parts = append(parts, completionsImagePart(image))
+	}
+	return parts
+}
+
+// imagePart encodes one image content block as a completions image_url part.
+func completionsImagePart(block pi.ContentBlock) completionsPart {
+	return completionsPart{
+		Type:     "image_url",
+		ImageURL: &completionsImage{URL: "data:" + block.MimeType + ";base64," + block.Data},
+	}
 }
 
 // setCompletionsThinkingOff writes the payload that actually turns thinking
