@@ -14,8 +14,9 @@
   留 omission 文本块）、`--no-session`（session 根换成 `os.MkdirTemp("", "ezpi-ephemeral-*")`，会话文件、`context.json`、
   memory、outputs、journal 全在临时目录，`Agent.Close` 后整目录删除；与 `-c`/`--resume`/`--fork` 互斥）与 `--no-mcp`
   （跳过 `mcp.json` 读取与 `mcp.Connect`，无握手警告、无 MCP 工具）；三者在 TUI 模式报 usage 错。提示词的工具说明在
-  顶层运行多一句 `imageHintText`（用 `ezpi --no-session --no-mcp -i <path> -p "<question>"` 看图；preamble 232→242
-  token，system 317→328，含 bash 工具定义共 438 ≤ 600），嵌套运行（bash 子进程继承 `EZPI_NESTED=1`）省略该句防递归。
+  顶层运行多一句 `imageHintText`（用 `ezpi --no-session --no-mcp -i <path> -p "<question>"` 看图，可重复 `-i`
+  一次问多张；preamble 232→238 token，system 317→324，含 bash 工具定义共 434 ≤ 600），嵌套运行（bash 子进程继承
+  `EZPI_NESTED=1`）省略该句防递归。
   bash 环境新增 `EZPI_AGENT_DIR`（当前配置根）与 `EZPI_NESTED=1`。`internal/attach` 新增 `Images(paths, opts)`，
   `Parse` 与 `-i` 共用 `processImage`。`--json` 事件形状不变（图片仍不进事件流）。
 

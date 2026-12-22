@@ -133,7 +133,7 @@ func TestRunWithImageFlag(t *testing.T) {
 		}
 	}
 	if !strings.Contains(string(rawBody), "ezpi --no-session --no-mcp -i ") ||
-		!strings.Contains(string(rawBody), "so the image never enters this context.") {
+		!strings.Contains(string(rawBody), "Use multiple -i flags for multiple images") {
 		t.Errorf("request has no image hint: %s", rawBody)
 	}
 }

@@ -234,9 +234,9 @@ func toolsNote(servers []MCPServerInfo, extensions []ToolLine, imageHint bool) s
 // imageHintText tells the model how to look at an image without putting the
 // image into its own context: one headless ezpi subprocess reads the file and
 // answers in text (task 042).
-const imageHintText = "To look at an image file (screenshot, photo, diagram), run " +
+const imageHintText = "To inspect images (screenshot, photo, diagram), run " +
 	"`ezpi --no-session --no-mcp -i <path> -p \"<question>\"` through bash; " +
-	"it answers from the image in a fresh run, so the image never enters this context."
+	"Use multiple -i flags for multiple images, e.g. -i test1.jpg -i test2.jpg."
 
 type environment struct {
 	Cwd              string
