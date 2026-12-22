@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### 新增
 
 - **看图子进程 `-i`**：模型需要看图时不再把图片塞进主上下文，而是用 bash 调一次
@@ -396,7 +398,8 @@
 - Windows 剪贴板写入改为 UTF-16，修复中文粘贴乱码。
 - 加固 agent 循环，长会话下不再因单轮异常中断。
 
-[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/geekjam/EzPi/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/geekjam/EzPi/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/geekjam/EzPi/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.5.0
 [0.4.0]: https://github.com/geekjam/EzPi/compare/v0.3.0...v0.4.0
